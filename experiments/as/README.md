@@ -1,6 +1,6 @@
 # Stage 0 assembler
 
-[AS.EXE](as.c) reads one assembly stream and writes one AMD64 COFF object. Use it with the [archived compiler](../cc65/cc.c) or hand-written AT&T syntax. It runs as an ordinary x86-64 program with zero arguments. This experiment covers [Buildchain #2](https://github.com/Mega-DOS/Buildchain/issues/2) and the assembler step of [Core #72](https://github.com/Mega-DOS/Core/issues/72). A native linker, restricted builds and assembling the full toolchain are future work.
+[AS.EXE](as.c) reads one assembly stream and writes one AMD64 COFF object. Use it with the [archived compiler](../cc65/cc.c) or hand-written AT&T syntax. It runs as an ordinary x86-64 program with zero arguments. [Buildchain #4](https://github.com/Mega-DOS/Buildchain/issues/4) extends the [first assembler](https://github.com/Mega-DOS/Buildchain/issues/2) to describe tool-sized programs for [LD](../ld/README.md).
 
 ## Try it
 
@@ -41,6 +41,7 @@ Write one label, directive or instruction per line. Use LF or CRLF, optional fin
 | `.text`, `.rdata`, `.data`, `.bss` | Select or reopen a section. An optional `.section` may precede the name. |
 | `.globl name`, `.extern name` | Export a definition or declare an undefined reference. Use at most one declaration per name. Undeclared names must resolve locally. |
 | `.zero n` | Reserve zeroed bytes in any data section. In `.bss` these occupy no file space. |
+| `.stack n` | Request an initial stack in bytes once per object. Use a multiple of 4,096 from 4,096 through 262,144. The declaration leaves the current section unchanged. Omit it for the 16 KiB default. |
 | `.quad n`, `.quad name`, `.quad name+8`, `.quad name-4` | Emit one little-endian value in `.rdata` or `.data`. Constants range from −2⁶³ to 2⁶⁴−1. Symbol addends are signed 64-bit. |
 
 Use the eight registers `%rax`, `%rcx`, `%rdx`, `%rbx`, `%rsp`, `%rbp`, `%rsi` and `%rdi`. The only byte register is `%al`. Use signed 32-bit values in immediates such as `$-1` and stack slots such as `-8(%rbp)` and `(%rsp)`. Either stack base accepts an optional displacement. The assembler checks encoding widths. The author owns stack allocation, alignment, calling convention and register preservation.
@@ -59,25 +60,20 @@ Use the eight registers `%rax`, `%rcx`, `%rdx`, `%rbx`, `%rsp`, `%rbp`, `%rsi` a
 
 The first pass sizes sections and collects symbols and fixups. The second encodes into a preflighted file layout. The file has a zero timestamp, nonempty sections in the order above and one removable `.mdabi` section containing exactly `MD0-SYSV-LP64-NR`. This provisional 16-byte record follows [Core ABI 0](https://github.com/Mega-DOS/Core/blob/ac82d547e7a8ab3bd1ab0c38ef29e6761cb0c3ab/tools/build/x86_native.py). [Design #23](https://github.com/Mega-DOS/Design/issues/23) tracks its replacement.
 
+An explicit `.stack` adds a removable `.mdstack` section immediately before `.mdabi`. Its eight name bytes occupy the entire COFF name field. Use characteristics `0x00100800`, one unsigned little-endian 64-bit byte count and no symbols or relocations in that section. The record costs 40 header bytes and eight payload bytes. [LD consumes it](../ld/README.md#input-and-output) when writing the program header. Without a declaration the earlier object layout is unchanged.
+
 Local branches and calls use fixed near displacements resolved in the assembler. Global and external control transfers leave a zero field and a `REL32` relocation. Pointers retain their signed addend and an `ADDR64` relocation. Symbols appear in order of first mention. Only globals, externals and locals needed by pointer relocations enter the symbol table. Names longer than eight bytes use the string table. The [relocation contract](https://github.com/Mega-DOS/Design/blob/main/docs/specs/09-native-tools.md#amd64-link-time-relocations) assigns final address and range checks to the linker.
 
 Anonymous snippets can assemble with no symbols. Core's checked link rejects such inputs. The ordinary program proof needs an exported `program_main` and the exact symbol inventory accepted by that proof. Unresolved externals require a provider and are tested separately with two objects on the host.
 
-The assembler reserves 128 KiB for source plus a sentinel, 128 KiB for the complete object, space for 256 distinct names of up to 127 bytes each and 1,024 fixups including local branches. Each section is limited to 128 KiB, including `.bss`. The stack reservation is 256 KiB. The reference executable has a 296 KiB virtual image extent including its header. Actual stack high-water usage remains unmeasured.
+The assembler reserves 128 KiB for source plus a sentinel, 128 KiB for the complete object, space for 256 distinct names of up to 127 bytes each and 1,024 fixups including local branches. Code and initialized sections are each limited to 128 KiB. The independent `.bss` limit is 512 KiB across all reservations, even when the section is reopened. Raising the source and object limits to fit a larger `.bss` would grow the assembler’s own storage requirements again.
+
+AS itself reserves a 256 KiB stack. The reference executable has a 296 KiB virtual image extent including its header. Actual stack high-water usage remains unmeasured.
 
 ## Verification
 
-On arm64 macOS with Apple Clang 21.0.0 and LLD 19.1.7 from Zig 0.14.1, two builds produced the same 10,752 bytes. The executable SHA-256 was `8986d5a10973a571f6f9faf0ee1b69a39232155c84747b6921eb44a859190995`. The [host tests](test_as.py) exercise the actual program with counted streams, independent instruction and whole-object fixtures, Core's native object checks, range errors, table exhaustion, short writes, clean retry and failed publication. A two-object LLD link checks the resolved call and positive and negative pointer addends. The pinned build checkout predates Core's checked link for compiler output.
+On arm64 macOS with Apple Clang 21.0.0 and LLD 19.1.7 from Zig 0.14.1, two builds produced the same 10,752 bytes. The executable SHA-256 was `90bfd95bcbe0ea33ba3fe1b8d8c23dcc335c2558ad3f47b64beb6d84862080f3`. The [host tests](test_as.py) exercise the actual program with counted streams, independent instruction and whole-object fixtures, Core's native object checks, stack declarations, virtual reservations, range errors, table exhaustion, short writes, clean retry and failed publication. A two-object LLD link checks the resolved call and positive and negative pointer addends. The pinned build checkout predates Core's checked link for compiler output.
 
-For the Q35 proof, use a separate [Core checkout with #72](https://github.com/Mega-DOS/Core/issues/72) and its firmware prerequisites. Build the compiler from its original clean revision because Core checks the manifest revision as well as the executable bytes. Starting in the clean Buildchain revision selected by that Core test, with sibling directories as shown, run the following.
-
-```sh
-git worktree add --detach ../Buildchain-cc65 68b2dea61d9a88d31c2628d5c374e6e76fc588b4
-make -C ../Buildchain-cc65 build test MD_CORE=../Core-cc65
-make assembler test-assembler MD_CORE=../Core-cc65
-make -C ../Core assembler COMPILER_DIR=../Buildchain-cc65/.build/cc65 ASSEMBLER_DIR=../Buildchain/.build/as
-```
-
-Core owns the checked host link of the guest's actual object, execution on both firmware pairs, interruption checks, memory measurements and the exact pairing of tool and monitor revisions. The host tests here exercise neither Q35 nor physical hardware.
+Follow [the Q35 guide](../../README.md#check-the-combination-on-q35) for the matching guest qualification. The [original guide for Core #72](https://github.com/Mega-DOS/Buildchain/blob/10d9426680ef92a399cf477eb96cb45e294a63fa/experiments/as/README.md#verification) covers the earlier assembler. The host tests here exercise neither Q35 nor physical hardware.
 
 *Co-authored by Mega-DOS contributors and OpenAI Codex.*

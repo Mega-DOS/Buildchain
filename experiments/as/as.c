@@ -2,10 +2,11 @@
 // Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 #include "streams.h"
 
-enum { SPACE = 128 * 1024, SYMBOLS = 256, FIXUPS = 1024 };
-enum section_id { NONE, TEXT, RDATA, DATA, BSS, ABI };
+enum { SPACE = 128 * 1024, BSS_LIMIT = 512 * 1024, STACK_LIMIT = 256 * 1024,
+       SYMBOLS = 256, FIXUPS = 1024 };
+enum section_id { NONE, TEXT, RDATA, DATA, BSS, STACK, ABI };
 struct section {
-    char name[8];
+    char name[9]; // Eight COFF bytes plus a local terminator.
     unsigned flags, size, index, raw, cursor, relocations;
 };
 static struct section sections[] = {
@@ -13,6 +14,7 @@ static struct section sections[] = {
     [RDATA] = {.name = ".rdata", 0x40400040},
     [DATA]  = {.name = ".data",  0xc0400040},
     [BSS]   = {.name = ".bss",   0xc0400080},
+    [STACK] = {.name = ".mdstack", 0x00100800},
     [ABI]   = {.name = ".mdabi", 0x00100800, 16},
 };
 struct token { unsigned at, len; };
@@ -105,10 +107,13 @@ static bool fits_byte(unsigned n) { return n + 128u < 256u; }
 static void store(unsigned at, uint64_t value, unsigned width) {
     for (unsigned i = 0; i < width; ++i) object[at+i] = (uint8_t)(value >> (8*i));
 }
+// A .bss reservation advances the virtual cursor without using object bytes.
+static unsigned section_limit(void) { return current == BSS ? BSS_LIMIT : SPACE; }
 static void emit(uint64_t value, unsigned width) {
     struct section *s = &sections[current];
     if (error) return;
-    if (width > (writing ? s->size : SPACE) - s->cursor) {
+    unsigned limit = writing ? s->size : section_limit();
+    if (width > limit - s->cursor) {
         fail(pos, "section limit");
         return;
     }
@@ -250,8 +255,16 @@ static void statement(void) {
         if (is(op, sections[i].name)) { current = i; return; }
     }
     if (directive) fail(op.at, "unknown section");
-    else if (is(op, ".zero") && current >= RDATA && current <= BSS) {
-        unsigned n = (unsigned)number(SPACE, 0);
+    else if (is(op, ".stack")) {
+        // The declaration applies to the whole object. Leave the current
+        // payload section alone, even when it is reopened around .stack.
+        unsigned n = (unsigned)number(STACK_LIMIT, 0);
+        if (!n || n % 4096) fail(op.at, "stack size");
+        else if (writing) store(sections[STACK].raw, n, 8);
+        else if (sections[STACK].size) fail(op.at, "duplicate stack");
+        else sections[STACK].size = 8;
+    } else if (is(op, ".zero") && current >= RDATA && current <= BSS) {
+        unsigned n = (unsigned)number(section_limit(), 0);
         emit(0, n);
     } else if (is(op, ".quad") && (current == RDATA || current == DATA)) {
         if (letter(peek())) reference();
@@ -291,6 +304,7 @@ static unsigned layout(void) {
         if (s->size) s->index = ++count;
     }
     if (!count) fail(pos, "empty object");
+    if (sections[STACK].size) sections[STACK].index = ++count;
     sections[ABI].index = ++count;
     for (unsigned i = 0; i < symbol_count; ++i) {
         struct symbol *s = &symbols[i];
@@ -314,8 +328,8 @@ static unsigned layout(void) {
         }
     }
 
-    // Everything is bounded by four section limits, SYMBOLS and FIXUPS.
-    // Validate the entire file before storing any payload or table bytes.
+    // At most three SPACE-sized payloads, two records and bounded tables.
+    // Check the complete file before writing any bytes on the second pass.
     unsigned end = 20 + 40 * count;
     for (unsigned i = TEXT; i <= ABI; ++i) {
         if (!sections[i].size || i == BSS) continue;

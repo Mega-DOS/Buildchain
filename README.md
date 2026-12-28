@@ -28,7 +28,7 @@ make assembler MD_CORE=../Core-cc65
 make test-assembler MD_CORE=../Core-cc65
 ```
 
-The archived [assembler guide](experiments/as/README.md) gives the syntax, limits, object format, verification steps and the separate compiler revision for [Core #72](https://github.com/Mega-DOS/Core/issues/72). That revision predates the [native linker](#build-the-linker). The two targets write the assembler and manifest to `.build/as` and run host checks respectively.
+The [assembler guide](experiments/as/README.md) gives the syntax, limits, object format and verification steps. The two targets write the assembler and manifest to `.build/as` and run host checks respectively.
 
 ## Build the linker
 
@@ -38,7 +38,50 @@ Use the same pinned Core checkout. Build LD.EXE and its manifest under `.build/l
 make linker test-linker MD_CORE=../Core-cc65
 ```
 
-The [linker guide](experiments/ld/README.md) describes the accepted objects, limits, entry sequence and how to run the result in [Core #73](https://github.com/Mega-DOS/Core/issues/73).
+The [linker guide](experiments/ld/README.md) describes the accepted objects, limits, entry sequence and stack budget.
+
+## Build a tool-sized program
+
+[Buildchain #4](https://github.com/Mega-DOS/Buildchain/issues/4) separates the amount of zero-filled storage a program requests from the space its files occupy. Save this assembly as `ASSEMBLY`. It requests 512 KiB of zero-filled storage and a 256 KiB stack.
+
+```asm
+.stack 262144
+.text
+.globl program_main
+program_main:
+    movq $42, %rax
+    retq
+.bss
+    .zero 524288
+```
+
+Upload AS and LD from the same clean build, then run the following commands at the monitor.
+
+```text
+create OBJECT 16K
+create ASLOG 512
+run AS ASSEMBLY OBJECT ASLOG
+create PROGRAM 32K
+create LDLOG 512
+run LD OBJECT PROGRAM LDLOG
+run PROGRAM
+```
+
+Expect a 247-byte object, a 1,536-byte executable and exit 42. The loader supplies the zero-filled pages. This example exercises capacity. The compiler still needs more C language support to rebuild the tools from source.
+
+### Check the combination on Q35
+
+[Core #74](https://github.com/Mega-DOS/Core/issues/74) checks the new AS and LD with the original compiler. Use the Buildchain revision pinned in Core’s `docs/test/tool-images.md` and an integration checkout of Core containing that check. Keep the separate Core writer checkout pinned as above. Start from Buildchain with sibling directories as shown.
+
+```sh
+git worktree add --detach ../Buildchain-cc65 68b2dea61d9a88d31c2628d5c374e6e76fc588b4
+make -C ../Buildchain-cc65 build test MD_CORE=../Core-cc65
+make assembler test-assembler linker test-linker MD_CORE=../Core-cc65
+make -C ../Core tool-images COMPILER_DIR=../Buildchain-cc65/.build/cc65 \
+  ASSEMBLER_DIR=../Buildchain/.build/as LINKER_DIR=../Buildchain/.build/ld
+```
+
+For [Core #72](https://github.com/Mega-DOS/Core/issues/72) and [Core #73](https://github.com/Mega-DOS/Core/issues/73), keep using the [original AS](https://github.com/Mega-DOS/Buildchain/tree/10d9426680ef92a399cf477eb96cb45e294a63fa) and [original LD](https://github.com/Mega-DOS/Buildchain/tree/9be8ab0128ef23b081ff3a18d286f55c770f99c4) where required. Core checks the identity of each tool. New LD accepts earlier AS output with the default stack. Old LD rejects the new stack record and zero storage beyond 128 KiB.
 
 ## Run on Stage 0
 

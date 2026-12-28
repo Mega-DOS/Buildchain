@@ -3,23 +3,24 @@
 // Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 #include "streams.h"
 
-enum { LIMIT = 128*1024, SYMBOLS = 256, SITES = 1024,
+enum { LIMIT = 128*1024, BSS_LIMIT = 512*1024, STACK_LIMIT = 256*1024,
+       SYMBOLS = 256, SITES = 1024,
        BASE = 0x40000000, TEXT = 0x1000, PREFIX = 12,
        PE = 192, OPT = PE + 24, TABLE = OPT + 240 };
 static uint8_t obj[LIMIT], image[LIMIT + 4096];
 static unsigned length, output;
-enum kind { CODE, CONST, DATA, ZERO, ABI };
+enum kind { CODE, CONST, DATA, ZERO, STACK, ABI };
 struct section {
-    char name[8];
+    char name[9]; // Eight COFF bytes plus a local terminator.
     unsigned attributes;
     unsigned size, raw, fixups, count, rva, file;
 };
-// In AS order. Only normal sections get RVAs. The marker is consumed here.
+// In AS order. The optional stack request and final ABI marker get no RVAs.
 static struct section sections[] = {
     {.name = ".text",  0x60300020}, {.name = ".rdata", 0x40400040}, {.name = ".data", 0xc0400040},
-    {.name = ".bss",   0xc0400080}, {.name = ".mdabi", 0x00100800}
+    {.name = ".bss",   0xc0400080}, {.name = ".mdstack", 0x00100800}, {.name = ".mdabi", 0x00100800}
 };
-static struct section *by_index[6]; // COFF section indices start at one.
+static struct section *by_index[ABI+2]; // COFF section indices start at one.
 struct symbol { unsigned name, len, address; };
 static struct symbol symbols[SYMBOLS];
 
@@ -55,8 +56,9 @@ static const char *read_sections(unsigned count, unsigned table) {
         s->raw = u32(row+20);
         s->fixups = u32(row+24);
         s->count = u16(row+32);
+        unsigned limit = next == ZERO ? BSS_LIMIT : LIMIT;
         if (u64(row+8) || u32(row+28) || u16(row+34) || u32(row+36) != s->attributes ||
-            !s->size || s->size > LIMIT || (!s->count && s->fixups)) return "section fields";
+            !s->size || s->size > limit || (!s->count && s->fixups)) return "section fields";
         if (next == ZERO) {
             if (s->raw || s->count) return "BSS payload";
         } else {
@@ -68,6 +70,8 @@ static const char *read_sections(unsigned count, unsigned table) {
     struct section *tag = &sections[ABI];
     if (tag->size != 16 || tag->count || !equal(obj+tag->raw, "MD0-SYSV-LP64-NR", 16))
         return "ABI marker";
+    struct section *stack = &sections[STACK];
+    if (stack->size && (stack->size != 8 || stack->count)) return "stack size";
     unsigned sites = 0;
     for (unsigned i = 1; i < count; ++i) {
         struct section *s = by_index[i];
@@ -80,7 +84,7 @@ static const char *read_sections(unsigned count, unsigned table) {
     return cursor == table ? nullptr : "unexpected COFF bytes";
 }
 
-static const char *layout(unsigned count) {
+static const char *layout(unsigned count, uint64_t stack) {
     // The DOS stub, ABI record and PE header follow Core's ABI 0 upload
     // profile. No imports, symbols, optional directories or base fixups.
     static const uint8_t dos[] = {0x4d,0x5a,0xa0,0,1,0,0,0,4,0,16,0,255,255,6,0,0,1};
@@ -102,11 +106,13 @@ static const char *layout(unsigned count) {
     write_le(OPT+32, 4096, 4);
     write_le(OPT+36, 512, 4);
     write_le(OPT+68, 0x444d, 2);
-    write_le(OPT+72, 16384, 8);
-    write_le(OPT+80, 16384, 8);
+    write_le(OPT+72, stack, 8);
+    write_le(OPT+80, stack, 8);
 
     output = align(TABLE + count*40, 512);
     write_le(OPT+60, output, 4);
+    // Even with the prefix, page rounding and a full .bss, the header and
+    // four bounded payloads occupy at most 226 pages at this fixed base.
     unsigned rva = TEXT, data_bytes = 0;
     for (unsigned i = 1; i <= count; ++i) {
         struct section *s = by_index[i];
@@ -257,13 +263,20 @@ static const char *patch(unsigned section_count, unsigned symbol_count) {
 static const char *link_object(void) {
     if (length < 20 || u16(0) != 0x8664 || u32(4) || u32(16)) return "AMD64 COFF header";
     unsigned section_count = u16(2), table = u32(8), symbol_count = u32(12);
-    if (section_count < 2 || section_count > 5 || table > length ||
+    if (section_count < 2 || section_count > ABI+1 || table > length ||
         symbol_count > SYMBOLS || symbol_count*18 > length-table)
         return "object bounds";
-    // The last section is the ABI marker. Only the others receive RVAs.
-    unsigned payload_count = section_count-1;
     const char *why = read_sections(section_count, table);
-    if (!why) why = layout(payload_count);
+    if (why) return why;
+    // Exclude both removable records from PE layout and symbol targets.
+    unsigned payload_count = section_count-1;
+    uint64_t stack = 16384;
+    if (sections[STACK].size) {
+        --payload_count;
+        stack = u64(sections[STACK].raw);
+        if (!stack || stack > STACK_LIMIT || stack % 4096) return "stack size";
+    }
+    why = layout(payload_count, stack);
     if (!why) why = resolve(table, payload_count, symbol_count);
     if (!why) why = patch(payload_count, symbol_count);
     return why;

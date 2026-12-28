@@ -1,4 +1,4 @@
-"""Build, stream, encode and link on the host. Core #72 owns the Q35 run.
+"""Build, stream, encode and link on the host. See Core #72 and #74 for Q35.
 
 Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 """
@@ -199,6 +199,40 @@ program_main:
             self.assertEqual(_symbols(self.assemble(CALLER), 0x8664, obj),
                              ({"program_main"}, {"callee"}, {}))
 
+    def test_virtual_storage_and_stack(self):
+        # The second reservation reopens .bss at byte 131072. No raw data
+        # belongs to .bss, so the request immediately follows the code.
+        source = b".bss\n.zero 131072\n" + HAND + b".bss\n.stack 262144\n.zero 393216"
+        obj = self.assemble(source)
+        self.assertEqual(obj, self.assemble(b".stack 262144\n" + HAND + b".bss\n.zero 524288"))
+        self.assertEqual(unpack_from("<HHIIIHH", obj), (0x8664, 4, 0, 212, 1, 0, 0))
+        self.assertEqual(obj[60:100], pack("<8s8xI16xI", b".bss", 524288, 0xc0400080))
+        self.assertEqual(obj[100:140], pack("<8s8xII12xI", b".mdstack", 8, 188, 0x100800))
+        self.assertEqual(obj[140:180], pack("<8s8xII12xI", b".mdabi", 16, 196, 0x100800))
+        self.assertEqual(obj[188:212], pack("<Q", 262144) + b"MD0-SYSV-LP64-NR")
+        prefix, log = self.assemble(source, 1, capacity=len(obj)-1)
+        self.assertEqual(prefix, obj[:-1])
+        self.assertIn(b"output full", log)
+        self.assertEqual(self.assemble(source, capacity=len(obj)), obj)
+
+    def test_stack_diagnostics(self):
+        for declaration, reason in (
+                (b".stack", b"expected decimal integer"),
+                (b".stack -4096", b"integer out of range"),
+                (b".stack 0", b"stack size"),
+                (b".stack 4095", b"stack size"),
+                (b".stack 4097", b"stack size"),
+                (b".stack 262145", b"integer out of range"),
+                (b".stack 18446744073709551616", b"integer out of range"),
+                (b".stack 4096\n.stack 4096", b"duplicate stack"),
+                (b".stack 4096\n.data\n.stack 16384", b"duplicate stack"),
+                (b".stack 4096 8192", b"trailing input"),
+                (b".section .mdstack", b"unknown section"),
+                (b".mdstack", b"misplaced directive")):
+            with self.subTest(declaration=declaration):
+                self.reject(HAND + declaration, reason)
+        self.reject(b".stack 4096", b"empty object")
+
     def test_diagnostics(self):
         for source, reason in (
                 (b"", b"empty object"),
@@ -237,9 +271,18 @@ program_main:
         calls = HAND + b"call program_main\n" * 1024
         self.assemble(calls)
         self.reject(calls + b"call program_main", b"fixup limit")
-        self.reject(HAND + b".bss\n.zero 131072\n.zero 1", b"section limit")
+        self.reject(HAND + b".bss\n.zero 524288\n.zero 1", b"section limit")
+        self.reject(HAND + b".bss\n.zero 524289", b"integer out of range")
+        self.reject(HAND + b".bss\n.zero 4294967296", b"integer out of range")
+        for section in (b".data", b".rdata"):
+            self.reject(HAND + section + b"\n.zero 131072\n.zero 1", b"section limit")
+            self.reject(HAND + section + b"\n.zero 131073", b"integer out of range")
         self.assertEqual(len(self.assemble(b".data\n.globl x\nx:\n.zero 130934")), SPACE)
         self.reject(b".data\n.globl x\nx:\n.zero 130935", b"object limit")
+        # The stack request costs one 40-byte row and eight bytes of data.
+        prelude = b".stack 4096\n.bss\n.zero 524288\n.data\n.globl x\nx:\n.zero "
+        self.assertEqual(len(self.assemble(prelude + b"130846")), SPACE)
+        self.reject(prelude + b"130847", b"object limit")
 
     def test_output_capacity_and_clean_retry(self):
         expected = self.assemble(HAND)

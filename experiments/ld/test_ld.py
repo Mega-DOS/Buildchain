@@ -1,6 +1,6 @@
 """experiments/ld/test_ld.py | Compare whole images and rejection paths.
 
-Use independent object records as well as the archived AS. Core #73 runs
+Use independent object records as well as AS. Core #73 and #74 run
 the guest. See README.md for the ABI, transfer and image assumptions.
 Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 """
@@ -46,8 +46,19 @@ def change(obj, pos, data):
     return obj[:pos] + data + obj[pos+len(data):]
 
 
-def expected(code=STUB + MOVE, *others):
-    return _image([(b".text", code, len(code), 0x60000020), *others], 4096, 16384)
+def expected(code=STUB + MOVE, *others, stack=16384):
+    return _image([(b".text", code, len(code), 0x60000020), *others], 4096, stack)
+
+
+def tool_object(bss=524288, stack=262144):
+    """Independent four-section object. Only .text and .bss belong in the PE."""
+    return (pack("<HHIIIHH", 0x8664, 4, 0, 212, 1, 0, 0)
+            + pack("<8s8xII12xI", b".text", 8, 180, 0x60300020)
+            + pack("<8s8xII12xI", b".bss", bss, 0, 0xc0400080)
+            + pack("<8s8xII12xI", b".mdstack", 8, 188, 0x100800)
+            + pack("<8s8xII12xI", b".mdabi", 16, 196, 0x100800)
+            + MOVE + pack("<Q", stack) + TAG
+            + pack("<IIIhHBB", 0, 4, 0, 1, 0, 2, 0) + pack("<I", 17) + b"program_main\0")
 
 
 class LinkTests(unittest.TestCase):
@@ -114,6 +125,69 @@ class LinkTests(unittest.TestCase):
         self.reject(change(obj, offset, pack("<q", -0x40004001)),
                     b"ADDR64 range OBJECT .data+0 cell [0,18446744073709551615] value=-1")
         self.reject(change(obj, 160, b"\x01"), b"BSS payload")
+
+    def test_virtual_limits_and_stack_fields(self):
+        # Include the three measured seed .bss sizes and a page boundary.
+        for size in (131072, 131073, 131704, 284736, 269432, 524288):
+            src = HAND + f".bss\n.zero {size}\n.stack 262144".encode()
+            obj = tool_object(size)
+            self.assertEqual(self.run_tool(src, "as"), obj)
+            image = self.run_tool(obj)
+            self.assertEqual(image, expected(STUB + MOVE, (b".bss", b"", size, 0xc0000080),
+                                             stack=262144))
+            self.assertEqual(len(image), 1536)
+            self.assertEqual(unpack_from("<QQ", image, 216+72), (262144, 262144))
+            self.assertEqual(unpack_from("<I", image, 216+56), (8192 + (size+4095)//4096*4096,))
+        # Explicit default and an omitted request produce identical images.
+        for stack in (4096, 16384, 262144):
+            obj = self.run_tool(f".stack {stack}\n".encode() + HAND, "as")
+            self.assertEqual(self.run_tool(obj), expected(stack=stack))
+        for bad in (524289, 0xffffffff):
+            self.reject(tool_object(bss=bad), b"section fields")
+        image = expected(STUB + MOVE, (b".bss", b"", 524288, 0xc0000080), stack=262144)
+        self.assertEqual(self.run_tool(tool_object(), status=1, capacity=len(image)-1),
+                         (image[:-1], b"output full\r\n"))
+        self.assertEqual(self.run_tool(tool_object(), capacity=len(image)), image)
+
+    def test_stack_and_last_bss_symbol(self):
+        # All six COFF sections, a relocation to the last accepted byte
+        # and a rounded .bss with no corresponding raw bytes in the file.
+        source = (HAND + b".rdata\n.quad end\n.data\n.quad end-7\n.bss\n"
+                  b".zero 524287\nend:\n.stack 262144\n.zero 1")
+        obj = self.run_tool(source, "as")
+        self.assertEqual(unpack_from("<H", obj, 2), (6,))
+        self.assertEqual(self.run_tool(obj), expected(
+            STUB + MOVE, (b".rdata", pack("<Q", 0x40083fff), 8, 0x40000040),
+            (b".data", pack("<Q", 0x40083ff8), 8, 0xc0000040),
+            (b".bss", b"", 524288, 0xc0000080), stack=262144))
+        # The pointer may not turn the stack record into an address.
+        table, = unpack_from("<I", obj, 8)
+        self.reject(change(obj, table+18+8, pack("<IH", 0, 5)), b"symbol extent")
+
+    def test_stack_rejections(self):
+        for value in (0, 4095, 4097, 262145, 266240, (1 << 32)+4096, (1 << 64)-1):
+            self.reject(tool_object(stack=value), b"stack size")
+        obj = tool_object()
+        for pos, value, reason in (
+                (100, b".other\0\0", b"unexpected section"),
+                (108, b"\x01", b"section fields"),
+                (116, bytes(4), b"section fields"),
+                (120, b"\xbb", b"section extent"),
+                (124, b"\xd4", b"section fields"),
+                (132, b"\x01", b"stack size"),
+                (136, bytes(4), b"section fields"),
+                (196, b"!", b"ABI marker"),
+                (212+12, b"\x03", b"symbol extent"),
+                (212+12, b"\x04", b"symbol extent")):
+            with self.subTest(pos=pos):
+                self.reject(change(obj, pos, value), reason)
+        # Preserve raw contiguity so the short record itself must fail.
+        short = change(change(obj, 116, b"\x07"), 160, b"\xc3")
+        self.reject(change(short[:195] + short[196:], 8, pack("<I", 211)), b"stack size")
+        # Duplicate request and an otherwise valid request before .bss.
+        self.reject(change(obj, 60, obj[100:140]), b"unexpected section")
+        misplaced = obj[:60] + obj[100:140] + obj[60:100] + obj[140:]
+        self.reject(misplaced, b"unexpected section")
 
     def test_demands_and_entry(self):
         ext = b".extern callee\n"

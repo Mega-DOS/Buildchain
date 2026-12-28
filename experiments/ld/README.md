@@ -12,7 +12,7 @@ make linker test-linker MD_CORE=../Core-cc65
 
 [The builder](build_ld.py) writes `.build/ld/LD.EXE` and `.build/ld/manifest.json`. Verify the byte count and SHA-256 against the manifest before upload. It records both revisions, build tree state, source digest and tool versions. A failed build leaves the prior pair intact. Publication replaces the manifest last and restores the old executable if that replacement fails. The renames are separate, so verify the pair again after interruption.
 
-For the reference build on arm64 macOS, Apple Clang 21.0.0 and LLD 19.1.7 from Zig 0.14.1 produced 8,704 bytes with SHA-256 `3297a53f93ec6e9ce621e7bf708919b863400a91658f0398247ba7e6443c7a16`.
+For the reference build on arm64 macOS, Apple Clang 21.0.0 and LLD 19.1.7 from Zig 0.14.1 produced 8,704 bytes with SHA-256 `62939cb7039081f213eff901d4b29072dc72766c1b90e16790181ac274e93f13`.
 
 Upload LD as `LD`. Leave the completed `OBJECT` from AS in place. For the [small C example](../cc65/linear.c), reserve two empty buffers and enter
 
@@ -24,19 +24,20 @@ run LD OBJECT PROGRAM LDLOG
 
 On success LD exits 0 and writes `linked` followed by CRLF. Then `run PROGRAM` should return 29. A rejected input or short destination gives status 1. Missing streams, an invalid launch or a failed diagnostic write gives status 2. The monitor keeps failed output incomplete. Inspect any prefix with `dump`. Drop PROGRAM and LDLOG, create fresh destinations and reuse OBJECT for a retry.
 
-[Core #73](https://github.com/Mega-DOS/Core/issues/73) exercises this handoff before retrieving the text, object or executable. It uses [CC](https://github.com/Mega-DOS/Buildchain/tree/68b2dea61d9a88d31c2628d5c374e6e76fc588b4), [AS](https://github.com/Mega-DOS/Buildchain/tree/10d9426680ef92a399cf477eb96cb45e294a63fa) and LD from the revision pinned in Core's linker guide. Build each tool from its own clean checkout.
+[Core #73](https://github.com/Mega-DOS/Core/issues/73) exercises this handoff with the original tools before retrieving the text, object or executable. For the larger programs in [Buildchain #4](https://github.com/Mega-DOS/Buildchain/issues/4), use the [matching tools and Core #74 check](../../README.md#check-the-combination-on-q35).
 
 ## Input and output
 
-* Accept the assembler's AMD64 COFF layout with zero timestamp. Require nonempty .text, optional .rdata, .data and .bss in order and exactly one trailing removable .mdabi containing the 16 bytes `MD0-SYSV-LP64-NR`. Check raw extents, ordered relocation tables, names, symbol rows and string lengths. Consume the marker during linking.
+* Accept the assembler's AMD64 COFF layout with zero timestamp. Require nonempty .text, optional .rdata, .data and .bss in order, an optional [stack request](../as/README.md#object-and-memory-limits) and exactly one trailing removable .mdabi containing the 16 bytes `MD0-SYSV-LP64-NR`. Check raw extents, ordered relocation tables, names, symbol rows and string lengths.
+* Without a request, use a 16 KiB stack. Otherwise require one removable .mdstack with an eight-byte unsigned little-endian value. Accept whole 4 KiB pages from 4 KiB through 256 KiB. Copy the budget to both PE32+ stack fields. Consume both records before layout. Neither accepts symbols or relocations.
 * Require one exported `program_main` in code. Reject duplicate names. An unused external declaration creates no demand. Each referenced symbol must have a definition inside a payload section.
-* Put the image at 0x40000000. Start code at RVA 0x1000 with a call to `program_main`, preserving the launch pointer and length in RDI and RSI. INT 80h returns the result in RAX to the monitor. UD2 and three padding bytes finish the 12-byte prefix. Proof programs receive a 16 KiB stack.
+* Put the image at 0x40000000. Start code at RVA 0x1000 with a call to `program_main`, preserving the launch pointer and length in RDI and RSI. INT 80h returns the result in RAX to the monitor. UD2 and three padding bytes finish the 12-byte prefix.
 * Align sections to 4 KiB in memory and 512 bytes in the file. Text is executable and read-only. Constants are read-only. Data and zero-filled storage are writable. Only .bss has no file payload. The [experimental image profile](https://github.com/Mega-DOS/Core/blob/475798c3f3fd5cd63529a59b091cb9b3d5662b26/monitor/docs/program.md#accepted-image) permits no imports or base relocations.
 * For symbol address S, site P and signed in-place addend A, write REL32 as `S + A − (P + 4)` in .text and ADDR64 as `S + A` in .rdata or .data. Require signed 32-bit or unsigned 64-bit results respectively. Validate every site and range before the first output byte. A range error identifies the section, offset, symbol, permitted interval and computed value.
 
 ## Limits and checks
 
-One invocation has a 128 KiB object buffer, a 132 KiB image buffer and a 256 KiB stack. Each section is limited to 128 KiB, with at most 256 symbols, 127 bytes per name and 1,024 relocations in all. LD trusts the author to supply viable code and a suitable stack budget. Multiple objects, libraries, restricted builds, a [permanent ABI](https://github.com/Mega-DOS/Design/issues/23) and native rebuilding of the tools remain future work.
+One invocation has a 128 KiB object buffer, a 132 KiB image buffer and a 256 KiB stack. Code and initialized sections each have a 128 KiB limit. The independent 512 KiB limit on .bss bounds the virtual extent before page rounding. The object can have at most 256 symbols, 127 bytes per name and 1,024 relocations in all. LD validates the stack reservation. Measuring actual usage and choosing a sufficient budget remain the author’s responsibility. Multiple objects, libraries, restricted builds, a [permanent ABI](https://github.com/Mega-DOS/Design/issues/23) and native rebuilding of the tools remain future work.
 
 [Host tests](test_ld.py) compare complete images with Core's writer using independently packed objects, precomputed patches and real AS output. The [stream harness](../as/host_streams.c) splits reads and limits each output independently. The low fixed image base makes the ADDR64 upper endpoint unreachable in an ordinary link. A [direct test](test_limits.c) exercises that endpoint and one beyond it.
 
