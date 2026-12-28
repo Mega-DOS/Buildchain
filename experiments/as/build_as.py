@@ -6,6 +6,7 @@ Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 from hashlib import sha256
 import json
 from pathlib import Path
+from shutil import copy2
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -55,10 +56,22 @@ def publish(output=OUTPUT):
         binary, manifest = build(work)
         (work / "AS.EXE").write_bytes(binary)
         (work / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-        # Preserve the previous pair on all build failures. Publish the identity last.
-        for name in ("AS.EXE", "manifest.json"):
-            (work / name).replace(output / name)
-        print(manifest["sha256"], output / "AS.EXE")
+        # Publish identity last. If replacing it fails, restore the previous
+        # executable. Readers must still verify the pair across interruptions.
+        image = output / "AS.EXE"
+        previous = work / "previous"
+        if image.exists():
+            copy2(image, previous)
+        (work / "AS.EXE").replace(image)
+        try:
+            (work / "manifest.json").replace(output / "manifest.json")
+        except OSError:
+            if previous.exists():
+                previous.replace(image)
+            else:
+                image.unlink()
+            raise
+        print(manifest["sha256"], image)
 
 
 if __name__ == "__main__":

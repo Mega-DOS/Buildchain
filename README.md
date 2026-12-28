@@ -1,6 +1,6 @@
 # Buildchain
 
-Buildchain is the home of the native C compiler, assembler and linker for [Mega-DOS](https://mega-dos.dev/). The first experiment cross-builds an ordinary x86-64 program that reads C and emits assembly through the Stage 0 monitor. The native assembler, linker and production compiler are still ahead.
+Buildchain is the home of the native C compiler, assembler and linker for [Mega-DOS](https://mega-dos.dev/). The first experiment cross-builds an ordinary x86-64 program that reads C and emits assembly through the Stage 0 monitor. A [second experiment](experiments/as/README.md) assembles that text into AMD64 COFF on the guest. The linker and production compiler are still ahead.
 
 ## Build the first experiment
 
@@ -18,6 +18,17 @@ The build uses `clang` and `lld-link` on your path. Set `CLANG` and `LLD_LINK` t
 - [Build script](experiments/cc65/build.py) writes `.build/cc65/CC.EXE` and `.build/cc65/manifest.json`. The manifest records both revisions, the Buildchain working tree state, tool versions, size and SHA-256 identities. Compare the executable with the manifest before uploading it. Use a clean build for integration evidence.
 - [Host checks](experiments/cc65/test_build.py) build twice, check the ordinary program header, reject incompatible link layouts and verify that a failed link preserves both existing files.
 - The reference compiler is 9,216 bytes. Its SHA-256 is `7aead0722db02570e227bb5e2512e013b69e21b3864ecf0f70beeb61eeb871f5`. Other host tool versions may produce different bytes.
+
+## Build the assembler
+
+Use the same pinned Core checkout. These targets leave the compiler sources and its `.build/cc65` directory untouched.
+
+```sh
+make assembler MD_CORE=../Core-cc65
+make test-assembler MD_CORE=../Core-cc65
+```
+
+The [assembler guide](experiments/as/README.md) gives the syntax, limits, object format, verification steps and the separate compiler revision for [Core #72](https://github.com/Mega-DOS/Core/issues/72). The two targets write the assembler and manifest to `.build/as` and run host checks respectively.
 
 ## Run on Stage 0
 
@@ -39,6 +50,6 @@ Keep inputs small, with definitions before use and no arithmetic overflow. Prepr
 
 ## License and credits
 
-Track work in [GitHub Issues](https://github.com/Mega-DOS/Buildchain/issues). See the [contribution guide](https://github.com/Mega-DOS/.github/blob/main/CONTRIBUTING.md). Original project material and the Core #65 experiment use the [MIT license](LICENSE).
+Track work in [GitHub Issues](https://github.com/Mega-DOS/Buildchain/issues). See the [contribution guide](https://github.com/Mega-DOS/.github/blob/main/CONTRIBUTING.md). Original project material and both experiments use the [MIT license](LICENSE).
 
 *Co-authored by Mega-DOS contributors and OpenAI Codex.*

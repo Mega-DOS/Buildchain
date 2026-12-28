@@ -1,4 +1,4 @@
-# Cross-build the Core #65 experiment. See README.md for prerequisites.
+# Cross-build the Stage 0 experiments. See README.md for prerequisites.
 # Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 MD_CORE ?= ../Core
 PYTHON ?= python3
