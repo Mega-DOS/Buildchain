@@ -17,3 +17,10 @@ assembler:
 
 test-assembler:
 	$(PYTHON) -B experiments/as/test_as.py
+
+.PHONY: linker test-linker
+linker:
+	$(PYTHON) -B experiments/ld/build_ld.py
+
+test-linker:
+	$(PYTHON) -B experiments/ld/test_ld.py

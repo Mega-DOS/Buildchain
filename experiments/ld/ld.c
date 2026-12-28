@@ -1,0 +1,327 @@
+// experiments/ld/ld.c | Link one ordinary Stage 0 AMD64 object.
+// See README.md. One invocation per process. All storage starts zeroed.
+// Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
+#include "streams.h"
+
+enum { LIMIT = 128*1024, SYMBOLS = 256, SITES = 1024,
+       BASE = 0x40000000, TEXT = 0x1000, PREFIX = 12,
+       PE = 192, OPT = PE + 24, TABLE = OPT + 240 };
+static uint8_t obj[LIMIT], image[LIMIT + 4096];
+static unsigned length, output;
+enum kind { CODE, CONST, DATA, ZERO, ABI };
+struct section {
+    char name[8];
+    unsigned attributes;
+    unsigned size, raw, fixups, count, rva, file;
+};
+// In AS order. Only normal sections get RVAs. The marker is consumed here.
+static struct section sections[] = {
+    {.name = ".text",  0x60300020}, {.name = ".rdata", 0x40400040}, {.name = ".data", 0xc0400040},
+    {.name = ".bss",   0xc0400080}, {.name = ".mdabi", 0x00100800}
+};
+static struct section *by_index[6]; // COFF section indices start at one.
+struct symbol { unsigned name, len, address; };
+static struct symbol symbols[SYMBOLS];
+
+static unsigned align(unsigned n, unsigned step) { return (n + step - 1) & ~(step - 1); }
+static bool equal(const uint8_t *a, const void *b, unsigned n) {
+    const uint8_t *p = b;
+    for (unsigned i = 0; i < n; ++i) if (a[i] != p[i]) return false;
+    return true;
+}
+static unsigned u16(unsigned i) { return obj[i] | obj[i+1] << 8; }
+static unsigned u32(unsigned i) { return u16(i) | u16(i+2) << 16; }
+static uint64_t u64(unsigned i) { return u32(i) | (uint64_t)u32(i+4) << 32; }
+static void write_le(unsigned i, uint64_t v, unsigned n) {
+    for (unsigned j = 0; j < n; ++j) image[i+j] = v >> (8*j);
+}
+static void copy(unsigned i, const void *bytes, unsigned n) {
+    const uint8_t *p = bytes;
+    for (unsigned j = 0; j < n; ++j) image[i+j] = p[j];
+}
+
+static const char *read_sections(unsigned count, unsigned table) {
+    // This experiment accepts AS's canonical, contiguous raw data, then
+    // contiguous relocations, symbols and strings, with no overlapping rows.
+    unsigned next = 0, cursor = 20 + count*40;
+    if (cursor > table) return "truncated sections";
+    for (unsigned i = 1; i <= count; ++i) {
+        unsigned row = 20 + (i-1)*40;
+        while (next <= ABI && !equal(obj+row, sections[next].name, 8)) ++next;
+        if (next > ABI || (i == 1 && next != CODE) || (i == count) != (next == ABI))
+            return "unexpected section";
+        struct section *s = by_index[i] = &sections[next];
+        s->size = u32(row+16);
+        s->raw = u32(row+20);
+        s->fixups = u32(row+24);
+        s->count = u16(row+32);
+        if (u64(row+8) || u32(row+28) || u16(row+34) || u32(row+36) != s->attributes ||
+            !s->size || s->size > LIMIT || (!s->count && s->fixups)) return "section fields";
+        if (next == ZERO) {
+            if (s->raw || s->count) return "BSS payload";
+        } else {
+            if (s->raw != cursor || s->size > table-cursor) return "section extent";
+            cursor += s->size;
+        }
+        ++next;
+    }
+    struct section *tag = &sections[ABI];
+    if (tag->size != 16 || tag->count || !equal(obj+tag->raw, "MD0-SYSV-LP64-NR", 16))
+        return "ABI marker";
+    unsigned sites = 0;
+    for (unsigned i = 1; i < count; ++i) {
+        struct section *s = by_index[i];
+        if (!s->count) continue;
+        sites += s->count;
+        if (sites > SITES || s->fixups != cursor || s->count > (table-cursor)/10)
+            return "relocation extent";
+        cursor += 10*s->count;
+    }
+    return cursor == table ? nullptr : "unexpected COFF bytes";
+}
+
+static const char *layout(unsigned count) {
+    // The DOS stub, ABI record and PE header follow Core's ABI 0 upload
+    // profile. No imports, symbols, optional directories or base fixups.
+    static const uint8_t dos[] = {0x4d,0x5a,0xa0,0,1,0,0,0,4,0,16,0,255,255,6,0,0,1};
+    static const uint8_t message[] =
+        "\x0e\x1f\xba\x0e\0\xb4\x09\xcd\x21\xb8\x01\x4c\xcd\x21"
+        "This program requires Mega-DOS.\r\nYour DOS is insufficiently Mega.\r\n$";
+    copy(0, dos, sizeof dos);
+    image[24] = 64;
+    image[60] = PE;
+    copy(64, message, sizeof message - 1);
+    copy(PE-32, "Mega-DOS\1\0\x20\0\0\0\x64\x86\1\1\1", 19);
+    copy(PE, "PE\0\0\x64\x86", 6);
+    image[PE+6] = count;
+    write_le(PE+20, 0x002200f0, 4);
+    write_le(OPT, 0x20b, 2);
+    write_le(OPT+16, TEXT, 4);
+    write_le(OPT+20, TEXT, 4);
+    write_le(OPT+24, BASE, 8);
+    write_le(OPT+32, 4096, 4);
+    write_le(OPT+36, 512, 4);
+    write_le(OPT+68, 0x444d, 2);
+    write_le(OPT+72, 16384, 8);
+    write_le(OPT+80, 16384, 8);
+
+    output = align(TABLE + count*40, 512);
+    write_le(OPT+60, output, 4);
+    unsigned rva = TEXT, data_bytes = 0;
+    for (unsigned i = 1; i <= count; ++i) {
+        struct section *s = by_index[i];
+        unsigned row = TABLE + 40*(i-1);
+        unsigned prefix = s == sections ? PREFIX : 0;
+        unsigned size = s->size + prefix;
+        unsigned raw = s == &sections[ZERO] ? 0 : align(size, 512);
+        if (raw > sizeof image - output) return "image limit";
+        copy(row, s->name, 8);
+        write_le(row+8, size, 4);
+        write_le(row+12, rva, 4);
+        write_le(row+16, raw, 4);
+        write_le(row+20, raw ? output : 0, 4);
+        write_le(row+36, s->attributes & ~0x00f00000u, 4); // Remove object alignment.
+        s->file = output + prefix;
+        s->rva = rva + prefix;
+        if (raw) copy(s->file, obj+s->raw, s->size);
+        if (prefix) write_le(OPT+4, raw, 4);
+        else data_bytes += raw;
+        rva += align(size, 4096);
+        output += raw;
+    }
+    write_le(OPT+8, data_bytes, 4);
+    write_le(OPT+12, sections[ZERO].size, 4);
+    write_le(OPT+56, rva, 4);
+    return nullptr;
+}
+
+// Validate names before echoing any part of the input on the operator log.
+static bool valid_name(const struct symbol *s) {
+    for (unsigned i = 0; i < s->len; ++i) {
+        uint8_t c = obj[s->name+i];
+        if (c == '_' || c == '.' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) continue;
+        if (!i || c < '0' || c > '9') return false;
+    }
+    return s->len != 0;
+}
+
+// Error context lives until the diagnostic is written. Only refer to a
+// validated symbol and a known section, even for a malformed relocation.
+static const struct symbol *culprit;
+static const struct section *where;
+static unsigned site;
+static const char *range;
+static int64_t value;
+
+static const char *resolve(unsigned table, unsigned section_count, unsigned symbol_count) {
+    unsigned strings = table + 18*symbol_count;
+    if (length - strings < 4 || u32(strings) != length - strings) return "string table";
+    unsigned next = strings + 4, main = 0;
+    for (unsigned i = 0; i < symbol_count; ++i) {
+        unsigned row = table + i*18, offset = u32(row+8), section = u16(row+12);
+        unsigned storage = obj[row+16];
+        struct symbol *s = &symbols[i];
+        if (u16(row+14) || obj[row+17] || (storage != 2 && storage != 3))
+            return "symbol class";
+        if (u32(row)) {
+            s->name = row;
+            while (s->len < 8 && obj[row+s->len]) ++s->len;
+            for (unsigned k = s->len; k < 8; ++k) if (obj[row+k]) return "symbol padding";
+        } else {
+            if (u32(row+4) != next - strings) return "symbol name offset";
+            s->name = next;
+            while (next < length && obj[next]) ++next;
+            s->len = next - s->name;
+            if (next == length || s->len <= 8 || s->len > 127) return "long symbol";
+            ++next;
+        }
+        if (!valid_name(s)) return "invalid symbol name";
+        culprit = s;
+        for (unsigned j = 0; j < i; ++j)
+            if (symbols[j].len == s->len && equal(obj+s->name, obj+symbols[j].name, s->len))
+                return "duplicate name";
+        if (!section) {
+            if (storage != 2 || offset) return "external symbol";
+            culprit = nullptr;
+            continue; // An unused declaration creates no demand.
+        }
+        if (section > section_count || offset >= by_index[section]->size) return "symbol extent";
+        s->address = BASE + by_index[section]->rva + offset;
+        if (s->len == 12 && equal(obj+s->name, "program_main", 12)) {
+            if (section != 1 || storage != 2) return "wrong entry";
+            main = s->address;
+        }
+        culprit = nullptr;
+    }
+    if (next != length) return "trailing strings";
+    if (!main) return "missing program_main";
+    // The monitor supplies aligned RSP and the MDLP pair in RDI/RSI.
+    // CALL preserves both arguments. INT 80 returns all of RAX. UD2
+    // catches an unexpected return. Pad to AS's four-byte alignment.
+    unsigned start = sections[CODE].file - PREFIX;
+    image[start] = 0xe8;
+    write_le(start+1, main - (BASE + TEXT + 5), 4);
+    copy(start+5, "\xcd\x80\x0f\x0b\xcc\xcc\xcc", 7);
+    return nullptr;
+}
+
+// Interpret the eight object bytes as a signed addend. Unsigned
+// addition wraps by definition. A negative addend must lower the VA,
+// while a nonnegative one must never lower it.
+static bool addr64(uint64_t target, uint64_t addend, uint64_t *result) {
+    *result = target + addend;
+    return addend >> 63 ? *result < target : *result >= target;
+}
+
+static const char *patch(unsigned section_count, unsigned symbol_count) {
+    for (unsigned i = 1; i <= section_count; ++i) {
+        struct section *s = by_index[i];
+        unsigned end = 0;
+        for (unsigned k = 0; k < s->count; ++k) {
+            unsigned row = s->fixups + 10*k, at = u32(row), index = u32(row+4);
+            unsigned width = i == 1 ? 4 : 8;
+            where = s;
+            site = at;
+            culprit = index < symbol_count ? &symbols[index] : nullptr;
+            if (u16(row+8) != (i == 1 ? 4u : 1u)) return "relocation kind";
+            if (at < end || at > s->size || width > s->size-at) return "relocation site";
+            end = at + width;
+            if (!culprit) return "symbol index";
+            unsigned target = culprit->address;
+            if (!target) return "unresolved symbol";
+            if (i == 1) {
+                int64_t p = BASE + s->rva + at;
+                value = (int64_t)target + (int32_t)u32(s->raw+at) - (p+4);
+                if (value < INT32_MIN || value > INT32_MAX) {
+                    range = " [-2147483648,2147483647] value=";
+                    return "REL32 range";
+                }
+                write_le(s->file+at, value, 4);
+            } else {
+                uint64_t result;
+                if (!addr64(target, u64(s->raw+at), &result)) {
+                    // At this fixed base, only a negative result can fail.
+                    value = (int64_t)result;
+                    range = " [0,18446744073709551615] value=";
+                    return "ADDR64 range";
+                }
+                write_le(s->file+at, result, 8);
+            }
+        }
+    }
+    where = nullptr;
+    culprit = nullptr;
+    return nullptr;
+}
+
+static const char *link_object(void) {
+    if (length < 20 || u16(0) != 0x8664 || u32(4) || u32(16)) return "AMD64 COFF header";
+    unsigned section_count = u16(2), table = u32(8), symbol_count = u32(12);
+    if (section_count < 2 || section_count > 5 || table > length ||
+        symbol_count > SYMBOLS || symbol_count*18 > length-table)
+        return "object bounds";
+    // The last section is the ABI marker. Only the others receive RVAs.
+    unsigned payload_count = section_count-1;
+    const char *why = read_sections(section_count, table);
+    if (!why) why = layout(payload_count);
+    if (!why) why = resolve(table, payload_count, symbol_count);
+    if (!why) why = patch(payload_count, symbol_count);
+    return why;
+}
+
+static bool send(unsigned handle, const uint8_t *bytes, unsigned n) {
+    for (unsigned at = 0; at < n; at += 8) {
+        unsigned take = n-at > 8 ? 8 : n-at;
+        uint64_t data = 0;
+        for (unsigned i = 0; i < take; ++i) data |= (uint64_t)bytes[at+i] << (8*i);
+        struct transfer t = raw(RAW_WRITE, handle, data, take);
+        if (t.status != OK || t.count != take) return false;
+    }
+    return true;
+}
+
+static bool text(unsigned handle, const char *str) {
+    unsigned n = 0;
+    while (str[n]) ++n;
+    return send(handle, (const uint8_t *)str, n);
+}
+
+static bool number(unsigned handle, int64_t v) {
+    uint8_t digits[20];
+    unsigned at = sizeof digits;
+    uint64_t magnitude = v < 0 ? 0-(uint64_t)v : (uint64_t)v;
+    do {
+        digits[--at] = '0' + magnitude%10;
+        magnitude /= 10;
+    } while (magnitude);
+    if (v < 0) digits[--at] = '-';
+    return send(handle, digits+at, sizeof digits-at);
+}
+
+static bool report(unsigned handle, const char *why) {
+    if (!text(handle, why ? why : "linked")) return false;
+    if (where && (!text(handle, " OBJECT ") || !text(handle, where->name) ||
+                  !text(handle, "+") || !number(handle, site))) return false;
+    if (culprit && (!text(handle, " ") || !send(handle, obj+culprit->name, culprit->len))) return false;
+    if (range && (!text(handle, range) || !number(handle, value))) return false;
+    return text(handle, "\r\n");
+}
+
+// Each invocation has fresh zeroed storage and the launch record in
+// RDI/RSI. Finish every validation and fixup before writing PROGRAM.
+uint64_t program_main(const struct launch *record, size_t size) {
+    struct streams io;
+    if (!discover(record, size, &io) || !io.input || !io.output || !io.diagnostics) return 2;
+    const char *why = nullptr;
+    for (;;) {
+        struct transfer t = raw(RAW_READ, io.input, 0, 8);
+        if (t.status == END && !t.count) break;
+        if (t.status != OK || !t.count || t.count > 8) { why = "read failed"; break; }
+        if (t.count > LIMIT-length) { why = "object limit"; break; }
+        for (unsigned i = 0; i < t.count; ++i) obj[length++] = t.bytes >> (i*8);
+    }
+    if (!why) why = link_object();
+    if (!why && !send(io.output, image, output)) why = "output full";
+    if (!report(io.diagnostics, why)) return 2;
+    return why ? 1 : 0;
+}

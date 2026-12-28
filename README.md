@@ -1,6 +1,6 @@
 # Buildchain
 
-Buildchain is the home of the native C compiler, assembler and linker for [Mega-DOS](https://mega-dos.dev/). The first experiment cross-builds an ordinary x86-64 program that reads C and emits assembly through the Stage 0 monitor. A [second experiment](experiments/as/README.md) assembles that text into AMD64 COFF on the guest. The linker and production compiler are still ahead.
+Buildchain is the home of the native C compiler, assembler and linker for [Mega-DOS](https://mega-dos.dev/). The first experiment cross-builds an ordinary x86-64 program that reads C and emits assembly through the Stage 0 monitor. A [second experiment](experiments/as/README.md) assembles that text into AMD64 COFF on the guest. The [linker](experiments/ld/README.md) turns one such object into an ordinary program in the same boot.
 
 ## Build the first experiment
 
@@ -28,7 +28,17 @@ make assembler MD_CORE=../Core-cc65
 make test-assembler MD_CORE=../Core-cc65
 ```
 
-The [assembler guide](experiments/as/README.md) gives the syntax, limits, object format, verification steps and the separate compiler revision for [Core #72](https://github.com/Mega-DOS/Core/issues/72). The two targets write the assembler and manifest to `.build/as` and run host checks respectively.
+The archived [assembler guide](experiments/as/README.md) gives the syntax, limits, object format, verification steps and the separate compiler revision for [Core #72](https://github.com/Mega-DOS/Core/issues/72). That revision predates the [native linker](#build-the-linker). The two targets write the assembler and manifest to `.build/as` and run host checks respectively.
+
+## Build the linker
+
+Use the same pinned Core checkout. Build LD.EXE and its manifest under `.build/ld` and run the host checks.
+
+```sh
+make linker test-linker MD_CORE=../Core-cc65
+```
+
+The [linker guide](experiments/ld/README.md) describes the accepted objects, limits, entry sequence and how to run the result in [Core #73](https://github.com/Mega-DOS/Core/issues/73).
 
 ## Run on Stage 0
 
@@ -50,6 +60,6 @@ Keep inputs small, with definitions before use and no arithmetic overflow. Prepr
 
 ## License and credits
 
-Track work in [GitHub Issues](https://github.com/Mega-DOS/Buildchain/issues). See the [contribution guide](https://github.com/Mega-DOS/.github/blob/main/CONTRIBUTING.md). Original project material and both experiments use the [MIT license](LICENSE).
+Track work in [GitHub Issues](https://github.com/Mega-DOS/Buildchain/issues). See the [contribution guide](https://github.com/Mega-DOS/.github/blob/main/CONTRIBUTING.md). Original project material and all three experiments use the [MIT license](LICENSE).
 
 *Co-authored by Mega-DOS contributors and OpenAI Codex.*
