@@ -40,7 +40,25 @@ exam OUTPUT 0
 
 Expect 9,983 assembly bytes, a 3,260-byte object and a 3,584-byte program. OUTPUT contains the four bytes unchanged and LOG is empty. CCLOG reports the occupied arena in bytes and a stack sample. ASLOG contains `assembled` and LDLOG contains `linked`, each with CRLF.
 
-Repeat from reset with one edit in the source. Change `return byte;` to `return 255 - byte;`. The same input now gives `D0 D0 FF E2`. To exercise a failure, run the original COPY with a fresh three-byte destination and a fresh log. Expect exit 2, an incomplete `2F 2F 00` prefix and `copy output full` with CRLF in the log. Keep INPUT for the retry. Use new destinations for each run.
+To exercise a failure, keep INPUT and the successful OUTPUT. The monitor has 16 buffer slots. The first run above occupies 13 of them. Inspect the short result and its log before releasing those two slots for a retry.
+
+```text
+create SHORT 3
+create SHORTLOG 32
+run COPY INPUT SHORT SHORTLOG
+exam SHORT 0
+exam SHORTLOG 0
+drop SHORT
+drop SHORTLOG
+create FINAL 4
+create AGAIN 32
+run COPY INPUT FINAL AGAIN
+exam FINAL 0
+```
+
+Expect exit 2, an incomplete `2F 2F 00` prefix and `copy output full` with CRLF in SHORTLOG. The retry should exit 0 and copy all four original bytes into FINAL.
+
+Repeat the first build from reset with one edit in the source. Change `return byte;` to `return 255 - byte;`. The same input now gives `D0 D0 FF E2`.
 
 For the automated check, keep an integration Core checkout alongside the separate, pinned writer checkout. With the directories named as shown, run from Buildchain.
 
