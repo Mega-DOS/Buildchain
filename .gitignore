@@ -35,3 +35,7 @@ $RECYCLE.BIN/
 
 # Keep skills-lock.json tracked and install skills locally.
 /.agents/skills/
+
+# Cross-built images and local verification output
+/.build/
+__pycache__/
