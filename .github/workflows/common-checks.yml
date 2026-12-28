@@ -1,0 +1,8 @@
+# MIT, co-authored by Mega-DOS contributors and OpenAI Codex.
+name: Common checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  common:
+    uses: Mega-DOS/.github/.github/workflows/shared-checks.yml@670218ec62664e08bc2e80e16cd52c7988dcc6ff
