@@ -140,11 +140,10 @@ static void reference(void) {
     }
 }
 
-enum kind { REG, SLOT, IMM, BYTE };
+enum kind { REG, SLOT, IMM, BYTE, R8, FIELD, HANDLE };
 struct operand { enum kind kind; unsigned reg, value; };
-static unsigned reg64(void) {
+static unsigned reg64(struct token t) {
     static const char names[][4] = {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi"};
-    struct token t = word();
     for (unsigned i = 0; i < 8; ++i) if (is(t, names[i])) return i;
     fail(t.at, "expected 64-bit register");
     return 0;
@@ -152,22 +151,25 @@ static unsigned reg64(void) {
 static struct operand operand(void) {
     if (take('$')) return (struct operand){IMM, 0, signed32()};
     if (take('%')) {
-        unsigned start = pos;
-        if (is(word(), "al")) return (struct operand){BYTE, 0, 0};
-        pos = start;
-        return (struct operand){REG, reg64(), 0};
+        struct token t = word();
+        if (is(t, "al")) return (struct operand){BYTE, 0, 0};
+        if (is(t, "r8")) return (struct operand){R8, 0, 0};
+        return (struct operand){REG, reg64(t), 0};
     }
     unsigned displacement = peek() == '(' ? 0 : signed32();
-    if (!take('(') || !take('%')) fail(pos, "expected stack slot");
-    unsigned base = reg64();
-    if (base != 4 && base != 5) fail(pos, "expected %rsp or %rbp");
+    if (!take('(') || !take('%')) fail(pos, "expected memory operand");
+    unsigned base = reg64(word());
     if (!take(')')) fail(pos, "expected ')'");
+    // Keep stream loads distinct from the writable frame and stack slots.
+    if (base == 7) return (struct operand){FIELD, base, displacement};
+    if (base == 3) return (struct operand){HANDLE, base, displacement};
+    if (base != 4 && base != 5) fail(pos, "expected %rsp or %rbp for stack, %rdi or %rbx for streams");
     return (struct operand){SLOT, base, displacement};
 }
 
 static void modrm(unsigned field, struct operand rm) {
     unsigned mode = 3;
-    if (rm.kind == SLOT) {
+    if (rm.kind == SLOT || rm.kind == FIELD || rm.kind == HANDLE) {
         // %rbp needs a displacement even for zero. %rsp needs the SIB byte.
         mode = !rm.value && rm.reg != 5 ? 0 : fits_byte(rm.value) ? 1 : 2;
     }
@@ -180,8 +182,15 @@ static void instruction(struct token op) {
     if (current != TEXT) { fail(op.at, "instruction outside .text"); return; }
     if (is(op, "retq") || is(op, "ret")) { emit(0xc3, 1); return; }
     if (is(op, "leave")) { emit(0xc9, 1); return; }
-    if (is(op, "call") || is(op, "callq") || is(op, "jmp") || is(op, "je") || is(op, "jne")) {
-        if (is(op, "je") || is(op, "jne")) emit(is(op, "je") ? 0x840f : 0x850f, 2);
+    if (is(op, "int")) {
+        if (!take('$') || number(255, 0) != 129) fail(op.at, "expected $129");
+        else emit(0x81cd, 2);
+        return;
+    }
+    unsigned branch = is(op, "je") ? 0x840f : is(op, "jne") ? 0x850f :
+                      is(op, "jb") ? 0x820f : is(op, "ja") ? 0x870f : 0;
+    if (branch || is(op, "call") || is(op, "callq") || is(op, "jmp")) {
+        if (branch) emit(branch, 2);
         else emit(is(op, "jmp") ? 0xe9 : 0xe8, 1);
         reference();
         return;
@@ -197,14 +206,34 @@ static void instruction(struct token op) {
         else emit((is(op, "pushq") ? 0x50 : 0x58) + a.reg, 1);
         return;
     }
-    if (!(mov || add || sub || cmp || test || mul || extend)) {
+    bool field = is(op, "movl");
+    if (!(mov || field || add || sub || cmp || test || mul || extend)) {
         fail(op.at, "unknown instruction");
         return;
     }
     struct operand src = operand();
     if (!take(',')) { fail(pos, "expected ','"); return; }
+    if (field) {
+        // The 32-bit load clears the high half and reads only one record field.
+        if (!take('%')) { fail(op.at, "invalid operands"); return; }
+        struct token dst = word();
+        if (src.kind != FIELD || !(is(dst, "eax") || is(dst, "ecx")))
+            fail(op.at, "invalid operands");
+        else { emit(0x8b, 1); modrm(is(dst, "ecx"), src); }
+        return;
+    }
     struct operand dst = operand();
     if (error) return;
+    // R8 carries the requested and returned byte counts. Its high register
+    // bit lives in REX.B for the immediate move and REX.R for the readback.
+    if (mov && src.kind == IMM && dst.kind == R8) {
+        emit(0xc0c749, 3); emit(src.value, 4);
+        return;
+    }
+    if (mov && src.kind == R8 && dst.kind == REG) {
+        emit(0x894c, 2); modrm(0, dst);
+        return;
+    }
     emit(0x48, 1);
     if (extend && src.kind == BYTE && dst.kind == REG) {
         emit(0xb60f, 2);
@@ -217,7 +246,7 @@ static void instruction(struct token op) {
         emit(mov ? 0xc7 : small ? 0x83 : 0x81, 1);
         modrm(sub ? 5 : cmp ? 7 : 0, dst);
         emit(src.value, small ? 1 : 4);
-    } else if (mov && src.kind == SLOT && dst.kind == REG) {
+    } else if (mov && (src.kind == SLOT || src.kind == HANDLE) && dst.kind == REG) {
         emit(0x8b, 1);
         modrm(dst.reg, src);
     } else if (src.kind == REG && ((dst.kind == REG && !extend && !mul)

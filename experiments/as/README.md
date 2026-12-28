@@ -44,17 +44,22 @@ Write one label, directive or instruction per line. Use LF or CRLF, optional fin
 | `.stack n` | Request an initial stack in bytes once per object. Use a multiple of 4,096 from 4,096 through 262,144. The declaration leaves the current section unchanged. Omit it for the 16 KiB default. |
 | `.quad n`, `.quad name`, `.quad name+8`, `.quad name-4` | Emit one little-endian value in `.rdata` or `.data`. Constants range from −2⁶³ to 2⁶⁴−1. Symbol addends are signed 64-bit. |
 
-Use the eight registers `%rax`, `%rcx`, `%rdx`, `%rbx`, `%rsp`, `%rbp`, `%rsi` and `%rdi`. The only byte register is `%al`. Use signed 32-bit values in immediates such as `$-1` and stack slots such as `-8(%rbp)` and `(%rsp)`. Either stack base accepts an optional displacement. The assembler checks encoding widths. The author owns stack allocation, alignment, calling convention and register preservation.
+In the table, a register means one of `%rax`, `%rcx`, `%rdx`, `%rbx`, `%rsp`, `%rbp`, `%rsi` and `%rdi`. Additional forms name their registers explicitly. Use signed 32-bit immediates and displacements. Stack slots such as `-8(%rbp)` and `(%rsp)` allow either stack base and an optional displacement. The assembler checks encoding widths. The author owns stack allocation, alignment, calling convention and register preservation.
 
 | Instruction | Operands, source first |
 | --- | --- |
 | `movq` | Register to register, immediate to register, or a register and a stack slot in either order |
+| `movq` for streams | Load `disp(%rbx)` into a register, move an immediate into `%r8` or move `%r8` into a register |
+| `movl` | Load `disp(%rdi)` into `%eax` or `%ecx`, clearing the upper 32 bits |
+| `int` | Only `$129`, the Stage 0 stream interrupt |
 | `addq`, `subq`, `cmpq` | Register or immediate to register |
 | `imulq`, `testq` | Two registers |
 | `negq`, `pushq`, `popq` | One register |
 | `setl`, `movzbq` | `setl %al` or `movzbq %al, register` |
-| `call`, `callq`, `je`, `jne`, `jmp` | One symbol, local or global in `.text` or explicitly external |
+| `call`, `callq`, `je`, `jne`, `jb`, `ja`, `jmp` | One symbol, local or global in `.text` or explicitly external |
 | `leave`, `retq`, `ret` | No operands |
+
+[Buildchain #5](https://github.com/Mega-DOS/Buildchain/issues/5) uses `jb` and `ja` for unsigned bounds checks. The stream layer reads launch fields via `%rdi` and saved handles via `%rbx`. Both loads accept an optional displacement. The [counted transfer](https://github.com/Mega-DOS/Core/blob/2fa29f49aa0308d114f37b7d9c7a7b179b4d5266/monitor/docs/program.md#counted-raw-transfers) takes the requested count in `%r8` and returns the actual count there.
 
 ## Object and memory limits
 
@@ -68,12 +73,12 @@ Anonymous snippets can assemble with no symbols. Core's checked link rejects suc
 
 The assembler reserves 128 KiB for source plus a sentinel, 128 KiB for the complete object, space for 256 distinct names of up to 127 bytes each and 1,024 fixups including local branches. Code and initialized sections are each limited to 128 KiB. The independent `.bss` limit is 512 KiB across all reservations, even when the section is reopened. Raising the source and object limits to fit a larger `.bss` would grow the assembler’s own storage requirements again.
 
-AS itself reserves a 256 KiB stack. The reference executable has a 296 KiB virtual image extent including its header. Actual stack high-water usage remains unmeasured.
+AS itself reserves a 256 KiB stack. The reference executable has a 300 KiB virtual image extent including its header. Actual stack high-water usage remains unmeasured.
 
 ## Verification
 
-On arm64 macOS with Apple Clang 21.0.0 and LLD 19.1.7 from Zig 0.14.1, two builds produced the same 10,752 bytes. The executable SHA-256 was `90bfd95bcbe0ea33ba3fe1b8d8c23dcc335c2558ad3f47b64beb6d84862080f3`. The [host tests](test_as.py) exercise the actual program with counted streams, independent instruction and whole-object fixtures, Core's native object checks, stack declarations, virtual reservations, range errors, table exhaustion, short writes, clean retry and failed publication. A two-object LLD link checks the resolved call and positive and negative pointer addends. The pinned build checkout predates Core's checked link for compiler output.
+On arm64 macOS with Apple Clang 21.0.0 and LLD 19.1.7 from Zig 0.14.1, two builds produced the same 11,264 bytes. The executable SHA-256 was `85e0e365c416700fc5d7f761bd766efdb54cf025f57d0e8d4148a20bcabed3f7`. The [host tests](test_as.py) exercise the actual program with counted streams, independent instruction and whole-object fixtures, Core's native object checks, stack declarations, virtual reservations, range errors, table exhaustion, short writes, clean retry and failed publication. A two-object LLD link checks the resolved call and positive and negative pointer addends. The pinned build checkout predates Core's checked link for compiler output.
 
-Follow [the Q35 guide](../../README.md#check-the-combination-on-q35) for the matching guest qualification. The [original guide for Core #72](https://github.com/Mega-DOS/Buildchain/blob/10d9426680ef92a399cf477eb96cb45e294a63fa/experiments/as/README.md#verification) covers the earlier assembler. The host tests here exercise neither Q35 nor physical hardware.
+[Core #75](https://github.com/Mega-DOS/Core/issues/75) checks the stream compiler with this assembler on Q35. Keep the earlier revisions for [Core #74](https://github.com/Mega-DOS/Buildchain/blob/0e117ef5da4486f08b205a871906658f6d2e53fb/README.md#check-the-combination-on-q35) and [Core #72](https://github.com/Mega-DOS/Buildchain/blob/10d9426680ef92a399cf477eb96cb45e294a63fa/experiments/as/README.md#verification). The host tests here exercise neither Q35 nor physical hardware.
 
 *Co-authored by Mega-DOS contributors and OpenAI Codex.*

@@ -1,4 +1,4 @@
-"""Build, stream, encode and link on the host. See Core #72 and #74 for Q35.
+"""Build, stream, encode and link on the host. See Core #72, #74 and #75 for Q35.
 
 Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 """
@@ -141,6 +141,54 @@ program_main:
         data = self.assemble(b".section .text\n.globl f\nf:\n" + text.rstrip().encode())
         expected = bytes.fromhex("".join(code for _, code in cases))
         self.assertEqual(data[100:100+len(expected)], expected)
+
+    def test_stream_forms(self):
+        source = b"""\
+.text
+.globl program_main
+program_main:
+ movl (%rdi), %eax
+ movl 48(%rdi), %ecx
+ movl -129(%rdi), %eax
+ movq (%rbx), %rax
+ movq -128(%rbx), %rcx
+ movq 128(%rbx), %rax
+ movq $1, %r8
+ int $129
+ movq %r8, %rcx
+loop:
+ jb done
+ ja loop
+done:
+ retq
+ ja program_main
+"""
+        code = bytes.fromhex("8b07 8b4f30 8b877fffffff 488b03 488b4b80 488b8380000000 "
+                             "49c7c001000000 cd81 4c89c1 0f8206000000 0f87f4ffffff "
+                             "c3 0f8700000000")
+        obj = self.assemble(source)
+        end = 100 + len(code)
+        self.assertEqual(obj[100:end], code)
+        self.assertEqual(obj[end:end+16], b"MD0-SYSV-LP64-NR")
+        self.assertEqual(unpack_from("<IIH", obj, end+16), (len(code)-4, 0, 4))
+
+    def test_stream_diagnostics(self):
+        for instruction, reason in (
+                (b"movl (%rdi), %rax", b"invalid operands"),
+                (b"movl (%rbx), %eax", b"invalid operands"),
+                (b"movl 2147483648(%rdi), %eax", b"integer out of range"),
+                (b"movq (%rdi), %rax", b"invalid operands"),
+                (b"movq %rax, (%rbx)", b"invalid operands"),
+                (b"movq %rax, (%rdi)", b"invalid operands"),
+                (b"movq %rax, %r8", b"invalid operands"),
+                (b"addq %r8, %rcx", b"invalid operands"),
+                (b"int $128", b"expected $129"),
+                (b"int 129", b"expected $129"),
+                (b"int $385", b"integer out of range"),
+                (b"jb gone", b"undefined symbol"),
+                (b"ja data\n.data\ndata:\n.quad 1", b"outside .text")):
+            with self.subTest(instruction=instruction):
+                self.reject(HAND + instruction, reason)
 
     def test_external_object(self):
         # Check the whole object independently, including every zero/reserved byte.

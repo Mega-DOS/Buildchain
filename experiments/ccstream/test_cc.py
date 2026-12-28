@@ -1,0 +1,169 @@
+"""experiments/ccstream/test_cc.py | Check the native COPY compiler on the host.
+
+See README.md for the distinction between the text model and Core #75.
+Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
+"""
+
+from hashlib import sha256
+import json
+from pathlib import Path
+from struct import pack_into
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+
+import build_cc as builder
+from build_cc import seed
+from model import GRANTS, INPUT, LOG, OUTPUT, launch, run
+
+COPY = (builder.HERE / "copy.c").read_bytes()
+LINEAR = (builder.HERE.parent / "cc65/linear.c").read_bytes()
+
+
+class CompilerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.work = Path(folder.name)
+        here = builder.HERE.parent
+        for src in (builder.SOURCE, here / "as/as.c", here / "ld/ld.c"):
+            subprocess.run([seed.PORT.cpu.compiler()[0], "-std=c23", "-Wall", "-Wextra", "-Werror",
+                            "-O2", "-iquote", seed.CORE / seed.ENTRY.parent, src,
+                            here / "as/host_streams.c", "-o", cls.work / src.stem], check=True)
+
+    def invoke(self, tool, data, status=0, capacity=32768, log=512):
+        proc = subprocess.run([self.work / tool, str(capacity), str(log)],
+                              input=data, capture_output=True, timeout=10)
+        self.assertEqual(proc.returncode, status, proc.stderr)
+        if not status:
+            if tool == "cc":
+                self.assertEqual(proc.stderr,
+                                 f"arena={len(data)+len(proc.stdout)} stack_sample=0\r\n".encode())
+            else:
+                self.assertEqual(proc.stderr, {"as": b"assembled\r\n", "ld": b"linked\r\n"}[tool])
+        return proc.stdout, proc.stderr
+
+    def translate(self, source=COPY):
+        assembly, _ = self.invoke("cc", source)
+        obj, _ = self.invoke("as", assembly, capacity=16384)
+        image, _ = self.invoke("ld", obj, capacity=16384)
+        self.assertIn(b"MD0-SYSV-LP64-NR", obj)
+        seed.check_program(image, seed.PORT.cpu, builder.SOURCE)
+        return assembly, obj, image
+
+    def test_actual_tools_and_edited_source(self):
+        normal = self.translate()
+        inverted = self.translate(COPY.replace(b"return byte;", b"return 255 - byte;"))
+        for a, b in zip(normal, inverted):
+            self.assertNotEqual(a, b)
+        self.assertEqual(self.translate(COPY.replace(b"\n", b"\r\n")), normal)
+        self.assertEqual(normal[0].count(b" int $129\n"), 2)
+        self.assertEqual(normal[2].count(b"\xcd\x81"), 2)
+        payload = bytes(range(256)) + b"//\0\x1d\r\n\xff"
+        self.assertEqual(run(normal[0], payload), (0, payload, b""))
+        self.assertEqual(run(inverted[0], payload), (0, bytes(255-x for x in payload), b""))
+        self.assertEqual(run(normal[0]), (0, b"", b""))
+
+    def test_previous_program_and_independent_stream_client(self):
+        assembly, obj, image = self.translate(LINEAR)
+        self.assertNotIn(b"int $129", assembly)
+        self.assertEqual(run(assembly), (29, b"", b""))
+        self.assertEqual((len(obj), len(image)), (431, 1024))
+        source = b"""long write_byte(long x);
+                     long stream_main(void) {
+                         long n = 0; /* no input required */
+                         while (n < 8) {
+                             if (write_byte(65 + n)) { return 4; }
+                             n = n + 1;
+                         }
+                         return 0;
+                     }"""
+        assembly, _, _ = self.translate(source)
+        self.assertEqual(run(assembly, record=launch(GRANTS[2:])), (0, b"ABCDEFGH", b""))
+        self.assertEqual(run(assembly, capacity=1), (4, b"A", b""))
+
+    def test_grants_and_record_bounds(self):
+        asm = self.translate()[0]
+        self.assertEqual(run(asm, record=launch((GRANTS[0], GRANTS[2]))),
+                         (1, b"", b"copy needs input\r\n"))
+        self.assertEqual(run(asm, record=launch(GRANTS[:2])), (1, b"", b"copy needs output\r\n"))
+        self.assertEqual(run(asm, b"x", record=launch(GRANTS[1:])), (0, b"x", b""))
+        self.assertEqual(run(asm, b"x", record=launch(())), (1, b"", b""))
+        for offset, value in ((0, 0), (4, 1), (8, 95), (12, 1), (32, 4), (32, 2), (36, 1),
+                              (40, 1), (44, 1), (48, 0), (52, 0), (56, 1), (60, 0),
+                              (72, 2), (76, 0), (88, 1), (92, 0)):
+            with self.subTest(offset=offset):
+                bad = bytearray(launch())
+                pack_into("<I", bad, offset, value)
+                self.assertEqual(run(asm, record=bad), (1, b"", b""))
+        duplicate = launch((*GRANTS[:2], (3, OUTPUT, 2, 0x80100)))
+        aliased = launch((*GRANTS[:2], (2, LOG, 2, 0x80100)))
+        for bad in (b"", launch()[:47], launch()[:95], duplicate, aliased):
+            self.assertEqual(run(asm, b"private", record=bad), (1, b"", b""))
+
+    def test_full_and_invalid_transfers(self):
+        asm = self.translate()[0]
+        data = b"//\0\x1d\xff"
+        self.assertEqual(run(asm, data, capacity=3), (2, data[:3], b"copy output full\r\n"))
+        self.assertEqual(run(asm, data, capacity=0, log_capacity=3), (2, b"", b"cop"))
+        for handle, action in ((INPUT, b"read"), (OUTPUT, b"write")):
+            for bad in ((0, 0), (0, 2), (1, 0), (3, 1), (2, 1)):
+                self.assertEqual(run(asm, data, fault=(handle, *bad)),
+                                 (2, b"", b"copy " + action + b" failed\r\n"))
+        self.assertEqual(run(asm, data, capacity=len(data)), (0, data, b""))
+
+    def test_invalid_source_is_never_published(self):
+        invalid = [b"", b"\0", b"/*", b"long read_byte(long x);", b"long write_byte(void);",
+                   b"long read_byte(void) { return 7; }", b"long stream_main(long i) {return i;}",
+                   b"long stream_main(void) {long while = 2; return while;}",
+                   b"long stream_main(void) {return 1--2;}", b"x" * (128*1024+1),
+                   b"long stream_main(void) {return " + b"("*66 + b"1" + b")"*66 + b";}",
+                   COPY + LINEAR, COPY.replace(b"long read_byte(void);", b""),
+                   COPY.replace(b"if (status)", b"if (status == 1)"),
+                   COPY.replace(b"return byte;", b"return byte / 2;"),
+                   COPY.replace(b"copy read failed", b"bad\\x1b"),
+                   COPY.replace(b"copy read failed", b"X"*2400),
+                   COPY.replace(b"byte)", b"byte, long y)"), COPY.replace(b"long status", b"int status")]
+        for index, source in enumerate(invalid):
+            with self.subTest(index=index):
+                assembly, log = self.invoke("cc", source, 1)
+                self.assertEqual(assembly, b"")
+                self.assertRegex(log, rb"^error at line [1-9][0-9]*, byte [0-9]+ - .+\r\narena=")
+
+    def test_physical_lines_in_comments(self):
+        for ending in (b"\\\n", b"\\\r\n", b"\\ \t\n", b"\r"):
+            source = (b"long program_main(void) { long x = 1; // comment " + ending +
+                      b"x = 2;\nreturn x; }")
+            assembly, log = self.invoke("cc", source, 1)
+            self.assertEqual(assembly, b"")
+            self.assertIn(b"error at line 1", log)
+
+    def test_output_failure_and_retry(self):
+        expected, _ = self.invoke("cc", COPY)
+        for capacity in (0, 9, len(expected)-1):
+            prefix, log = self.invoke("cc", COPY, 1, capacity)
+            self.assertEqual(prefix, expected[:capacity])
+            self.assertIn(b"output full", log)
+        self.assertEqual(self.invoke("cc", COPY, 2, log=4), (expected, b"aren"))
+        self.assertEqual(self.invoke("cc", COPY, capacity=len(expected))[0], expected)
+
+    def test_repeat_build(self):
+        with TemporaryDirectory() as folder:
+            out = Path(folder)
+            files = [out / name for name in ("CC.EXE", "manifest.json")]
+            builder.publish(out)
+            image, record = [p.read_bytes() for p in files]
+            builder.publish(out)
+            self.assertEqual([p.read_bytes() for p in files], [image, record])
+            manifest = json.loads(record)
+            self.assertEqual(manifest["experiment"], "ccstream")
+            self.assertEqual(manifest["file"], "CC.EXE")
+            self.assertEqual(manifest["bytes"], len(image))
+            self.assertEqual(manifest["sha256"], sha256(image).hexdigest())
+            self.assertEqual(manifest["source_sha256"], sha256(builder.SOURCE.read_bytes()).hexdigest())
+            seed.check_program(image, seed.PORT.cpu, builder.SOURCE)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

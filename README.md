@@ -40,6 +40,10 @@ make linker test-linker MD_CORE=../Core-cc65
 
 The [linker guide](experiments/ld/README.md) describes the accepted objects, limits, entry sequence and stack budget.
 
+## Build COPY from C
+
+[Buildchain #5](https://github.com/Mega-DOS/Buildchain/issues/5) uses a [separate stream compiler](experiments/ccstream/README.md), the extended assembler and the ordinary linker. [COPY](experiments/ccstream/copy.c) runs its loop and handles errors in C. The compiler emits the launch and stream routines in the same assembly unit. See the [guest walkthrough](experiments/ccstream/README.md#try-the-guest-build) for the four runs and a source edit that changes every output byte.
+
 ## Build a tool-sized program
 
 [Buildchain #4](https://github.com/Mega-DOS/Buildchain/issues/4) separates the amount of zero-filled storage a program requests from the space its files occupy. Save this assembly as `ASSEMBLY`. It requests 512 KiB of zero-filled storage and a 256 KiB stack.
@@ -71,7 +75,7 @@ Expect a 247-byte object, a 1,536-byte executable and exit 42. The loader suppli
 
 ### Check the combination on Q35
 
-[Core #74](https://github.com/Mega-DOS/Core/issues/74) checks the new AS and LD with the original compiler. Use the Buildchain revision pinned in Core’s `docs/test/tool-images.md` and an integration checkout of Core containing that check. Keep the separate Core writer checkout pinned as above. Start from Buildchain with sibling directories as shown.
+[Core #74](https://github.com/Mega-DOS/Core/issues/74) checks the new AS and LD with the original compiler. Use [Buildchain at 0e117ef](https://github.com/Mega-DOS/Buildchain/tree/0e117ef5da4486f08b205a871906658f6d2e53fb), the revision pinned in Core’s `docs/test/tool-images.md`, and an integration checkout of Core containing that check. Keep the separate Core writer checkout pinned as above. Start from Buildchain with sibling directories as shown.
 
 ```sh
 git worktree add --detach ../Buildchain-cc65 68b2dea61d9a88d31c2628d5c374e6e76fc588b4
@@ -103,6 +107,6 @@ Keep inputs small, with definitions before use and no arithmetic overflow. Prepr
 
 ## License and credits
 
-Track work in [GitHub Issues](https://github.com/Mega-DOS/Buildchain/issues). See the [contribution guide](https://github.com/Mega-DOS/.github/blob/main/CONTRIBUTING.md). Original project material and all three experiments use the [MIT license](LICENSE).
+Track work in [GitHub Issues](https://github.com/Mega-DOS/Buildchain/issues). See the [contribution guide](https://github.com/Mega-DOS/.github/blob/main/CONTRIBUTING.md). Original project material and the experiments use the [MIT license](LICENSE).
 
 *Co-authored by Mega-DOS contributors and OpenAI Codex.*

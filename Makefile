@@ -24,3 +24,10 @@ linker:
 
 test-linker:
 	$(PYTHON) -B experiments/ld/test_ld.py
+
+.PHONY: stream-compiler test-stream-compiler
+stream-compiler:
+	$(PYTHON) -B experiments/ccstream/build_cc.py
+
+test-stream-compiler:
+	$(PYTHON) -B experiments/ccstream/test_cc.py
