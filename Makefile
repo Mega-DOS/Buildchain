@@ -10,3 +10,10 @@ build:
 
 test:
 	$(PYTHON) -B experiments/cc65/test_build.py
+
+.PHONY: assembler test-assembler
+assembler:
+	$(PYTHON) -B experiments/as/build_as.py
+
+test-assembler:
+	$(PYTHON) -B experiments/as/test_as.py

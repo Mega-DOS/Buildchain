@@ -1,0 +1,430 @@
+// Stage 0 AT&T subset to relocatable AMD64 COFF. See README.md for the grammar.
+// Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
+#include "streams.h"
+
+enum { SPACE = 128 * 1024, SYMBOLS = 256, FIXUPS = 1024 };
+enum section_id { NONE, TEXT, RDATA, DATA, BSS, ABI };
+struct section {
+    char name[8];
+    unsigned flags, size, index, raw, cursor, relocations;
+};
+static struct section sections[] = {
+    [TEXT]  = {.name = ".text",  0x60300020},
+    [RDATA] = {.name = ".rdata", 0x40400040},
+    [DATA]  = {.name = ".data",  0xc0400040},
+    [BSS]   = {.name = ".bss",   0xc0400080},
+    [ABI]   = {.name = ".mdabi", 0x00100800, 16},
+};
+struct token { unsigned at, len; };
+struct symbol {
+    struct token name;
+    unsigned section, value, index;
+    bool global, external, addressed;
+};
+struct fixup { unsigned section, offset, symbol, at; };
+static struct symbol symbols[SYMBOLS];
+static struct fixup fixups[FIXUPS];
+static unsigned symbol_count, fixup_count;
+static char source[SPACE + 1];  // The extra NUL is the only end-of-input sentinel.
+static uint8_t object[SPACE];
+static unsigned length, pos, current;
+static bool writing;
+static const char *error;
+static unsigned error_at;
+
+static void fail(unsigned at, const char *message) {
+    if (!error) {
+        error_at = at;
+        error = message;
+    }
+}
+
+static bool digit(char c) { return c >= '0' && c <= '9'; }
+static bool letter(char c) {
+    return c == '_' || c == '.' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+static char peek(void) {
+    while (source[pos] == ' ' || source[pos] == '\t' || source[pos] == '\r') ++pos;
+    return source[pos];
+}
+static bool take(char c) {
+    if (peek() != c) return false;
+    ++pos;
+    return true;
+}
+static struct token word(void) {
+    peek();
+    unsigned at = pos;
+    if (!letter(source[at])) fail(at, "expected name");
+    while (letter(source[pos]) || digit(source[pos])) ++pos;
+    if (pos - at > 127) fail(at, "name too long");
+    return (struct token){at, pos - at};
+}
+static bool is(struct token t, const char *name) {
+    unsigned i = 0;
+    while (i < t.len && name[i] && source[t.at+i] == name[i]) ++i;
+    return i == t.len && !name[i];
+}
+
+static unsigned intern(struct token name) {
+    if (error) return 0;
+    for (unsigned i = 0; i < symbol_count; ++i) {
+        struct token other = symbols[i].name;
+        if (name.len != other.len) continue;
+        unsigned j = 0;
+        while (j < name.len && source[name.at+j] == source[other.at+j]) ++j;
+        if (j == name.len) return i;
+    }
+    if (symbol_count == SYMBOLS) { fail(name.at, "symbol limit"); return 0; }
+    symbols[symbol_count].name = name;
+    return symbol_count++;
+}
+
+// Return the two's-complement bit pattern. Check before multiplying, including
+// the asymmetric signed minimum. .quad also accepts unsigned positive values.
+static uint64_t number(uint64_t positive, uint64_t negative) {
+    peek();
+    unsigned at = pos;
+    bool minus = take('-');
+    if (!minus) take('+');
+    uint64_t n = 0, limit = minus ? negative : positive;
+    if (!digit(peek())) fail(at, "expected decimal integer");
+    while (!error && digit(source[pos])) {
+        unsigned d = source[pos++] - '0';
+        if (n > limit / 10 || (n == limit / 10 && d > limit % 10))
+            fail(at, "integer out of range");
+        else n = n * 10 + d;
+    }
+    return minus ? 0 - n : n;
+}
+static unsigned signed32(void) {
+    return (unsigned)number(INT32_MAX, 1u << 31);
+}
+static bool fits_byte(unsigned n) { return n + 128u < 256u; }
+
+static void store(unsigned at, uint64_t value, unsigned width) {
+    for (unsigned i = 0; i < width; ++i) object[at+i] = (uint8_t)(value >> (8*i));
+}
+static void emit(uint64_t value, unsigned width) {
+    struct section *s = &sections[current];
+    if (error) return;
+    if (width > (writing ? s->size : SPACE) - s->cursor) {
+        fail(pos, "section limit");
+        return;
+    }
+    if (writing && current != BSS && value) store(s->raw + s->cursor, value, width);
+    s->cursor += width;
+}
+
+// Calls and branches use near displacements. Every pointer in initialized data
+// needs a linker symbol, even if its target has local linkage.
+static void reference(void) {
+    struct token name = word();
+    if (error) return;
+    if (!writing) {
+        if (fixup_count == FIXUPS) { fail(name.at, "fixup limit"); return; }
+        unsigned id = intern(name);
+        fixups[fixup_count++] = (struct fixup){current, sections[current].cursor, id, name.at};
+        if (current != TEXT) symbols[id].addressed = true;
+    }
+    if (current == TEXT) emit(0, 4);
+    else {
+        uint64_t addend = 0;
+        if (peek() == '+' || peek() == '-') addend = number(INT64_MAX, UINT64_C(1) << 63);
+        emit(addend, 8);
+    }
+}
+
+enum kind { REG, SLOT, IMM, BYTE };
+struct operand { enum kind kind; unsigned reg, value; };
+static unsigned reg64(void) {
+    static const char names[][4] = {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi"};
+    struct token t = word();
+    for (unsigned i = 0; i < 8; ++i) if (is(t, names[i])) return i;
+    fail(t.at, "expected 64-bit register");
+    return 0;
+}
+static struct operand operand(void) {
+    if (take('$')) return (struct operand){IMM, 0, signed32()};
+    if (take('%')) {
+        unsigned start = pos;
+        if (is(word(), "al")) return (struct operand){BYTE, 0, 0};
+        pos = start;
+        return (struct operand){REG, reg64(), 0};
+    }
+    unsigned displacement = peek() == '(' ? 0 : signed32();
+    if (!take('(') || !take('%')) fail(pos, "expected stack slot");
+    unsigned base = reg64();
+    if (base != 4 && base != 5) fail(pos, "expected %rsp or %rbp");
+    if (!take(')')) fail(pos, "expected ')'");
+    return (struct operand){SLOT, base, displacement};
+}
+
+static void modrm(unsigned field, struct operand rm) {
+    unsigned mode = 3;
+    if (rm.kind == SLOT) {
+        // %rbp needs a displacement even for zero. %rsp needs the SIB byte.
+        mode = !rm.value && rm.reg != 5 ? 0 : fits_byte(rm.value) ? 1 : 2;
+    }
+    emit((mode << 6) | (field << 3) | rm.reg, 1);
+    if (mode != 3 && rm.reg == 4) emit(0x24, 1);
+    if (mode == 1 || mode == 2) emit(rm.value, mode == 1 ? 1 : 4);
+}
+
+static void instruction(struct token op) {
+    if (current != TEXT) { fail(op.at, "instruction outside .text"); return; }
+    if (is(op, "retq") || is(op, "ret")) { emit(0xc3, 1); return; }
+    if (is(op, "leave")) { emit(0xc9, 1); return; }
+    if (is(op, "call") || is(op, "callq") || is(op, "jmp") || is(op, "je") || is(op, "jne")) {
+        if (is(op, "je") || is(op, "jne")) emit(is(op, "je") ? 0x840f : 0x850f, 2);
+        else emit(is(op, "jmp") ? 0xe9 : 0xe8, 1);
+        reference();
+        return;
+    }
+    bool mov = is(op, "movq"), add = is(op, "addq"), sub = is(op, "subq");
+    bool cmp = is(op, "cmpq"), test = is(op, "testq"), mul = is(op, "imulq");
+    bool extend = is(op, "movzbq");
+    if (is(op, "pushq") || is(op, "popq") || is(op, "negq") || is(op, "setl")) {
+        struct operand a = operand();
+        if (is(op, "setl") && a.kind == BYTE) emit(0xc09c0f, 3);
+        else if (a.kind != REG || is(op, "setl")) fail(op.at, "invalid operand");
+        else if (is(op, "negq")) { emit(0xf748, 2); modrm(3, a); }
+        else emit((is(op, "pushq") ? 0x50 : 0x58) + a.reg, 1);
+        return;
+    }
+    if (!(mov || add || sub || cmp || test || mul || extend)) {
+        fail(op.at, "unknown instruction");
+        return;
+    }
+    struct operand src = operand();
+    if (!take(',')) { fail(pos, "expected ','"); return; }
+    struct operand dst = operand();
+    if (error) return;
+    emit(0x48, 1);
+    if (extend && src.kind == BYTE && dst.kind == REG) {
+        emit(0xb60f, 2);
+        modrm(dst.reg, src);
+    } else if (mul && src.kind == REG && dst.kind == REG) {
+        emit(0xaf0f, 2);
+        modrm(dst.reg, src);
+    } else if ((mov || add || sub || cmp) && src.kind == IMM && dst.kind == REG) {
+        bool small = !mov && fits_byte(src.value);
+        emit(mov ? 0xc7 : small ? 0x83 : 0x81, 1);
+        modrm(sub ? 5 : cmp ? 7 : 0, dst);
+        emit(src.value, small ? 1 : 4);
+    } else if (mov && src.kind == SLOT && dst.kind == REG) {
+        emit(0x8b, 1);
+        modrm(dst.reg, src);
+    } else if (src.kind == REG && ((dst.kind == REG && !extend && !mul)
+                                  || (mov && dst.kind == SLOT))) {
+        emit(mov ? 0x89 : add ? 0x01 : sub ? 0x29 : cmp ? 0x39 : 0x85, 1);
+        modrm(src.reg, dst);
+    } else fail(op.at, "invalid operands");
+}
+
+static void statement(void) {
+    struct token op = word();
+    if (take(':')) {
+        if (!current) fail(op.at, "label outside section");
+        if (!writing) {
+            struct symbol *s = &symbols[intern(op)];
+            if (s->section || s->external) fail(op.at, "duplicate or external definition");
+            s->section = current;
+            s->value = sections[current].cursor;
+        }
+        return;
+    }
+    if (is(op, ".globl") || is(op, ".extern")) {
+        struct token name = word();
+        if (writing) return;
+        struct symbol *s = &symbols[intern(name)];
+        if (s->global || s->external || (s->section && is(op, ".extern")))
+            fail(name.at, "conflicting declaration");
+        if (is(op, ".extern")) s->external = true;
+        else s->global = true;
+        return;
+    }
+    bool directive = is(op, ".section");
+    if (directive) op = word();
+    for (unsigned i = TEXT; i <= BSS; ++i) {
+        if (is(op, sections[i].name)) { current = i; return; }
+    }
+    if (directive) fail(op.at, "unknown section");
+    else if (is(op, ".zero") && current >= RDATA && current <= BSS) {
+        unsigned n = (unsigned)number(SPACE, 0);
+        emit(0, n);
+    } else if (is(op, ".quad") && (current == RDATA || current == DATA)) {
+        if (letter(peek())) reference();
+        else emit(number(UINT64_MAX, UINT64_C(1) << 63), 8);
+    } else if (source[op.at] == '.') fail(op.at, "unknown or misplaced directive");
+    else instruction(op);
+}
+
+// Reparse immutable input to write payloads at their final offsets. This allows
+// sections to be reopened without separate large staging buffers per section.
+static void parse(void) {
+    current = NONE;
+    pos = 0;
+    while (!error && pos < length) {
+        if (peek() && peek() != '\n' && peek() != '#') statement();
+        if (take('#')) while (pos < length && source[pos] != '\n') ++pos;
+        if (pos < length && !take('\n')) fail(pos, "unexpected trailing input");
+    }
+}
+
+static bool exported(const struct symbol *s) {
+    return s->global || s->external || s->addressed;
+}
+
+static unsigned layout(void) {
+    unsigned count = 0, nsyms = 0, strings = 4;
+    for (unsigned i = TEXT; i <= BSS; ++i) {
+        struct section *s = &sections[i];
+        s->size = s->cursor;
+        s->cursor = 0;
+        if (s->size) s->index = ++count;
+    }
+    if (!count) fail(pos, "empty object");
+    sections[ABI].index = ++count;
+    for (unsigned i = 0; i < symbol_count; ++i) {
+        struct symbol *s = &symbols[i];
+        if (!s->external && !s->section) fail(s->name.at, "undefined symbol");
+        if (s->section && s->value >= sections[s->section].size)
+            fail(s->name.at, "label outside section contents");
+        if (exported(s)) {
+            s->index = nsyms++;
+            if (s->name.len > 8) strings += s->name.len + 1;
+        }
+    }
+    unsigned nrel = 0;
+    for (unsigned i = 0; i < fixup_count; ++i) {
+        struct fixup *p = &fixups[i];
+        struct symbol *s = &symbols[p->symbol];
+        if (p->section == TEXT && !s->external && s->section != TEXT)
+            fail(p->at, "branch target outside .text");
+        if (p->section != TEXT || s->external || s->global) {
+            ++sections[p->section].relocations;
+            ++nrel;
+        }
+    }
+
+    // Everything is bounded by four section limits, SYMBOLS and FIXUPS.
+    // Validate the entire file before storing any payload or table bytes.
+    unsigned end = 20 + 40 * count;
+    for (unsigned i = TEXT; i <= ABI; ++i) {
+        if (!sections[i].size || i == BSS) continue;
+        sections[i].raw = end;
+        end += sections[i].size;
+    }
+    unsigned table = end + 10 * nrel;
+    unsigned pool = table + 18 * nsyms;
+    if (pool + strings > SPACE) fail(pos, "object limit");
+    if (error) return 0;
+    writing = true;
+    parse();
+    if (error) return 0;
+
+    store(0, 0x8664, 2);
+    store(2, count, 2);
+    store(8, table, 4);
+    store(12, nsyms, 4);
+    for (unsigned i = TEXT; i <= ABI; ++i) {
+        struct section *s = &sections[i];
+        if (!s->size) continue;
+        unsigned row = 20 + 40 * (s->index - 1);
+        for (unsigned j = 0; j < 8; ++j) object[row+j] = s->name[j];
+        store(row+16, s->size, 4);
+        store(row+20, s->raw, 4);
+        store(row+36, s->flags, 4);
+        if (s->relocations) {
+            store(row+24, end, 4);
+            store(row+32, s->relocations, 2);
+        }
+        for (unsigned k = 0; k < fixup_count; ++k) {
+            struct fixup *p = &fixups[k];
+            if (p->section != i) continue;
+            struct symbol *target = &symbols[p->symbol];
+            if (i == TEXT && !target->external && !target->global) {
+                store(s->raw + p->offset, target->value - (p->offset + 4), 4);
+            } else {
+                store(end, p->offset, 4);
+                store(end+4, target->index, 4);
+                store(end+8, i == TEXT ? 4 : 1, 2);
+                end += 10;
+            }
+        }
+    }
+    for (unsigned i = 0; i < 16; ++i) object[sections[ABI].raw+i] = "MD0-SYSV-LP64-NR"[i];
+    store(pool, strings, 4);
+    unsigned next = 4;
+    for (unsigned i = 0; i < symbol_count; ++i) {
+        struct symbol *s = &symbols[i];
+        if (!exported(s)) continue;
+        unsigned row = table + 18 * s->index, dest = row;
+        if (s->name.len > 8) {
+            store(row+4, next, 4);
+            dest = pool + next;
+            next += s->name.len + 1;
+        }
+        for (unsigned j = 0; j < s->name.len; ++j) object[dest+j] = source[s->name.at+j];
+        store(row+8, s->value, 4);
+        store(row+12, sections[s->section].index, 2);
+        object[row+16] = s->global || s->external ? 2 : 3;
+    }
+    return pool + strings;
+}
+
+static bool send(uint32_t handle, const uint8_t *data, unsigned n) {
+    while (n) {
+        unsigned k = n > 8 ? 8 : n;
+        uint64_t bytes = 0;
+        for (unsigned i = 0; i < k; ++i) bytes |= (uint64_t)data[i] << (8*i);
+        struct transfer t = raw(RAW_WRITE, handle, bytes, k);
+        if (t.status != OK || t.count != k) return false;
+        data += k;
+        n -= k;
+    }
+    return true;
+}
+static bool message(uint32_t handle, const char *s) {
+    unsigned n = 0;
+    while (s[n]) ++n;
+    return send(handle, (const uint8_t *)s, n);
+}
+static bool decimal(uint32_t handle, unsigned n) {
+    uint8_t buf[10];
+    unsigned i = sizeof buf;
+    do { buf[--i] = '0' + n % 10; n /= 10; } while (n);
+    return send(handle, buf+i, sizeof buf - i);
+}
+
+uint64_t program_main(const struct launch *record, size_t size) {
+    struct streams s;
+    if (!discover(record, size, &s) || !s.input || !s.output || !s.diagnostics) return 2;
+    while (!error) {
+        struct transfer t = raw(RAW_READ, s.input, 0, 8);
+        if (t.status == END && !t.count) break;
+        if (t.status != OK || !t.count || t.count > 8) { fail(length, "read failed"); break; }
+        for (unsigned i = 0; i < t.count; ++i) {
+            char c = t.bytes >> (8*i);
+            if (!c) { fail(length, "zero byte in source"); break; }
+            if (length == SPACE) { fail(length, "input limit"); break; }
+            source[length++] = c;
+        }
+    }
+    parse();
+    if (!error) {
+        unsigned bytes = layout();
+        if (!error && !send(s.output, object, bytes)) fail(length, "output full");
+    }
+    uint32_t log = s.diagnostics;
+    if (!error) return message(log, "assembled\r\n") ? 0 : 2;
+    unsigned line = 1, column = 1;
+    for (unsigned i = 0; i < error_at; ++i) {
+        if (source[i] == '\n') { ++line; column = 1; }
+        else ++column;
+    }
+    return message(log, "line ") && decimal(log, line) && message(log, ", column ")
+        && decimal(log, column) && message(log, ": ") && message(log, error)
+        && message(log, "\r\n") ? 1 : 2;
+}
