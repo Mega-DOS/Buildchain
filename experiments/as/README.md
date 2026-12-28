@@ -67,7 +67,7 @@ The assembler reserves 128 KiB for source plus a sentinel, 128 KiB for the compl
 
 ## Verification
 
-On arm64 macOS with Apple Clang 21.0.0 and LLD 19.1.7 from Zig 0.14.1, two builds produced the same 10,752 bytes. The executable SHA-256 was `ffc58297f127009c576a97734f4dbb3d06f8eeeefc9ec61848335e5497dfc731`. The [host tests](test_as.py) exercise the actual program with counted streams, independent instruction and whole-object fixtures, Core's native object checks, range errors, table exhaustion, short writes, clean retry and failed publication. A two-object LLD link checks the resolved call and positive and negative pointer addends. The pinned build checkout predates Core's checked link for compiler output.
+On arm64 macOS with Apple Clang 21.0.0 and LLD 19.1.7 from Zig 0.14.1, two builds produced the same 10,752 bytes. The executable SHA-256 was `8986d5a10973a571f6f9faf0ee1b69a39232155c84747b6921eb44a859190995`. The [host tests](test_as.py) exercise the actual program with counted streams, independent instruction and whole-object fixtures, Core's native object checks, range errors, table exhaustion, short writes, clean retry and failed publication. A two-object LLD link checks the resolved call and positive and negative pointer addends. The pinned build checkout predates Core's checked link for compiler output.
 
 For the Q35 proof, use a separate [Core checkout with #72](https://github.com/Mega-DOS/Core/issues/72) and its firmware prerequisites. Build the compiler from its original clean revision because Core checks the manifest revision as well as the executable bytes. Starting in the clean Buildchain revision selected by that Core test, with sibling directories as shown, run the following.
 

@@ -272,8 +272,14 @@ static void parse(void) {
     }
 }
 
-static bool exported(const struct symbol *s) {
+static bool needs_coff_symbol(const struct symbol *s) {
     return s->global || s->external || s->addressed;
+}
+
+// Size and emit the same set of relocations. A branch to a local
+// text label is the only fixup the assembler resolves on its own.
+static bool needs_relocation(unsigned section, const struct symbol *target) {
+    return section != TEXT || target->external || target->global;
 }
 
 static unsigned layout(void) {
@@ -291,7 +297,7 @@ static unsigned layout(void) {
         if (!s->external && !s->section) fail(s->name.at, "undefined symbol");
         if (s->section && s->value >= sections[s->section].size)
             fail(s->name.at, "label outside section contents");
-        if (exported(s)) {
+        if (needs_coff_symbol(s)) {
             s->index = nsyms++;
             if (s->name.len > 8) strings += s->name.len + 1;
         }
@@ -302,7 +308,7 @@ static unsigned layout(void) {
         struct symbol *s = &symbols[p->symbol];
         if (p->section == TEXT && !s->external && s->section != TEXT)
             fail(p->at, "branch target outside .text");
-        if (p->section != TEXT || s->external || s->global) {
+        if (needs_relocation(p->section, s)) {
             ++sections[p->section].relocations;
             ++nrel;
         }
@@ -344,7 +350,7 @@ static unsigned layout(void) {
             struct fixup *p = &fixups[k];
             if (p->section != i) continue;
             struct symbol *target = &symbols[p->symbol];
-            if (i == TEXT && !target->external && !target->global) {
+            if (!needs_relocation(i, target)) {
                 store(s->raw + p->offset, target->value - (p->offset + 4), 4);
             } else {
                 store(end, p->offset, 4);
@@ -359,7 +365,7 @@ static unsigned layout(void) {
     unsigned next = 4;
     for (unsigned i = 0; i < symbol_count; ++i) {
         struct symbol *s = &symbols[i];
-        if (!exported(s)) continue;
+        if (!needs_coff_symbol(s)) continue;
         unsigned row = table + 18 * s->index, dest = row;
         if (s->name.len > 8) {
             store(row+4, next, 4);
