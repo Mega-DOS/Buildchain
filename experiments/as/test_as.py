@@ -140,6 +140,7 @@ program_main:
             ("movzbq (%rcx), %rax", "480fb601"),
             ("movzbq (%rsp), %rsi", "480fb63424"),
             ("movzbq (%rbp), %rdx", "480fb65500"),
+            ("movzbq -1(%rbp), %rax", "480fb645ff"),
             ("shlq $32, %rdx", "48c1e220"),
             ("shlq %cl, %rax", "48d3e0"),
             ("shrq %cl, %rdx", "48d3ea"),
@@ -154,6 +155,16 @@ program_main:
             ("movb %al, (%rcx)", "8801"),
             ("movb %dl, (%rcx)", "8811"),
             ("movb %sil, (%rax)", "408830"),
+            ("movb %al, -1(%rbp)", "8845ff"),
+            ("setge %al", "0f9dc0"),
+            ("setb %al", "0f92c0"),
+            ("setae %al", "0f93c0"),
+            ("setbe %al", "0f96c0"),
+            ("seta %al", "0f97c0"),
+            ("jl f", "0f8c00000000"),
+            ("jge f", "0f8d00000000"),
+            ("jle f", "0f8e00000000"),
+            ("jg f", "0f8f00000000"),
             ("sete %al", "0f94c0"),
             ("setle %al", "0f9ec0"),
             ("setg %al", "0f9fc0"),
@@ -371,7 +382,7 @@ done:
         full = HAND + b"#" + b"x" * (SPACE - len(HAND) - 1)
         self.assertEqual(self.assemble(full), self.assemble(HAND))
         self.reject(full + b"x", b"input limit")
-        names = b"".join(f"s{i}:\n".encode() for i in range(255))
+        names = b"".join(f"s{i}:\n".encode() for i in range(511))
         self.assemble(HAND + names + b"retq")
         self.reject(HAND + names + b"x:\nretq", b"symbol limit")
         self.reject(HAND + b"x"*128 + b":\nretq", b"name too long")

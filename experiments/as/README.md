@@ -74,7 +74,7 @@ In the table, a register means one of `%rax`, `%rcx`, `%rdx`, `%rbx`, `%rsp`, `%
 | `divl %ecx` | Divide unsigned EDX:EAX by ECX. The quotient goes to EAX and the remainder to EDX. Both compilers clear EDX first. |
 | `negq`, `pushq`, `popq` | One register |
 | `setl`, `setle`, `setg`, `sete`, `setne`, `movzbq` | `setcc %al` or `movzbq %al, register` |
-| `call`, `callq`, `je`, `jne`, `jb`, `ja`, `jae`, `jbe`, `jmp` | One symbol, local or global in `.text` or explicitly external |
+| `call`, `callq`, `je`, `jne`, `jb`, `ja`, `jae`, `jbe`, `jl`, `jge`, `jle`, `jg`, `jmp` | One symbol, local or global in `.text` or explicitly external |
 | `leave`, `retq`, `ret` | No operands |
 
 The [linker experiment](../ld-trial/README.md#what-each-path-does) uses
@@ -93,7 +93,7 @@ Local branches and calls use fixed near displacements resolved in the assembler.
 
 Anonymous snippets can assemble with no symbols. Core's checked link rejects such inputs. The ordinary program proof needs an exported `program_main` and the exact symbol inventory accepted by that proof. Unresolved externals require a provider and are tested separately with two objects on the host.
 
-The assembler reserves 128 KiB for source plus a sentinel, 128 KiB for the complete object, space for 256 distinct names of up to 127 bytes each and 1,024 fixups including local branches. Code and initialized sections are each limited to 128 KiB. The independent `.bss` limit is 512 KiB across all reservations, even when the section is reopened. Raising the source and object limits to fit a larger `.bss` would grow the assembler’s own storage requirements again.
+The assembler reserves 128 KiB for source plus a sentinel, 128 KiB for the complete object, space for 512 distinct names of up to 127 bytes each and 1,024 fixups including local branches. Code and initialized sections are each limited to 128 KiB. The independent `.bss` limit is 512 KiB across all reservations, even when the section is reopened. Raising the source and object limits to fit a larger `.bss` would grow the assembler’s own storage requirements again.
 
 AS itself reserves a 256 KiB stack. The reference executable has a 304 KiB virtual image extent including its header. Actual stack high-water usage remains unmeasured.
 

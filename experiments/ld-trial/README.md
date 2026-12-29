@@ -2,8 +2,9 @@
 
 Can either compiler build the linker that turns its output into a program?
 Both still stop before completing [LD’s source](../ld/ld.c). Both can compile
-the `align` function, the three little-endian readers, the section parser and
-the unchanged `layout` function with its two helpers.
+the continuous pure core from `align` through `link_object`, including the
+little-endian readers, section parser, image layout, symbol resolution and
+relocation application.
 
 - [Print assembly on the host](#reproduce-on-arm64-macos) with TinyCC.
 - [Run both versions on Q35](https://github.com/Mega-DOS/Core/blob/main/docs/test/ld-trial.md#run-the-trial)
@@ -107,9 +108,25 @@ for both guest paths.
 
 This step adds writable byte storage and a global output cursor, byte stores,
 `sizeof`, decoded binary string tables and a variable right shift. AS accepts
-the shared `movb byte-register, (register)` and `shrq %cl, register` forms. It does not
-yet rebuild the whole linker: stream ingestion, symbol resolution, relocation
-and final publication remain beyond this extract.
+the shared `movb byte-register, (register)` and `shrq %cl, register` forms.
+That isolated layout extract stops before symbol resolution and relocation;
+the next fixture adds them without adding streams or final publication.
+
+## Link one staged object
+
+[`link_object_case.py`](link_object_case.py) extends that byte-identical slice
+through `valid_name`, `resolve`, `addr64`, `patch` and `link_object`. The
+shared caller presents a canonical AMD64 COFF object with `.text`, `.rdata`,
+`.data`, `.bss` and `.mdabi`, including a long `program_main` symbol. It checks
+the 2,560-byte image, section RVAs, resolved entry point, copied bytes, one
+`REL32` relocation and two `ADDR64` relocations. The host Clang reference and
+both compiler paths therefore validate the same input and result.
+
+CC translates this source in the guest. The TinyCC adapter translates it on
+the host. Both listings pass through the same AS and seed LD before Core runs
+the programs on Q35. This is LD's side-effect-free linking core, not the whole
+tool: input streams, dynamic staging of arbitrary objects, output streams and
+the final `stream_main` publication path remain to be compiled.
 
 ## What each path does
 
@@ -194,10 +211,10 @@ Its separate 128 KiB text buffer reserves one byte for the terminator.
 The tested subset uses direct calls, up to three integer or pointer
 arguments, conditional jumps and a `long program_main(void)` entry.
 Frames range from 16 to 96 bytes in 16-byte steps. The adapter limits the
-translation to 1,024 jump sites and 32 represented static objects. It emits
-read-only byte tables, one initialized record array, zero-filled pointer and
-byte arrays, and the unsigned cursor used by `layout`. Other global stores and
-arbitrary aggregate layouts remain unsupported.
+translation to 1,024 jump sites and 64 represented static objects. It emits
+read-only byte tables, the two initialized record shapes, zero-filled record,
+pointer and byte arrays, typed scalar and pointer globals, byte frame accesses
+and the cursor used by `layout`. Other aggregate layouts remain unsupported.
 It still depends on the host C library, filesystem and generated headers.
 
 ## Source and credits

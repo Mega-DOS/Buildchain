@@ -19,6 +19,7 @@ from model import GRANTS, INPUT, LOG, OUTPUT, launch, run
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "ld-trial"))
 from layout_case import SOURCE as LAYOUT_SOURCE
+from link_object_case import OBJECT as LINK_OBJECT, SOURCE as LINK_OBJECT_SOURCE
 
 COPY = (builder.HERE / "copy.c").read_bytes()
 LINEAR = (builder.HERE.parent / "cc65/linear.c").read_bytes()
@@ -48,10 +49,10 @@ class CompilerTests(unittest.TestCase):
                 self.assertEqual(proc.stderr, {"as": b"assembled\r\n", "ld": b"linked\r\n"}[tool])
         return proc.stdout, proc.stderr
 
-    def translate(self, source=COPY):
-        assembly, _ = self.invoke("cc", source)
-        obj, _ = self.invoke("as", assembly, capacity=16384)
-        image, _ = self.invoke("ld", obj, capacity=16384)
+    def translate(self, source=COPY, capacity=32768, artifact_capacity=16384):
+        assembly, _ = self.invoke("cc", source, capacity=capacity)
+        obj, _ = self.invoke("as", assembly, capacity=artifact_capacity)
+        image, _ = self.invoke("ld", obj, capacity=artifact_capacity)
         self.assertIn(b"MD0-SYSV-LP64-NR", obj)
         seed.check_program(image, seed.PORT.cpu, builder.SOURCE)
         return assembly, obj, image
@@ -98,7 +99,7 @@ class CompilerTests(unittest.TestCase):
         self.assertIn(b" andq ", asm)
         self.assertIn(b" notq ", asm)
         self.assertIn(b" movl %eax, %eax", asm)
-        for bad in [b"align(1)", b"align(1, 2, 3)", b"align(1, 2) >= 3", b"align(1, 2) &&"]:
+        for bad in [b"align(1)", b"align(1, 2, 3)", b"align(1, 2) % 3", b"align(1, 2) &&"]:
             source = align + b"long program_main(void) {return " + bad + b";}"
             self.assertEqual(self.invoke("cc", source, 1)[0], b"")
         for bad in [b"static long program_main(void)", b"unsigned program_main(void)",
@@ -123,7 +124,7 @@ class CompilerTests(unittest.TestCase):
                     source.replace(b"char", b"char long"), source.replace(b"obj[i]", b"other[i]"),
                     source.replace(b" << 16", b" << 32"), source.replace(b"<< 32", b"<< 64"),
                     source.replace(b"<< 8", b"<< i"), source.replace(b"<< 8", b"<< 8+1"),
-                    source.replace(b"|", b"|||"), source.replace(b"u64(0)", b"u64(0) < 1")):
+                    source.replace(b"|", b"|||")):
             with self.subTest(source=bad):
                 self.assertEqual(self.invoke("cc", bad, 1)[0], b"")
 
@@ -200,6 +201,23 @@ class CompilerTests(unittest.TestCase):
                      b"\ndos:", b"\nmessage:"):
             self.assertIn(text, asm)
         self.assertIn(bytes((17, 34, 51, 68)), obj)
+        self.assertEqual(len(image) % 512, 0)
+
+    def test_link_object(self):
+        reference = self.work / "link-object-reference"
+        main = (b"\n_Static_assert(sizeof(unsigned)==4 && sizeof(long)==8 && sizeof(void *)==8, "
+                b"\"LP64 required\");\n"
+                b"_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, \"little endian required\");\n"
+                b"int main(void) { return program_main() == 0 ? 0 : 1; }\n")
+        subprocess.run([seed.PORT.cpu.compiler()[0], "-std=c23", "-O2", "-x", "c", "-",
+                        "-o", reference], input=LINK_OBJECT_SOURCE + main, check=True)
+        subprocess.run([reference], check=True)
+        asm, obj, image = self.translate(LINK_OBJECT_SOURCE, capacity=131072,
+                                         artifact_capacity=32768)
+        for text in (b" call link_object", b" call resolve", b" call patch",
+                     b"symbols:", b"culprit:", b"where:", b"value:"):
+            self.assertIn(text, asm)
+        self.assertIn(LINK_OBJECT, obj)
         self.assertEqual(len(image) % 512, 0)
 
     def test_grants_and_record_bounds(self):

@@ -12,6 +12,7 @@ import unittest
 
 from build_tinycc import build, HERE
 from layout_case import SOURCE as LAYOUT_SOURCE
+from link_object_case import SOURCE as LINK_OBJECT_SOURCE
 
 
 class TinyCCTests(unittest.TestCase):
@@ -100,6 +101,13 @@ class TinyCCTests(unittest.TestCase):
         for text in (b" call layout", b"image:", b"output:", b" movb ",
                      b"dos:", b"message:"):
             self.assertIn(text, asm)
+
+    def test_link_object_assembly(self):
+        asm = subprocess.check_output([self.compiler], input=LINK_OBJECT_SOURCE)
+        for text in (b" call link_object", b" call resolve", b" call patch",
+                     b"symbols:", b"culprit:", b"where:", b"value:"):
+            self.assertIn(text, asm)
+        self.assertIn(b"input:\n .byte 100\n .byte 134\n", asm)
 
     def test_no_word_load_from_byte_sized_bool(self):
         for index in (b"i", b"0"):

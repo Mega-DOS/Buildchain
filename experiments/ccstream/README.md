@@ -187,6 +187,29 @@ objects and one writable unsigned global, no runtime array bounds checks,
 and no general scalar or aggregate declarations. A void call can stand alone
 as a statement. A single statement may form a `for`, `if` or `else` body.
 
+### Link one staged object
+
+The [`link_object` fixture](../ld-trial/link_object_case.py) keeps every
+function from `align` through `link_object` byte-for-byte from LD. Its
+canonical AMD64 COFF input contains text, read-only data, writable data,
+zero-filled storage, a long symbol name and all three relocations consumed by
+the linker. The caller checks section addresses, copied bytes, the resolved
+entry point, one `REL32` displacement and two `ADDR64` values.
+
+This extract adds signed 32- and 64-bit typedefs and constants, character
+literals, a second record shape, typed scalar and pointer globals, byte
+locals, direct pointer loads and stores, and record access through global and
+indexed pointers. CC also emits signed and unsigned 64-bit comparisons,
+prefix decrement, a direct record-field increment, unconditional `continue`
+and power-of-two remainder. Address-written integer locals start at zero so
+the callee can fill them safely.
+
+The additions remain bounded by this fixture. Remainder requires a positive
+power-of-two constant divisor, globals use the recognized scalar, pointer,
+record and array forms, and arbitrary pointer arithmetic and aggregate
+assignment are still unsupported. Stream ingestion, allocation of arbitrary
+input sizes and final publication remain outside the staged program.
+
 ### Storage and exit status
 
 CC accepts 32 function names including the integer stream routines.
@@ -218,5 +241,7 @@ lengths, grant order, handles and trap responses on an Arm host.
 [Core #75](https://github.com/Mega-DOS/Core/issues/75) runs COPY on Q35.
 [Core #76](https://github.com/Mega-DOS/Core/issues/76) checks the integer
 operations on alignment, the three little-endian readers and the section parser from LD.
+[Core #78](https://github.com/Mega-DOS/Core/issues/78) carries the same two
+compiler paths through LD's pure `link_object` core.
 
 *Co-authored by Mega-DOS contributors and OpenAI Codex.*
