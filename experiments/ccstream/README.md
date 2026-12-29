@@ -125,6 +125,8 @@ The operators `~` and `&` form bit masks. A signed `long` can represent
 every `unsigned` value on this target. Two unsigned 32-bit operands also compare
 correctly with signed 64-bit `<` after zero extension. When an int meets an
 unsigned word, CC converts both operands to 32 bits first. Avoid signed overflow and unbounded recursion.
+An explicit `int32_t` cast sign-extends bit 31 before the value participates
+in a signed comparison or is passed to a wider signed parameter.
 
 ### Read a byte array
 

@@ -110,6 +110,9 @@ def run(assembly, source=b"", record=launch(), capacity=65536, log_capacity=512,
                              "setne": left != right}[op])
         elif op == "movzbq":
             r[args[1]] = r["%al"]
+        elif op == "movslq":
+            value = r["%rax"] & 0xffffffff
+            r[args[1]] = value - (1 << 32) if value & 0x80000000 else value
         elif op == "pushq":
             push(read(args[0]))
         elif op == "popq":
