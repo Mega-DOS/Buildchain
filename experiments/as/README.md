@@ -1,6 +1,12 @@
 # Stage 0 assembler
 
-[AS.EXE](as.c) reads one assembly stream and writes one AMD64 COFF object. Use it with the [archived compiler](../cc65/cc.c) or hand-written AT&T syntax. It runs as an ordinary x86-64 program with zero arguments. [Buildchain #4](https://github.com/Mega-DOS/Buildchain/issues/4) extends the [first assembler](https://github.com/Mega-DOS/Buildchain/issues/2) to describe tool-sized programs for [LD](../ld/README.md).
+[AS.EXE](as.c) reads one assembly stream and writes one AMD64 COFF object.
+It accepts [handwritten assembly](#try-it) and output from the
+[original compiler](../cc65/cc.c), [stream compiler](../ccstream/README.md)
+and [TinyCC adapter](../ld-trial/README.md#md-tcc).
+[Buildchain #4](https://github.com/Mega-DOS/Buildchain/issues/4) extended
+the [first assembler](https://github.com/Mega-DOS/Buildchain/issues/2)
+to describe tool-sized programs for [LD](../ld/README.md).
 
 ## Try it
 
@@ -50,7 +56,8 @@ In the table, a register means one of `%rax`, `%rcx`, `%rdx`, `%rbx`, `%rsp`, `%
 | --- | --- |
 | `movq` | Register to register, immediate to register, or a register and a stack slot in either order |
 | `movq` for streams | Load `disp(%rbx)` into a register, move an immediate into `%r8` or move `%r8` into a register |
-| `notq`, `andq` | Complement one register or AND two registers |
+| `notq` | Complement all 64 bits of one register |
+| `andq` | AND the source register into the destination register |
 | `movl` | Copy between the 32-bit forms of the eight registers, clearing the destination’s high half |
 | `movl` | Load `disp(%rdi)` into `%eax` or `%ecx`, clearing the upper 32 bits |
 | `int` | Only `$129`, the Stage 0 stream interrupt |
@@ -60,6 +67,10 @@ In the table, a register means one of `%rax`, `%rcx`, `%rdx`, `%rbx`, `%rsp`, `%
 | `setl`, `movzbq` | `setl %al` or `movzbq %al, register` |
 | `call`, `callq`, `je`, `jne`, `jb`, `ja`, `jmp` | One symbol, local or global in `.text` or explicitly external |
 | `leave`, `retq`, `ret` | No operands |
+
+The [linker experiment](../ld-trial/README.md#what-each-path-does) uses
+`movl %eax, %eax` to keep the low 32 bits of RAX and clear its upper half.
+This operation matters when widening an unsigned return value to 64 bits.
 
 [Buildchain #5](https://github.com/Mega-DOS/Buildchain/issues/5) uses `jb` and `ja` for unsigned bounds checks. The stream layer reads launch fields via `%rdi` and saved handles via `%rbx`. Both loads accept an optional displacement. The [counted transfer](https://github.com/Mega-DOS/Core/blob/2fa29f49aa0308d114f37b7d9c7a7b179b4d5266/monitor/docs/program.md#counted-raw-transfers) takes the requested count in `%r8` and returns the actual count there.
 
@@ -79,8 +90,19 @@ AS itself reserves a 256 KiB stack. The reference executable has a 300 KiB virtu
 
 ## Verification
 
-On arm64 macOS with Apple Clang 21.0.0 and LLD 19.1.7 from Zig 0.14.1, two builds produced the same 11,264 bytes. The executable SHA-256 was `85e0e365c416700fc5d7f761bd766efdb54cf025f57d0e8d4148a20bcabed3f7`. The [host tests](test_as.py) exercise the actual program with counted streams, independent instruction and whole-object fixtures, Core's native object checks, stack declarations, virtual reservations, range errors, table exhaustion, short writes, clean retry and failed publication. A two-object LLD link checks the resolved call and positive and negative pointer addends. The pinned build checkout predates Core's checked link for compiler output.
+[Core’s LD trial](https://github.com/Mega-DOS/Core/blob/main/docs/test/ld-trial.md#run-the-trial)
+uses the 12,288-byte assembler from Buildchain `0d0daf1`. Its
+[driver](https://github.com/Mega-DOS/Core/blob/main/test/ld_trial.py)
+checks the manifest and executable hash before boot. For the older
+assembler use the [COPY seed table](../ccstream/README.md#prepare-the-seeds).
+The [tool-sized program](../../README.md#check-the-combination-on-q35) and
+[first guest assembly](https://github.com/Mega-DOS/Buildchain/blob/10d9426680ef92a399cf477eb96cb45e294a63fa/experiments/as/README.md#verification)
+also have their own pins.
 
-[Core #75](https://github.com/Mega-DOS/Core/issues/75) checks the stream compiler with this assembler on Q35. Keep the earlier revisions for [Core #74](https://github.com/Mega-DOS/Buildchain/blob/0e117ef5da4486f08b205a871906658f6d2e53fb/README.md#check-the-combination-on-q35) and [Core #72](https://github.com/Mega-DOS/Buildchain/blob/10d9426680ef92a399cf477eb96cb45e294a63fa/experiments/as/README.md#verification). The host tests here exercise neither Q35 nor physical hardware.
+The [host tests](test_as.py) check instruction bytes and whole objects,
+stack requests, virtual reservations, range errors and table exhaustion.
+They also exercise short writes, retry and failed publication. A
+two-object LLD link checks a resolved call and positive and negative
+pointer addends. These tests run without a guest.
 
 *Co-authored by Mega-DOS contributors and OpenAI Codex.*

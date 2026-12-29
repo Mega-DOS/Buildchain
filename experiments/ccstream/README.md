@@ -1,10 +1,24 @@
 # Build a binary COPY on Mega-DOS
 
-[Buildchain #5](https://github.com/Mega-DOS/Buildchain/issues/5) extends the [archived compiler](../cc65/cc.c) in a separate [CC](cc.c). The [COPY source](copy.c) decides which streams it needs, reads a byte, calls a C function to transform it, checks every write and loops until EOF. The function initially returns its argument unchanged.
+[COPY](copy.c) reads a byte, calls a C function to transform it and
+writes the result. Change that one function and the same command inverts
+every byte. [Core’s four-byte walkthrough](https://github.com/Mega-DOS/Core/blob/main/docs/test/native-copy.md#try-four-bytes-at-the-prompt)
+starts with an empty monitor and shows every upload.
+
+[Buildchain #5](https://github.com/Mega-DOS/Buildchain/issues/5) introduced
+the [stream compiler](cc.c) alongside the [original compiler](../cc65/cc.c).
+For the later linker experiment, see [integer expressions](#integer-expressions).
 
 ## Prepare the seeds
 
-Follow the [prerequisites](../../README.md#build-the-first-experiment) to prepare Core at `ac82d547e7a8ab3bd1ab0c38ef29e6761cb0c3ab`. For the original COPY sizes and hashes below, use [Buildchain 629a3e7](https://github.com/Mega-DOS/Buildchain/tree/629a3e7497f09ce7750b04c66dd0ea613ddfbdc8). For [Core #75](https://github.com/Mega-DOS/Core/issues/75), select the Buildchain revision pinned by the integration checkout. Run from the clean Buildchain root.
+Use the [Core writer](../../README.md#build-the-first-experiment) and a
+clean Buildchain checkout. For the exact COPY run below, follow
+[Core’s setup](https://github.com/Mega-DOS/Core/blob/main/docs/test/native-copy.md#repeat-the-four-boots)
+at Buildchain `629a3e7`. The [LD trial](../ld-trial/README.md) uses larger
+CC and AS programs. Keep those builds separate.
+
+From Buildchain, build the [three seeds](../../README.md#how-a-guest-build-works)
+and run their host tests.
 
 ```sh
 make stream-compiler test-stream-compiler assembler test-assembler linker test-linker MD_CORE=../Core-cc65
@@ -12,7 +26,7 @@ make stream-compiler test-stream-compiler assembler test-assembler linker test-l
 
 The [shared builder](../guest_tool.py) records both revisions, tool versions, input digest, working tree state, output size and SHA-256 in `manifest.json` beside each executable. Verify each pair before upload. The manifest is published last, with an attempt to restore the previous image on failure. The reference host uses Apple Clang 21.0.0 and Zig 0.14.1 supplying LLD 19.1.7 on arm64 macOS.
 
-| Upload as | Seed | Bytes | SHA-256 |
+| Upload as | Seed at `629a3e7` | Bytes | SHA-256 |
 | --- | --- | ---: | --- |
 | CC | `.build/ccstream/CC.EXE` | 16,384 | `41d8a5d056da04b39602dc526b131a3965ae3e237db0b0dab0497da8a864f2e0` |
 | AS | `.build/as/AS.EXE` | 11,264 | `85e0e365c416700fc5d7f761bd766efdb54cf025f57d0e8d4148a20bcabed3f7` |
@@ -20,7 +34,9 @@ The [shared builder](../guest_tool.py) records both revisions, tool versions, in
 
 ## Try the guest build
 
-Start the monitor with the three seeds, `experiments/ccstream/copy.c` uploaded as SOURCE and a four-byte INPUT containing `2F 2F 00 1D`. Leave the outputs in guest memory between commands. Check for exit 0 at each step.
+Upload the seeds under the names in the table. Upload [copy.c](copy.c)
+as SOURCE. Use a four-byte INPUT containing `2F 2F 00 1D`.
+Leave each intermediate in guest memory. Check for exit 0 at each step.
 
 ```text
 create ASSEMBLY 32K
@@ -60,13 +76,8 @@ Expect exit 2, an incomplete `2F 2F 00` prefix and `copy output full` with CRLF 
 
 Repeat the first build from reset with one edit in the source. Change `return byte;` to `return 255 - byte;`. The same input now gives `D0 D0 FF E2`.
 
-For the automated check, keep an integration Core checkout alongside the separate, pinned writer checkout. With the directories named as shown, run from Buildchain.
-
-```sh
-make -C ../Core native-copy COMPILER_DIR=../Buildchain/.build/ccstream \
-  ASSEMBLER_DIR=../Buildchain/.build/as LINKER_DIR=../Buildchain/.build/ld \
-  COPY_SOURCE=../Buildchain/experiments/ccstream/copy.c
-```
+[Repeat the four boots](https://github.com/Mega-DOS/Core/blob/main/docs/test/native-copy.md#repeat-the-four-boots)
+to check both variants automatically on Q35.
 
 ## How the runtime enters the link
 
@@ -83,16 +94,60 @@ Declare only the functions needed, using the forms in [copy.c](copy.c).
 | `write_byte(byte)` | 0 on success, 2 on full output or 1 on another error including a value outside 0 through 255 |
 | `diagnose("text")` | Best-effort diagnostic statement. CC expands the literal to byte calls that stop on the first loss. |
 
-Each primitive requests one byte, tests the status in RAX and checks the count in R8. This trades throughput for a simple contract with no partial byte to retry. COPY returns 1 on a missing input or output, 2 on a transfer failure and 0 on success. Diagnostics use the separate optional log. The tools themselves require all three grants.
+Each read or write requests one byte, tests the status in RAX and checks
+the count in R8. There is no partial byte to retry. COPY returns 1 on a
+missing input or output, 2 on a transfer failure and 0 on success.
+Diagnostics use the separate optional log. The tools themselves require
+all three grants.
 
 ## Limits and verification
 
-Use the [original arithmetic subset](../../README.md#scope) plus braced `if`, a return at the end of any block, line and block comments and the declarations above. A final return is required at function scope. Use ASCII names starting with a letter and no more than 127 characters. The diagnostic literal supports printable ASCII and the escapes `\r`, `\n`, `\\` and `\"`. Use LF or CRLF and no line continuations. Preprocessing, general pointers and strings, arrays, `else` and more than two parameters remain outside this experiment. Avoid signed arithmetic overflow and unbounded recursion.
+Use the [original arithmetic subset](../../README.md#scope) plus braced
+`if`, a return at the end of any block, line and block comments and the
+[stream declarations](#how-the-runtime-enters-the-link). End each function
+with a return. Use ASCII names starting with a letter, up to 127 characters.
+Diagnostic literals accept printable ASCII and the escapes `\r`, `\n`,
+`\\` and `\"`. Use LF or CRLF without line continuations. CC does not
+handle preprocessing, general pointers, arrays, general strings or `else`.
 
-The [LD trial](../ld-trial/README.md) adds static functions, `long` or `unsigned` results and up to two parameters of either type. The entry and stream declarations retain their original types. Local declarations still require `long`. Unsigned arithmetic wraps at 32 bits. The operators `~` and `&` support integer masks. An unsigned less-than comparison is rejected.
+### Integer expressions
 
-CC permits 32 functions including the stream declarations, 32 locals per function including its parameters, and 64 nested statement and expression levels. Source and generated assembly share 128 KiB. CC stages all assembly before writing. A source error or short output returns 1. A missing grant, malformed launch or lost compiler diagnostic returns 2. Discard incomplete outputs. AS and LD enforce their own limits. CC uses a 256 KiB stack, with samples taken during parsing. The generated program uses the 16 KiB default. Neither figure measures high-water use.
+The [LD trial](../ld-trial/README.md#what-each-path-does) needs to round
+a 32-bit offset on a 64-bit CPU. CC accepts `static` functions, `long` or
+`unsigned` results and up to two parameters of either type. Entry points
+and stream declarations keep their original types. Locals require `long`.
 
-[Host tests](test_cc.py) run CC, AS and LD with counted streams. A [small model](model.py) interprets the emitted text to vary record lengths, grant order, handles and trap responses even on an Arm host. The [assembler tests](../as/test_as.py) check exact instruction bytes. Core #75 tests the linked x86-64 program in the guest. Rebuilding the tools themselves remains future work.
+Unsigned arithmetic wraps at 32 bits. A [32-bit register write](../as/README.md#accepted-text)
+clears the high half before the caller uses the result as a `long`.
+The operators `~` and `&` form bit masks. A signed `long` can represent
+every `unsigned` value on this target. CC rejects `<` when the common
+operand type is unsigned. Avoid signed overflow and unbounded recursion.
+
+### Storage and exit status
+
+CC accepts 32 function names including the integer stream routines.
+Each function has 32 local slots including parameters. CC allows 64
+nested statement and expression levels. Source and assembly share
+128 KiB. CC reserves a 256 KiB stack and samples it during parsing.
+A generated program gets the [default stack](../ld/README.md#input-and-output).
+A sample does not establish maximum use.
+
+| CC exit | What to do |
+| --- | --- |
+| 0 | Pass the complete assembly to AS. |
+| 1 | Read the diagnostic. Correct the source or increase the destination and retry. |
+| 2 | Check the launch record, stream grants and diagnostic capacity. |
+
+CC stages the translation before writing. A short write can leave a
+prefix. Discard incomplete assembly and retry with fresh destinations.
+
+### Checks
+
+The [host tests](test_cc.py) run CC, AS and LD with counted streams.
+A [small model](model.py) interprets the COPY assembly to vary record
+lengths, grant order, handles and trap responses on an Arm host.
+[Core #75](https://github.com/Mega-DOS/Core/issues/75) runs COPY on Q35.
+[Core #76](https://github.com/Mega-DOS/Core/issues/76) checks the integer
+operations on a function from LD.
 
 *Co-authored by Mega-DOS contributors and OpenAI Codex.*

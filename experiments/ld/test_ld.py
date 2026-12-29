@@ -8,6 +8,7 @@ Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 from hashlib import sha256
 import json
 import os
+import re
 from pathlib import Path
 from struct import pack, unpack_from
 import subprocess
@@ -88,6 +89,19 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(image, b"")
         self.assertTrue(log.endswith(b"\r\n"))
         self.assertIn(message, log)
+
+    def test_documented_programs(self):
+        # Assemble the published examples verbatim. Both should still
+        # return 42, with the larger example reserving virtual storage.
+        root = Path(__file__).resolve().parents[2]
+        large = expected(STUB + MOVE, (b".bss", b"", 524288, 0xc0000080), stack=262144)
+        for page, obj, image in (("experiments/as/README.md", example(), expected()),
+                                 ("README.md", tool_object(), large)):
+            with self.subTest(page=page):
+                source, = re.findall(rb"^```asm\n(.*?)^```$", (root / page).read_bytes(), re.M | re.S)
+                actual = self.run_tool(source, "as")
+                self.assertEqual(actual, obj)
+                self.assertEqual(self.run_tool(actual), image)
 
     def test_whole_image_and_real_assembler(self):
         self.assertEqual(self.run_tool(HAND, "as"), example())

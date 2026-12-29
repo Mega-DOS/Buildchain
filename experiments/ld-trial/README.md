@@ -1,44 +1,132 @@
 # The first linker test
 
-[Our CC](https://github.com/Mega-DOS/Buildchain/issues/6) and [the TinyCC adaptation](https://github.com/Mega-DOS/Buildchain/issues/7) both start with [LD](../ld/ld.c). The first complete function we can pass through the same assembler is `align`. It rounds a file offset up to a power-of-two boundary. For example, `align(513, 512)` returns 1024. Converting −1 to unsigned and aligning up to 512 must wrap to zero. With a step of one the result must widen to 4294967295.
+Can either compiler build the linker that turns its output into a program?
+Both still stop near the top of [LD’s source](../ld/ld.c). Both can compile
+one of its functions, `align`. It rounds a file offset up to the next block
+boundary and leaves an aligned offset alone.
 
-[Core #76](https://github.com/Mega-DOS/Core/issues/76) owns the common caller, Clang cross-check and Q35 observer. Only CC currently runs in the guest. TinyCC runs on the host and sends symbolic assembly to the same guest AS and LD. A successful function test leaves the full linker and compiler choice open.
+- [Print assembly on the host](#reproduce-on-arm64-macos) with TinyCC.
+- [Run both versions on Q35](https://github.com/Mega-DOS/Core/blob/main/docs/test/ld-trial.md#run-the-trial)
+  and check their answers against Clang.
+
+*Co-authored by Mega-DOS contributors and OpenAI Codex.*
 
 ## Reproduce on arm64 macOS
 
-Prepare the [pinned Core writer](../../README.md#build-the-first-experiment). In a clean Buildchain checkout with Apple Clang 21.0.0, Git, Make and Python 3.9 or newer, run the following. The separate TinyCC tree is an explicit external input.
+From Buildchain, use Git, Make, Python 3.9 or later and Apple Clang 21.0.0.
+This quick start needs a new sibling directory for the
+[TinyCC source](#tinycc). It runs entirely on the host.
+
+Build the [experimental adapter](#tinycc-trial) and [test it](#test-tinycc-trial).
 
 ```sh
 git clone --no-checkout https://repo.or.cz/tinycc.git ../tinycc
 git -C ../tinycc switch --detach 3d75aa81765c1231b00a54249e3febb3619f0fb0
-make -j 3 stream-compiler assembler linker MD_CORE=../Core-cc65
-make -j 3 test-stream-compiler test-assembler test-linker MD_CORE=../Core-cc65
 make tinycc-trial test-tinycc-trial TINYCC=../tinycc
 ```
 
-Try the full unit before the extract. The adapter should report the missing fixed-width integer header. The [study](https://github.com/Mega-DOS/Design/blob/ebbb60c41e2af2a5ac2b4278c6ecd5d13a9d00e5/research/compiler-comparison.md) also tests unmodified upstream TinyCC with temporary declarations. That experiment emitted an ELF object requiring `memset`.
+Take the function directly from the linker and append a caller.
+Send both to [`md-tcc`](#md-tcc).
+
+```sh
+(grep '^static unsigned align(' experiments/ld/ld.c
+ printf '%s\n' 'long program_main(void) { return align(513, 512); }') | .build/ld-trial/md-tcc
+```
+
+Look for the local label `align:`, the exported `.globl program_main`
+and a `call align` in the caller. You now have [assembly for AS](../as/README.md#accepted-text).
+The [guest trial](https://github.com/Mega-DOS/Core/blob/main/docs/test/ld-trial.md#read-the-results)
+checks the return value.
+
+## What each path does
+
+### From C to assembly
+
+The upstream TinyCC driver at this revision rejects `-S`. Its normal
+x86-64 backend writes instructions directly. Mega-DOS needs names and
+operands so [AS](../as/README.md#accepted-text) can handle compiler output
+and handwritten assembly alike.
+
+[Our compiler](https://github.com/Mega-DOS/Buildchain/issues/6) reads a
+C source buffer inside Mega-DOS. Its [integer rules](../ccstream/README.md#integer-expressions)
+determine where to discard the high 32 bits of a register.
+
+[The TinyCC experiment](https://github.com/Mega-DOS/Buildchain/issues/7)
+keeps the upstream preprocessor, parser, value stack and register allocator
+on the host. [The replacement backend](tinycc.c) emits assembly for
+function entry, return, calls, loads and integer operations. It rejects
+stores, register spills and attempts to encode instructions directly.
+
+### From assembly to a running program
+
+The guest passes both listings to the same assembler and [linker](../ld/README.md#input-and-output).
+AS writes one AMD64 COFF object with the [experimental ABI marker](../as/README.md#object-and-memory-limits).
+LD adds the entry stub that returns the program’s answer to the monitor.
+In this test the host built that copy of LD. Rebuilding LD would require
+translating the whole file and using the resulting linker on a second program.
+
+## Check the complete linker source
+
+After the [host quick start](#reproduce-on-arm64-macos), prepare the
+[Core writer checkout](../../README.md#build-the-first-experiment) for
+its stream header. Run this expected failure from Buildchain.
 
 ```sh
 .build/ld-trial/md-tcc ../tinycc/include ../Core-cc65/test/guest/x86_64 < experiments/ld/ld.c
 ```
 
-The host adapter accepts a single trusted translation unit on standard input and optional include directories. It stages assembly before writing to standard output. Use fresh destinations and discard them on failure. This smaller test should print a local `align` definition and a call from the global entry.
+Expect exit 1 and an empty standard output. The diagnostic names the missing
+`stdint.h` included by `streams.h`. The [earlier study](https://github.com/Mega-DOS/Design/blob/ebbb60c41e2af2a5ac2b4278c6ecd5d13a9d00e5/research/compiler-comparison.md#the-starting-line)
+supplied temporary declarations to upstream TinyCC. That separate test
+produced an ELF object with an unresolved `memset`.
 
-```sh
-(grep '^static unsigned align(' experiments/ld/ld.c
- echo 'long program_main(void) { return align(513, 512); }') | .build/ld-trial/md-tcc
-```
+## Reference
 
-## What each path does
+### TINYCC
 
-- [CC](../ccstream/cc.c) reads counted streams. It still stops at LD’s include. It now tracks integer expression widths and up to two argument types, keeps the first argument across a nested second call and emits local names for static definitions.
-- [The TinyCC builder](build_tinycc.py) checks the Git revision and works in a temporary local clone. It preserves the preprocessor, C parser, value stack, register allocator and target definitions. [Our hooks](tinycc.c) replace six code generation operations. They emit names and operands directly. The ordinary byte writer raises an error if reached. The driver rejects remaining data sections and never writes a TinyCC object.
-- Both backends emit symbolic calls, keep the stack aligned and avoid the red zone. The shared AS encodes the instructions and produces AMD64 COFF with the experimental `MD0-SYSV-LP64-NR` marker. LD supplies the entry stub.
+Pass the path to a trusted local Git checkout of the [revision in the quick start](#reproduce-on-arm64-macos).
+Relative paths start at the directory where Make runs. The builder checks
+the revision and creates a temporary clone. It applies the code generation
+changes there and leaves the supplied checkout alone.
 
-The TinyCC adapter is a bounded experiment on straight-line integer functions with direct calls. It has two eight-byte parameter slots and no spill support. Locals, general casts, branches, global data, inline assembly and untested syntax are outside this trial. It does not provide a general C verifier. It needs a host C library, generated headers, filesystem access and upstream compiler internals. Native stream input, frame sizing, full diagnostics and call and stack records are still open. Neither compiler can rebuild LD yet.
+### tinycc-trial
+
+`make tinycc-trial TINYCC=../tinycc` builds
+[`md-tcc`](#md-tcc) at `.build/ld-trial/md-tcc`.
+The [builder](build_tinycc.py) uses [the pinned source](#tinycc)
+and Clang on the host. It replaces the output only after a successful build.
+
+### test-tinycc-trial
+
+`make test-tinycc-trial TINYCC=../tinycc` builds a temporary adapter from
+[the same input](#tinycc). The [tests](test_tinycc.py) check the
+[symbolic call](#from-c-to-assembly) and reject incomplete or unsupported
+inputs. A failing test makes the target fail.
+
+### md-tcc
+
+`md-tcc [include-directory ...]` reads one trusted C translation unit from
+standard input. It searches the supplied directories for headers. It disables
+the standard include paths. Use a fresh destination and discard it on error.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | The adapter wrote [symbolic assembly](#from-c-to-assembly) to standard output. |
+| 1 | Translation failed. Read standard error. The adapter publishes no assembly. |
+| 2 | Input, setup or output failed. A short write can leave a prefix. |
+
+The adapter accepts at most 128 KiB of source without embedded NULs.
+Its separate 128 KiB text buffer reserves one byte for the terminator.
+The tested subset uses straight-line integer functions, direct calls,
+a `long program_main(void)` entry and two eight-byte parameter slots.
+The adapter cannot spill registers, emit data sections or generate branches.
+It still depends on the host C library, filesystem and generated headers.
 
 ## Source and credits
 
-The original Mega-DOS sources are under the [project license](../../LICENSE). The build uses [TinyCC](https://repo.or.cz/tinycc.git/commit/3d75aa81765c1231b00a54249e3febb3619f0fb0) as a separate input. See its COPYING and individual file notices, including the LGPL-2.1-or-later x86-64 generator by Shinichiro Hamaji based on Fabrice Bellard’s work. Preserve the upstream terms for the combined build. No upstream sources or combined binaries are checked in.
-
-*Co-authored by Mega-DOS contributors and OpenAI Codex.*
+The original Mega-DOS sources are under the [project license](../../LICENSE).
+The build uses [TinyCC](https://repo.or.cz/tinycc.git/commit/3d75aa81765c1231b00a54249e3febb3619f0fb0)
+as a separate input. See its COPYING and individual file notices, including
+the LGPL-2.1-or-later x86-64 generator by Shinichiro Hamaji based on
+Fabrice Bellard’s work. Preserve the upstream terms for the combined build.
+No upstream sources or combined binaries are checked in.

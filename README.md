@@ -1,10 +1,36 @@
 # Buildchain
 
-Buildchain is the home of the native C compiler, assembler and linker for [Mega-DOS](https://mega-dos.dev/). The first experiment cross-builds an ordinary x86-64 program that reads C and emits assembly through the Stage 0 monitor. A [second experiment](experiments/as/README.md) assembles that text into AMD64 COFF on the guest. The [linker](experiments/ld/README.md) turns one such object into an ordinary program in the same boot.
+Buildchain provides the C compiler (CC), assembler (AS) and linker (LD)
+for [Mega-DOS](https://mega-dos.dev/). They can build a working
+[COPY command](#build-copy-from-c) inside the Stage 0 monitor.
+The next test is whether they can build their own linker.
+
+| Start here | What you can check |
+| --- | --- |
+| [Print TinyCC assembly on the host](experiments/ld-trial/README.md#reproduce-on-arm64-macos) | Inspect the call to a function from LD without booting a guest. |
+| [Compare both compilers on Q35](https://github.com/Mega-DOS/Core/blob/main/docs/test/ld-trial.md#run-the-trial) | Run both programs and compare their 64-bit results with Clang. |
+| [Build the first compiler](#build-the-first-experiment) | Cross-build the original arithmetic experiment and run its host tests. |
+
+## How a guest build works
+
+The host builds three ordinary programs called **seeds**. Upload them to
+the monitor. CC translates C into assembly text. [AS](experiments/as/README.md)
+encodes that text as one AMD64 COFF object. [LD](experiments/ld/README.md)
+turns the object into a program the monitor can run immediately.
+The assembly and object stay in guest memory between commands.
+
+Core checks the exact revision and bytes of each seed. Choose the
+[guest test](#compare-the-compilers-on-ld) first. Its guide gives the
+matching checkouts. Keep the older Core checkout that writes the seed
+images separate from the Core checkout that runs Q35.
 
 ## Build the first experiment
 
-Use Git, Make, Python 3.9 or newer, Clang with C23 and x86-64 support, and LLD. The experiment uses the provisional program image writer, ABI checks, entry stub and stream header from [Core at ac82d54](https://github.com/Mega-DOS/Core/tree/ac82d547e7a8ab3bd1ab0c38ef29e6761cb0c3ab). It reads an existing checkout at `../Core`. For a separate pinned checkout, run these commands from Buildchain.
+Use Git, Make, Python 3.9 or newer, Clang with C23 and x86-64 support,
+and LLD. From Buildchain, prepare a sibling checkout for the [Core image
+writer](https://github.com/Mega-DOS/Core/tree/ac82d547e7a8ab3bd1ab0c38ef29e6761cb0c3ab).
+If you already have that revision in `../Core-cc65`, skip the two Git commands.
+The [`MD_CORE`](#md_core) setting selects it for each build.
 
 ```sh
 git clone https://github.com/Mega-DOS/Core.git ../Core-cc65
@@ -18,6 +44,13 @@ The build uses `clang` and `lld-link` on your path. Set `CLANG` and `LLD_LINK` t
 - [Build script](experiments/cc65/build.py) writes `.build/cc65/CC.EXE` and `.build/cc65/manifest.json`. The manifest records both revisions, the Buildchain working tree state, tool versions, size and SHA-256 identities. Compare the executable with the manifest before uploading it. Use a clean build for integration evidence.
 - [Host checks](experiments/cc65/test_build.py) build twice, check the ordinary program header, reject incompatible link layouts and verify that a failed link preserves both existing files.
 - The reference compiler is 9,216 bytes. Its SHA-256 is `7aead0722db02570e227bb5e2512e013b69e21b3864ecf0f70beeb61eeb871f5`. Other host tool versions may produce different bytes.
+
+### MD_CORE
+
+Set `MD_CORE` to the [writer checkout](#build-the-first-experiment) when
+building [guest seeds](#how-a-guest-build-works). The default is `../Core`.
+The [builder](experiments/cc65/build.py) stops if the revision differs or
+the checked build inputs have local edits.
 
 ## Build the assembler
 
@@ -42,11 +75,22 @@ The [linker guide](experiments/ld/README.md) describes the accepted objects, lim
 
 ## Build COPY from C
 
-[Buildchain #5](https://github.com/Mega-DOS/Buildchain/issues/5) uses a [separate stream compiler](experiments/ccstream/README.md), the extended assembler and the ordinary linker. [COPY](experiments/ccstream/copy.c) runs its loop and handles errors in C. The compiler emits the launch and stream routines in the same assembly unit. See the [guest walkthrough](experiments/ccstream/README.md#try-the-guest-build) for the four runs and a source edit that changes every output byte.
+[Buildchain #5](https://github.com/Mega-DOS/Buildchain/issues/5) uses a [separate stream compiler](experiments/ccstream/README.md), the extended assembler and the ordinary linker. [COPY](experiments/ccstream/copy.c) runs its loop and handles errors in C. The compiler emits the launch and stream routines in the same assembly unit. Follow the [guest walkthrough](experiments/ccstream/README.md#try-the-guest-build) to test a short write and change every output byte with one source edit.
 
 ## Compare the compilers on LD
 
-[Run the first linker test](experiments/ld-trial/README.md) with the native stream compiler and a host-only TinyCC adaptation. Both emit text for the same AS and LD. Clang provides the reference results in Core.
+The [first linker test](experiments/ld-trial/README.md) uses the same
+function from LD in both compilers. [Follow the two paths](experiments/ld-trial/README.md#what-each-path-does)
+to see which steps run in Mega-DOS.
+
+Keep separate Buildchain directories for these Core tests. Even a documentation
+commit changes the revision recorded in the manifest.
+
+| Test in Core | Guide with the required revisions |
+| --- | --- |
+| Reserve a large stack and zero-filled storage | [Tool-sized programs](https://github.com/Mega-DOS/Core/blob/main/docs/test/tool-images.md) |
+| Build a binary copy command | [COPY](https://github.com/Mega-DOS/Core/blob/main/docs/test/native-copy.md#repeat-the-four-boots) |
+| Compare CC and TinyCC on a function from LD | [LD trial](https://github.com/Mega-DOS/Core/blob/main/docs/test/ld-trial.md#run-the-trial) |
 
 ## Build a tool-sized program
 
@@ -63,7 +107,9 @@ program_main:
     .zero 524288
 ```
 
-Upload AS and LD from the same clean build, then run the following commands at the monitor.
+[Upload](https://github.com/Mega-DOS/Core/blob/main/docs/test/native-copy.md#try-four-bytes-at-the-prompt)
+the assembler and linker from the same clean build as AS and LD.
+Upload the file you saved as ASSEMBLY. Run these commands at the monitor.
 
 ```text
 create OBJECT 16K
@@ -79,17 +125,12 @@ Expect a 247-byte object, a 1,536-byte executable and exit 42. The loader suppli
 
 ### Check the combination on Q35
 
-[Core #74](https://github.com/Mega-DOS/Core/issues/74) checks the new AS and LD with the original compiler. Use [Buildchain at 0e117ef](https://github.com/Mega-DOS/Buildchain/tree/0e117ef5da4486f08b205a871906658f6d2e53fb), the revision pinned in Core’s `docs/test/tool-images.md`, and an integration checkout of Core containing that check. Keep the separate Core writer checkout pinned as above. Start from Buildchain with sibling directories as shown.
+[Core #74](https://github.com/Mega-DOS/Core/issues/74) pairs the original
+compiler with the first AS and LD that support tool-sized programs.
+[Run the four boots in Core](https://github.com/Mega-DOS/Core/blob/main/docs/test/tool-images.md)
+to check the image layout, memory pressure and retry.
 
-```sh
-git worktree add --detach ../Buildchain-cc65 68b2dea61d9a88d31c2628d5c374e6e76fc588b4
-make -C ../Buildchain-cc65 build test MD_CORE=../Core-cc65
-make assembler test-assembler linker test-linker MD_CORE=../Core-cc65
-make -C ../Core tool-images COMPILER_DIR=../Buildchain-cc65/.build/cc65 \
-  ASSEMBLER_DIR=../Buildchain/.build/as LINKER_DIR=../Buildchain/.build/ld
-```
-
-For [Core #72](https://github.com/Mega-DOS/Core/issues/72) and [Core #73](https://github.com/Mega-DOS/Core/issues/73), keep using the [original AS](https://github.com/Mega-DOS/Buildchain/tree/10d9426680ef92a399cf477eb96cb45e294a63fa) and [original LD](https://github.com/Mega-DOS/Buildchain/tree/9be8ab0128ef23b081ff3a18d286f55c770f99c4) where required. Core checks the identity of each tool. New LD accepts earlier AS output with the default stack. Old LD rejects the new stack record and zero storage beyond 128 KiB.
+For [Core #72](https://github.com/Mega-DOS/Core/issues/72) and [Core #73](https://github.com/Mega-DOS/Core/issues/73), keep using the [original AS](https://github.com/Mega-DOS/Buildchain/tree/10d9426680ef92a399cf477eb96cb45e294a63fa) and [original LD](https://github.com/Mega-DOS/Buildchain/tree/9be8ab0128ef23b081ff3a18d286f55c770f99c4) where required. Core checks the identity of each tool. LD from #4 accepts earlier AS output with the default stack. The original LD rejects the new stack record and zero storage beyond 128 KiB.
 
 ## Run on Stage 0
 
@@ -111,6 +152,8 @@ Keep inputs small, with definitions before use and no arithmetic overflow. Prepr
 
 ## License and credits
 
-Track work in [GitHub Issues](https://github.com/Mega-DOS/Buildchain/issues). See the [contribution guide](https://github.com/Mega-DOS/.github/blob/main/CONTRIBUTING.md). Original project material and the experiments use the [MIT license](LICENSE).
+Track work in [GitHub Issues](https://github.com/Mega-DOS/Buildchain/issues). See the [contribution guide](https://github.com/Mega-DOS/.github/blob/main/CONTRIBUTING.md). Original Mega-DOS material uses the [MIT license](LICENSE).
+See the [TinyCC source and credits](experiments/ld-trial/README.md#source-and-credits)
+for the external compiler and combined build.
 
 *Co-authored by Mega-DOS contributors and OpenAI Codex.*
