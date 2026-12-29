@@ -45,4 +45,3 @@ SOURCE = (b"typedef unsigned char uint8_t; typedef unsigned long uint64_t;\n"
     return 0;
 }
 """)
-
