@@ -1,9 +1,9 @@
 # Two compiler paths through LD
 
 Can either compiler build the linker that turns its output into a program?
-Both still stop near the top of [LD’s source](../ld/ld.c). Both can compile
-the `align` function and the three little-endian readers, `u16`, `u32`
-and `u64`. The readers combine individual bytes into a COFF field.
+Both still stop before completing [LD’s source](../ld/ld.c). Both can compile
+the `align` function, the three little-endian readers, the section parser and
+the unchanged `layout` function with its two helpers.
 
 - [Print assembly on the host](#reproduce-on-arm64-macos) with TinyCC.
 - [Run both versions on Q35](https://github.com/Mega-DOS/Core/blob/main/docs/test/ld-trial.md#run-the-trial)
@@ -94,8 +94,22 @@ A spilled record address still occupies eight bytes when it points at
 a four-byte field.
 
 Run [the parser trial](https://github.com/Mega-DOS/Core/blob/main/docs/test/read-sections.md)
-with matching seeds. The extraction ends before `layout`. The host
-adapter still depends on TinyCC’s own parser and register allocator.
+with matching seeds. The host adapter still depends on TinyCC’s own parser
+and register allocator.
+
+## Lay out a PE image
+
+[`layout_case.py`](layout_case.py) splices `align`, `write_le`, `copy` and
+`layout` byte-for-byte from LD. It supplies one staged section and checks the
+header cursor, section addresses and copied payload. CC and the TinyCC adapter
+import this same source fixture in their host tests; Core uploads it unchanged
+for both guest paths.
+
+This step adds writable byte storage and a global output cursor, byte stores,
+`sizeof`, decoded binary string tables and a variable right shift. AS accepts
+the shared `movb byte-register, (register)` and `shrq %cl, register` forms. It does not
+yet rebuild the whole linker: stream ingestion, symbol resolution, relocation
+and final publication remain beyond this extract.
 
 ## What each path does
 
@@ -180,9 +194,10 @@ Its separate 128 KiB text buffer reserves one byte for the terminator.
 The tested subset uses direct calls, up to three integer or pointer
 arguments, conditional jumps and a `long program_main(void)` entry.
 Frames range from 16 to 96 bytes in 16-byte steps. The adapter limits the
-translation to 1,024 jump sites. It accepts one read-only byte array followed by literals,
-one initialized record array and one zero-filled array of pointers.
-General global stores and arbitrary aggregate layouts remain unsupported.
+translation to 1,024 jump sites and 32 represented static objects. It emits
+read-only byte tables, one initialized record array, zero-filled pointer and
+byte arrays, and the unsigned cursor used by `layout`. Other global stores and
+arbitrary aggregate layouts remain unsupported.
 It still depends on the host C library, filesystem and generated headers.
 
 ## Source and credits

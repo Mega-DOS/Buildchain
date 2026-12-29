@@ -59,10 +59,11 @@ In the table, a register means one of `%rax`, `%rcx`, `%rdx`, `%rbx`, `%rsp`, `%
 | `movq` for streams | Load `disp(%rbx)` into a register, move an immediate into `%r8` or move `%r8` into a register |
 | `notq` | Complement all 64 bits of one register |
 | `andq`, `orq` | AND or OR the source register into the destination register |
-| `shlq` | Shift a register left by an immediate count from `$0` through `$63` |
+| `shlq`, `shrq` | Shift a register by an immediate count from `$0` through `$63`, or by `%cl` |
 | `leaq` | Load the address of a defined `.rdata`, `.data` or `.bss` label with `name(%rip), register` |
 | `movzbq` | Read one byte at `(register)` into a register, clearing all higher bits |
 | `movq`, `movl` | Transfer eight or four bytes between `(%rax)`, `(%rcx)`, `(%rdx)` or `(%rsi)` and a register of the same width |
+| `movb` | Store a byte-register source through `(%rax)`, `(%rcx)`, `(%rdx)` or `(%rsi)` |
 | `movslq` | Sign-extend a 32-bit register into a 64-bit register |
 | `movl` | Copy four bytes between a 32-bit register and `disp(%rbp)` in either direction |
 | `movl` | Copy between the 32-bit forms of the eight registers, clearing the destination’s high half |

@@ -9,7 +9,9 @@
 static char assembly[128 * 1024];
 static size_t used;
 static int entries;
-static unsigned array_size, table_size, zero_size;
+enum { OBJECTS = 32 };
+static struct object { Sym *sym; unsigned section, offset, size; } objects[OBJECTS];
+static unsigned object_count;
 static size_t frame_at;
 enum { FRAME_LIMIT = 96, EDGES = 1024 };
 static struct edge { int next, target; } jumps[EDGES + 1];
@@ -72,6 +74,11 @@ static const char *reg_name(int r, int low) {
     if (r < 0 || r >= 8 || !names[r][0]) tcc_error("unsupported register");
     return names[r][low];
 }
+static const char *byte_reg_name(int r) {
+    static const char *const names[] = {"%al", "%cl", "%dl", NULL, NULL, NULL, "%sil", "%dil"};
+    if (r < 0 || r >= 8 || !names[r]) tcc_error("unsupported byte register");
+    return names[r];
+}
 
 static void narrow(int r) {
     const char *low = reg_name(r, 1);
@@ -79,6 +86,7 @@ static void narrow(int r) {
 }
 
 static int word_type(int t) {
+    if ((t & VT_BTYPE) == VT_VOID) return 0;
     if ((t & VT_BTYPE) == VT_INT || (t & VT_BTYPE) == VT_BOOL) return 1;
     if ((t & VT_BTYPE) == VT_LLONG || (t & VT_BTYPE) == VT_PTR) return 0;
     tcc_error("unsupported scalar type");
@@ -132,59 +140,65 @@ static int frame_slot(SValue *v, int word) {
     return (int)v->c.i;
 }
 
-// Each supported section has one named, relocation-free array.
-// TinyCC owns the layout and zero padding of the aggregate initializer.
-static void array_address(SValue *v, int r) {
+// Serialize each referenced object once. TinyCC still owns aggregate layout,
+// padding and string decoding; labels make its unrelated section offsets
+// irrelevant to the Stage 0 assembler.
+static void object_label(Sym *s, ElfSym *e) {
+    if (s->v >= SYM_FIRST_ANOM) emit_text(".Lstr%u", (unsigned)e->st_value);
+    else emit_text("%s", get_tok_str(s->v, NULL));
+}
+
+static void emit_object(Sym *s, ElfSym *e) {
+    for (unsigned i = 0; i < object_count; ++i)
+        if (objects[i].sym == s) return;
+    if (object_count == OBJECTS) tcc_error("object limit");
+    Section *sec = e->st_shndx == rodata_section->sh_num ? rodata_section :
+                   e->st_shndx == data_section->sh_num ? data_section :
+                   e->st_shndx == bss_section->sh_num ? bss_section : NULL;
+    if (!sec || !e->st_size || e->st_value + e->st_size > sec->data_offset || sec->reloc)
+        tcc_error("unsupported object section");
+    if (s->v < SYM_FIRST_ANOM && !(s->type.t & VT_STATIC))
+        tcc_error("expected static object");
+    int array = (s->type.t & (VT_BTYPE | VT_ARRAY)) == (VT_PTR | VT_ARRAY);
+    int elem = array ? s->type.ref->type.t : 0;
+    if (sec == rodata_section) {
+        if (!array || (elem & VT_BTYPE) != VT_BYTE)
+            tcc_error("expected constant byte array");
+    } else if (sec == data_section) {
+        if (!array || (elem & VT_BTYPE) != VT_STRUCT)
+            tcc_error("expected record array");
+    } else if (!((array && ((elem & VT_BTYPE) == VT_PTR || (elem & VT_BTYPE) == VT_BYTE)) ||
+                 (!array && (s->type.t & VT_BTYPE) == VT_INT))) {
+        tcc_error("unsupported zero object");
+    }
+    objects[object_count++] = (struct object){s, e->st_shndx, e->st_value, e->st_size};
+    emit_text(sec == rodata_section ? ".rdata\n" : sec == data_section ? ".data\n" : ".bss\n");
+    object_label(s, e);
+    emit_text(":\n");
+    if (sec == bss_section) emit_text(" .zero %u\n", (unsigned)e->st_size);
+    else for (unsigned i = 0; i < e->st_size; ++i)
+        emit_text(" .byte %u\n", (unsigned)sec->data[e->st_value+i]);
+    emit_text(".text\n");
+}
+
+static void symbol_address(SValue *v, int r) {
     Sym *s = v->sym;
     ElfSym *e = s ? elfsym(s) : NULL;
-    // A literal follows the staged byte array in .rdata. The parser
-    // allocates each anonymous array in source order, including its NUL.
-    if (e && s->v >= SYM_FIRST_ANOM && e->st_shndx == rodata_section->sh_num) {
-        if (e->st_value != array_size || !e->st_size || v->c.i || (v->r & VT_LVAL) ||
-            (s->type.t & (VT_BTYPE | VT_ARRAY)) != (VT_PTR | VT_ARRAY) ||
-            (s->type.ref->type.t & VT_BTYPE) != VT_BYTE ||
-            e->st_size != rodata_section->data_offset - array_size ||
-            rodata_section->data[rodata_section->data_offset - 1])
-            tcc_error("unsupported literal layout");
-        emit_text(".rdata\n.Lstr%u:\n", array_size);
-        for (unsigned i = 0; i < e->st_size; ++i)
-            emit_text(" .byte %u\n", (unsigned)rodata_section->data[array_size+i]);
-        emit_text(".text\n leaq .Lstr%u(%%rip), %s\n", array_size, reg_name(r, 0));
-        array_size += e->st_size;
-        return;
-    }
-    if (!e || e->st_value || !e->st_size || e->st_size > sizeof assembly ||
-        (s->type.t & (VT_BTYPE | VT_ARRAY | VT_STATIC)) != (VT_PTR | VT_ARRAY | VT_STATIC) ||
-        (v->r & VT_VALMASK) != VT_CONST || (uint64_t)v->c.i > e->st_size)
-        tcc_error("expected static array");
-    int elem = s->type.ref->type.t;
-    Section *sec = NULL;
-    unsigned *size = NULL;
-    const char *directive = NULL;
-    if (e->st_shndx == rodata_section->sh_num &&
-        elem == (VT_BYTE | VT_CONSTANT | VT_UNSIGNED | VT_DEFSIGN)) {
-        sec = rodata_section; size = &array_size; directive = ".rdata";
-    } else if (e->st_shndx == data_section->sh_num && (elem & VT_BTYPE) == VT_STRUCT) {
-        sec = data_section; size = &table_size; directive = ".data";
-    } else if (e->st_shndx == bss_section->sh_num && (elem & VT_BTYPE) == VT_PTR) {
-        sec = bss_section; size = &zero_size; directive = ".bss";
-    } else tcc_error("unsupported static array");
-    if (sec->data_offset != (*size ? *size : e->st_size) || sec->reloc) tcc_error("unsupported array layout");
-    if (!*size) {
-        *size = e->st_size;
-        emit_text("%s\n%s:\n", directive, get_tok_str(s->v, NULL));
-        if (sec == bss_section) emit_text(" .zero %u\n", *size);
-        else for (unsigned i = 0; i < *size; ++i)
-            emit_text(" .byte %u\n", (unsigned)sec->data[i]);
-        emit_text(".text\n");
-    }
+    if (!e || (v->r & VT_VALMASK) != VT_CONST || v->c.i < 0 ||
+        (uint64_t)v->c.i > e->st_size) tcc_error("expected object symbol");
+    emit_object(s, e);
     const char *dst = reg_name(r, 0);
-    emit_text(" leaq %s(%%rip), %s\n", get_tok_str(s->v, NULL), dst);
+    emit_text(" leaq ");
+    object_label(s, e);
+    emit_text("(%%rip), %s\n", dst);
     if (v->c.i) emit_text(" addq $%u, %s\n", (unsigned)v->c.i, dst);
     if (v->r & VT_LVAL) {
-        int word = word_type(v->type.t);
-        if ((unsigned)v->c.i + (word ? 4 : 8) > *size) tcc_error("load past array");
-        emit_text(" mov%s (%s), %s\n", word ? "l" : "q", dst, reg_name(r, word));
+        int byte = (v->type.t & VT_BTYPE) == VT_BYTE;
+        int word = byte ? 0 : word_type(v->type.t);
+        unsigned width = byte ? 1 : word ? 4 : 8;
+        if ((unsigned)v->c.i + width > e->st_size) tcc_error("load past object");
+        if (byte) emit_text(" movzbq (%s), %s\n", dst, dst);
+        else emit_text(" mov%s (%s), %s\n", word ? "l" : "q", dst, reg_name(r, word));
     }
 }
 
@@ -205,7 +219,7 @@ void load(int r, SValue *v) {
         return;
     }
     if (v->r & VT_SYM) {
-        array_address(v, r);
+        symbol_address(v, r);
         return;
     }
     // For a register lvalue, TinyCC already added the index. The old
@@ -240,13 +254,26 @@ void load(int r, SValue *v) {
 }
 
 void store(int r, SValue *v) {
-    int word = word_type(v->type.t);
+    int byte = (v->type.t & VT_BTYPE) == VT_BYTE;
+    int word = byte ? 0 : word_type(v->type.t);
     int dst = v->r & VT_VALMASK;
     if ((v->type.t & VT_BTYPE) == VT_BOOL) tcc_error("unsupported bool store");
-    if (dst < VT_CONST && (v->r & VT_LVAL) && !(v->r & VT_SYM)) {
-        emit_text(" mov%s %s, (%s)\n", word ? "l" : "q", reg_name(r, word), reg_name(dst, 0));
+    if (v->r & VT_SYM) {
+        int address = r == TREG_RCX ? TREG_RDX : TREG_RCX;
+        save_reg(address);
+        SValue target = *v;
+        target.r &= ~VT_LVAL;
+        symbol_address(&target, address);
+        emit_text(" mov%s %s, (%s)\n", byte ? "b" : word ? "l" : "q",
+                  byte ? byte_reg_name(r) : reg_name(r, word), reg_name(address, 0));
         return;
     }
+    if (dst < VT_CONST && (v->r & VT_LVAL) && !(v->r & VT_SYM)) {
+        emit_text(" mov%s %s, (%s)\n", byte ? "b" : word ? "l" : "q",
+                  byte ? byte_reg_name(r) : reg_name(r, word), reg_name(dst, 0));
+        return;
+    }
+    if (byte) tcc_error("unsupported byte frame store");
     emit_text(" mov%s %s, %d(%%rbp)\n", word ? "l" : "q", reg_name(r, word), frame_slot(v, word));
 }
 
@@ -279,13 +306,18 @@ void gen_opi(int op) {
         save_reg(TREG_RDX);
         emit_text(" movq $0, %%rdx\n divl %%ecx\n");
         vtop->r = TREG_RAX;
-    } else if (op == TOK_SHL) {
+    } else if (op == TOK_SHL && (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST) {
         if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST ||
             (uint64_t)vtop->c.i >= (word ? 32u : 64u)) tcc_error("expected constant shift");
         int count = vtop->c.i;
         --vtop;
         int r = gv(RC_INT);
         emit_text(" shlq $%d, %s\n", count, reg_name(r, 0));
+    } else if (op == TOK_SHR) {
+        gv2(RC_RAX, RC_RCX);
+        --vtop;
+        emit_text(" shrq %%cl, %%rax\n");
+        vtop->r = TREG_RAX;
     } else if (op == '^' && (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST &&
         (word ? (int)vtop->c.i == -1 : vtop->c.i == -1)) {
         --vtop;
@@ -314,6 +346,42 @@ void gfunc_call(int count) {
     --vtop;
 }
 
+#undef symtab_section
+#undef text_section
+#undef rodata_section
+#undef data_section
+#undef bss_section
+static int all_objects_represented(TCCState *state) {
+    Section *symbols_section = state->symtab_section;
+    ElfSym *symbols = (ElfSym *)symbols_section->data;
+    unsigned count = symbols_section->data_offset / sizeof *symbols;
+    for (unsigned i = 0; i < count; ++i) {
+        ElfSym *s = &symbols[i];
+        if (!s->st_size || (s->st_shndx != state->rodata_section->sh_num &&
+                            s->st_shndx != state->data_section->sh_num &&
+                            s->st_shndx != state->bss_section->sh_num)) continue;
+        int found = 0;
+        for (unsigned j = 0; j < object_count; ++j)
+            if (objects[j].section == s->st_shndx && objects[j].offset == s->st_value &&
+                objects[j].size == s->st_size) found = 1;
+        if (!found) {
+            const char *name = (char *)symbols_section->link->data + s->st_name;
+            if (name[0] != 'L' || name[1] != '.') return 0;
+        }
+    }
+    return 1;
+}
+static int sections_valid(TCCState *state) {
+    return !state->text_section->data_offset && !state->rodata_section->reloc &&
+           !state->data_section->reloc && !state->bss_section->reloc &&
+           all_objects_represented(state);
+}
+#define symtab_section tcc_state->symtab_section
+#define text_section tcc_state->text_section
+#define rodata_section tcc_state->rodata_section
+#define data_section tcc_state->data_section
+#define bss_section tcc_state->bss_section
+
 // The driver runs outside TinyCC's parser context. Use the explicit
 // state when checking that no unrepresented sections were generated.
 #include "tcc.h"
@@ -332,9 +400,7 @@ int main(int argc, char **argv) {
     int failed = tcc_set_options(s1, "-nostdlib -nostdinc -Werror") < 0 ||
                  tcc_set_output_type(s1, TCC_OUTPUT_OBJ) < 0 ||
                  tcc_compile_string(s1, source) < 0;
-    if (!failed && (text_section->data_offset || data_section->data_offset != table_size ||
-                    bss_section->data_offset != zero_size || rodata_section->reloc ||
-                    rodata_section->data_offset != array_size)) {
+    if (!failed && !sections_valid(s1)) {
         fprintf(stderr, "unsupported binary or data section\n");
         failed = 1;
     }

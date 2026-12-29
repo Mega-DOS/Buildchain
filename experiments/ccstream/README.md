@@ -108,7 +108,7 @@ Use the [original arithmetic subset](../../README.md#scope) plus braced
 with a return. Use ASCII names starting with a letter, up to 127 characters.
 Diagnostic literals accept printable ASCII and the escapes `\r`, `\n`,
 `\\` and `\"`. Use LF or CRLF without line continuations. CC does not
-handle preprocessing, general pointers, general writable arrays or arbitrary strings.
+handle preprocessing, general pointers or arbitrary writable objects.
 
 ### Integer expressions
 
@@ -128,10 +128,10 @@ unsigned word, CC converts both operands to 32 bits first. Avoid signed overflow
 
 The [COFF trial](../ld-trial/README.md#read-a-coff-field) supplies two
 leading declarations, `typedef unsigned char uint8_t;` and
-`typedef unsigned long uint64_t;`. Use one `static const uint8_t name[]`
-with a nonempty brace list of decimal bytes. The compiler emits the
-initializer into read-only storage. Keep every index in bounds. There
-is no runtime bounds check.
+`typedef unsigned long uint64_t;`. A read-only byte array can use a brace
+list of decimal or hexadecimal bytes or a C string initializer. The compiler
+also accepts the bounded set of arrays in the [layout extract](#lay-out-the-image).
+Keep every index in bounds. There is no runtime bounds check.
 
 Indexing promotes each byte to `int`. The left shift accepts a single
 decimal count below the promoted left operand’s width. It binds more
@@ -172,6 +172,20 @@ locals, unsigned `+=`, prefix increments and a conditional `continue`.
 The caller must supply valid indices and a nonzero divisor. General
 structure assignment, arbitrary pointer dereference and preprocessing
 remain outside this experiment.
+
+### Lay out the image
+
+The next LD extract keeps `layout`, `align`, `write_le` and `copy` unchanged.
+It adds zero-filled byte storage, one zero-filled unsigned cursor, byte stores,
+`sizeof` on known byte arrays, `uint64_t` parameters, variable right shifts,
+void helpers and static local byte tables. Binary string escapes are decoded
+into read-only bytes. The section table can decay to a record pointer for the
+comparison in `layout`.
+
+These forms remain deliberately tied to the extract: at most eight byte
+objects and one writable unsigned global, no runtime array bounds checks,
+and no general scalar or aggregate declarations. A void call can stand alone
+as a statement. A single statement may form a `for`, `if` or `else` body.
 
 ### Storage and exit status
 

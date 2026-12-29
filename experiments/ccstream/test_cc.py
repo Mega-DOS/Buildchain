@@ -9,12 +9,16 @@ import json
 from pathlib import Path
 from struct import pack_into
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
 import build_cc as builder
 from build_cc import seed
 from model import GRANTS, INPUT, LOG, OUTPUT, launch, run
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "ld-trial"))
+from layout_case import SOURCE as LAYOUT_SOURCE
 
 COPY = (builder.HERE / "copy.c").read_bytes()
 LINEAR = (builder.HERE.parent / "cc65/linear.c").read_bytes()
@@ -189,6 +193,14 @@ class CompilerTests(unittest.TestCase):
                               (b"by_index[i] =", b"by_index[i] = 4 +")]:
             with self.subTest(after=after):
                 self.assertEqual(self.invoke("cc", source.replace(before, after), 1)[0], b"")
+
+    def test_layout(self):
+        asm, obj, image = self.translate(LAYOUT_SOURCE)
+        for text in (b" call layout", b"image:", b"output:", b" movb ",
+                     b"\ndos:", b"\nmessage:"):
+            self.assertIn(text, asm)
+        self.assertIn(bytes((17, 34, 51, 68)), obj)
+        self.assertEqual(len(image) % 512, 0)
 
     def test_grants_and_record_bounds(self):
         asm = self.translate()[0]
