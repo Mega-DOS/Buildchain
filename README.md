@@ -80,7 +80,8 @@ The [linker guide](experiments/ld/README.md) describes the accepted objects, lim
 ## Compare the compilers on LD
 
 The [linker tests](experiments/ld-trial/README.md) start with alignment
-and continue through COFF field reads, section names and the section parser. [Follow the two paths](experiments/ld-trial/README.md#what-each-path-does)
+and continue through COFF field reads, parsing, layout and LD's pure
+`link_object` core. [Follow the two paths](experiments/ld-trial/README.md#what-each-path-does)
 to see which steps run in Mega-DOS.
 
 Keep separate Buildchain directories for these Core tests. Even a documentation
@@ -94,6 +95,8 @@ commit changes the revision recorded in the manifest.
 | Read COFF fields with both compilers | [COFF reader](https://github.com/Mega-DOS/Core/blob/main/docs/test/coff-reader.md) |
 | Compare section names and measure reader stacks | [Section declarations](https://github.com/Mega-DOS/Core/blob/main/docs/test/sections.md) |
 | Parse the section table and compare diagnostics | [Section parser](https://github.com/Mega-DOS/Core/blob/main/docs/test/read-sections.md) |
+| Lay out a staged PE image | [Image layout](https://github.com/Mega-DOS/Core/blob/main/docs/test/ld-layout.md) |
+| Resolve and relocate one staged object | [Link object](https://github.com/Mega-DOS/Core/blob/main/docs/test/link-object.md) |
 
 ## Build a tool-sized program
 

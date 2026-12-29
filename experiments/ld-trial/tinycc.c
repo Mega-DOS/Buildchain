@@ -9,7 +9,7 @@
 static char assembly[128 * 1024];
 static size_t used;
 static int entries;
-enum { OBJECTS = 32 };
+enum { OBJECTS = 64 };
 static struct object { unsigned section, offset, size; } objects[OBJECTS];
 static unsigned object_count;
 static size_t frame_at;
@@ -61,19 +61,22 @@ void gjmp_addr(int at) { gsym_addr(gjmp(0), at); }
 ST_FUNC int gjmp_cond(int op, int t) {
     const char *name = op == TOK_EQ ? "je" : op == TOK_NE ? "jne" :
                        op == TOK_ULT ? "jb" : op == TOK_UGE ? "jae" :
-                       op == TOK_ULE ? "jbe" : op == TOK_UGT ? "ja" : NULL;
+                       op == TOK_ULE ? "jbe" : op == TOK_UGT ? "ja" :
+                       op == TOK_LT ? "jl" : op == TOK_GE ? "jge" :
+                       op == TOK_LE ? "jle" : op == TOK_GT ? "jg" : NULL;
     if (!name) tcc_error("unsupported condition");
     return branch_text(name, t);
 }
 
-static const char *reg_name(int r, int low) {
+static const char *register_name(int r, int low, int line) {
     static const char *const names[][2] = {
         {"%rax", "%eax"}, {"%rcx", "%ecx"}, {"%rdx", "%edx"},
         {NULL, NULL}, {NULL, NULL}, {NULL, NULL}, {"%rsi", "%esi"}, {"%rdi", "%edi"}
     };
-    if (r < 0 || r >= 8 || !names[r][0]) tcc_error("unsupported register");
+    if (r < 0 || r >= 8 || !names[r][0]) tcc_error("unsupported register %d at adapter line %d", r, line);
     return names[r][low];
 }
+#define reg_name(r, low) register_name((r), (low), __LINE__)
 static const char *byte_reg_name(int r) {
     static const char *const names[] = {"%al", "%cl", "%dl", NULL, NULL, NULL, "%sil", "%dil"};
     if (r < 0 || r >= 8 || !names[r]) tcc_error("unsupported byte register");
@@ -140,6 +143,14 @@ static int frame_slot(SValue *v, int word) {
     return (int)v->c.i;
 }
 
+static int byte_frame_slot(SValue *v) {
+    if ((v->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != (VT_LOCAL | VT_LVAL) ||
+        (v->type.t & (VT_BTYPE | VT_UNSIGNED)) != (VT_BYTE | VT_UNSIGNED) ||
+        v->c.i < -FRAME_LIMIT || v->c.i > -1)
+        tcc_error("unsupported byte frame slot");
+    return (int)v->c.i;
+}
+
 // Serialize each referenced object once. TinyCC still owns aggregate layout,
 // padding and string decoding; labels make its unrelated section offsets
 // irrelevant to the Stage 0 assembler.
@@ -168,8 +179,11 @@ static void emit_object(Sym *s, ElfSym *e) {
     } else if (sec == data_section) {
         if (!array || (elem & VT_BTYPE) != VT_STRUCT)
             tcc_error("expected record array");
-    } else if (!((array && ((elem & VT_BTYPE) == VT_PTR || (elem & VT_BTYPE) == VT_BYTE)) ||
-                 (!array && (s->type.t & VT_BTYPE) == VT_INT))) {
+    } else if (!((array && ((elem & VT_BTYPE) == VT_PTR || (elem & VT_BTYPE) == VT_BYTE ||
+                           (elem & VT_BTYPE) == VT_STRUCT)) ||
+                 (!array && ((s->type.t & VT_BTYPE) == VT_INT ||
+                             (s->type.t & VT_BTYPE) == VT_PTR ||
+                             (s->type.t & VT_BTYPE) == VT_LLONG)))) {
         tcc_error("unsupported zero object");
     }
     objects[object_count++] = (struct object){e->st_shndx, e->st_value, e->st_size};
@@ -211,6 +225,15 @@ void load(int r, SValue *v) {
     // just one byte, so a word load could also consume adjacent fields.
     if ((v->r & VT_LVAL) && (v->type.t & VT_BTYPE) == VT_BOOL)
         tcc_error("unsupported bool load");
+    if (src == VT_JMP || src == VT_JMPI) {
+        int value = src & 1;
+        emit_text(" movq $%d, %s\n", value, dst);
+        int done = gjmp(0);
+        gsym(v->c.i);
+        emit_text(" movq $%d, %s\n", value ^ 1, dst);
+        gsym(done);
+        return;
+    }
     if (src == VT_CMP) {
         // MOV leaves the flags intact. Skip the zero on a true condition.
         emit_text(" movq $1, %s\n", dst);
@@ -230,6 +253,11 @@ void load(int r, SValue *v) {
         emit_text(" movzbq (%s), %s\n", reg_name(src, 0), dst);
         return;
     }
+    if ((v->type.t & (VT_BTYPE | VT_UNSIGNED)) == (VT_BYTE | VT_UNSIGNED) &&
+        (v->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_LOCAL | VT_LVAL)) {
+        emit_text(" movzbq %d(%%rbp), %s\n", byte_frame_slot(v), dst);
+        return;
+    }
     int word = word_type(v->type.t);
     if (v->r & VT_LVAL) {
         // A spill of an lvalue holds its address, even for a 32-bit field.
@@ -245,6 +273,8 @@ void load(int r, SValue *v) {
         }
         emit_text(" mov%s %d(%%rbp), %s\n", word ? "l" : "q", frame_slot(v, word), reg_name(r, word));
         return;
+    } else if (src == VT_LOCAL && !(v->r & VT_LVAL)) {
+        emit_text(" movq %%rbp, %s\n addq $%d, %s\n", dst, (int)v->c.i, dst);
     } else if (src == VT_CONST) {
         if (!word && (int)v->c.i != v->c.i) tcc_error("large immediate");
         emit_text(" movq $%d, %s\n", (int)v->c.i, dst);
@@ -274,7 +304,10 @@ void store(int r, SValue *v) {
                   byte ? byte_reg_name(r) : reg_name(r, word), reg_name(dst, 0));
         return;
     }
-    if (byte) tcc_error("unsupported byte frame store");
+    if (byte) {
+        emit_text(" movb %s, %d(%%rbp)\n", byte_reg_name(r), byte_frame_slot(v));
+        return;
+    }
     emit_text(" mov%s %s, %d(%%rbp)\n", word ? "l" : "q", reg_name(r, word), frame_slot(v, word));
 }
 
@@ -292,7 +325,9 @@ ST_FUNC void gen_cvt_sxtw(void) {
 
 void gen_opi(int op) {
     int word = word_type(vtop[-1].type.t);
-    if (op == TOK_NE || op == TOK_EQ || op == TOK_ULT || op == TOK_UGE || op == TOK_ULE || op == TOK_UGT) {
+    if (op == TOK_NE || op == TOK_EQ || op == TOK_ULT || op == TOK_UGE ||
+        op == TOK_ULE || op == TOK_UGT || op == TOK_LT || op == TOK_GE ||
+        op == TOK_LE || op == TOK_GT) {
         gv2(RC_INT, RC_INT);
         emit_text(" cmpq %s, %s\n", reg_name(vtop->r, 0), reg_name(vtop[-1].r, 0));
         --vtop;

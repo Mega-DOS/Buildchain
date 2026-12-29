@@ -3,7 +3,7 @@
 #include "streams.h"
 
 enum { SPACE = 128 * 1024, BSS_LIMIT = 512 * 1024, STACK_LIMIT = 256 * 1024,
-       SYMBOLS = 256, FIXUPS = 1024 };
+       SYMBOLS = 512, FIXUPS = 1024 };
 enum section_id { NONE, TEXT, RDATA, DATA, BSS, STACK, ABI };
 struct section {
     char name[9]; // Eight COFF bytes plus a local terminator.
@@ -202,7 +202,9 @@ static void instruction(struct token op) {
     }
     unsigned branch = is(op, "je") ? 0x840f : is(op, "jne") ? 0x850f :
                       is(op, "jb") ? 0x820f : is(op, "ja") ? 0x870f :
-                      is(op, "jae") ? 0x830f : is(op, "jbe") ? 0x860f : 0;
+                      is(op, "jae") ? 0x830f : is(op, "jbe") ? 0x860f :
+                      is(op, "jl") ? 0x8c0f : is(op, "jge") ? 0x8d0f :
+                      is(op, "jle") ? 0x8e0f : is(op, "jg") ? 0x8f0f : 0;
     if (branch || is(op, "call") || is(op, "callq") || is(op, "jmp")) {
         if (branch) emit(branch, 2);
         else emit(is(op, "jmp") ? 0xe9 : 0xe8, 1);
@@ -240,13 +242,15 @@ static void instruction(struct token op) {
         }
         return;
     }
-    if (is(op, "movzbq") && take('(')) {
-        if (!take('%')) { fail(pos, "expected register"); return; }
-        unsigned base = reg64(word());
-        if (!take(')') || !take(',') || !take('%')) { fail(pos, "expected ), register"); return; }
+    if (is(op, "movzbq")) {
+        struct operand src = operand();
+        if (!take(',') || !take('%')) { fail(pos, "expected byte source, register"); return; }
         unsigned dst = reg64(word());
+        if (src.kind != BYTE && src.kind != INDIRECT && src.kind != SLOT && src.kind != FIELD) {
+            fail(op.at, "invalid byte load"); return;
+        }
         emit(0xb60f48, 3);
-        modrm(dst, (struct operand){SLOT, base, 0});
+        modrm(dst, src);
         return;
     }
     if (is(op, "movslq")) {
@@ -268,7 +272,8 @@ static void instruction(struct token op) {
         struct operand src = operand();
         if (!take(',')) fail(pos, "expected ','");
         struct operand dst = operand();
-        if (src.kind != BYTE || dst.kind != INDIRECT) fail(op.at, "invalid byte store");
+        if (src.kind != BYTE || (dst.kind != INDIRECT && (dst.kind != SLOT || dst.reg != 5)))
+            fail(op.at, "invalid byte store");
         else {
             if (src.reg >= 4) emit(0x40, 1);
             emit(0x88, 1);
@@ -302,7 +307,9 @@ static void instruction(struct token op) {
     // SETcc writes one byte. Keep the destination restricted to AL.
     unsigned set = is(op, "setl") ? 0x9c : is(op, "setne") ? 0x95 :
                    is(op, "sete") ? 0x94 : is(op, "setle") ? 0x9e :
-                   is(op, "setg") ? 0x9f : 0;
+                   is(op, "setge") ? 0x9d : is(op, "setg") ? 0x9f :
+                   is(op, "setb") ? 0x92 : is(op, "setae") ? 0x93 :
+                   is(op, "setbe") ? 0x96 : is(op, "seta") ? 0x97 : 0;
     if (is(op, "pushq") || is(op, "popq") || is(op, "negq") || set) {
         struct operand a = operand();
         if (set && a.kind == BYTE) emit(0xc0000f | (set << 8), 3);
@@ -319,19 +326,18 @@ static void instruction(struct token op) {
     struct operand src = operand();
     if (!take(',')) { fail(pos, "expected ','"); return; }
     if (field) {
-        if (src.kind == INDIRECT || (src.kind == SLOT && src.reg == 5) ||
-            (src.kind == FIELD && !src.value)) {
-            unsigned dst = reg32();
+        if (src.kind == INDIRECT || src.kind == SLOT || src.kind == FIELD) {
+            if (!take('%')) { fail(op.at, "invalid operands"); return; }
+            struct token name = word();
+            static const char names[][4] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"};
+            unsigned dst = 8;
+            for (unsigned i = 0; i < 8; ++i) if (is(name, names[i])) dst = i;
+            if (dst == 8) { fail(op.at, "invalid operands"); return; }
             emit(0x8b, 1);
             modrm(dst, src);
             return;
         }
-        // The 32-bit load clears the high half and reads only one record field.
-        if (!take('%')) { fail(op.at, "invalid operands"); return; }
-        struct token dst = word();
-        if (src.kind != FIELD || !(is(dst, "eax") || is(dst, "ecx")))
-            fail(op.at, "invalid operands");
-        else { emit(0x8b, 1); modrm(is(dst, "ecx"), src); }
+        fail(op.at, "invalid operands");
         return;
     }
     struct operand dst = operand();

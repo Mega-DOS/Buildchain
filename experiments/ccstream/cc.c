@@ -9,15 +9,19 @@ static char arena[SPACE]; // source followed by staged assembly, monotonically a
 static unsigned end, pos, used, nlocal, nfunc, labels, depth;
 static unsigned line = 1;
 static struct name locals[32], funcs[32];
-enum type { BOOL, INT, UINT, LONG, U64, BYTES, OPAQUE, CHARS, RECORD, NIL };
+enum type { BOOL, BYTE, INT, UINT, LONG, U64, BYTES, U64PTR, OPAQUE, CHARS, RECORD, RECORD2, NIL };
 static unsigned live, slots;
-static struct name constants[32], fields[16], tag, table, pointers;
-static unsigned values[32], nconstant, nfield, chars, prefix, stride, rows, npointers;
-static bool byte_type, wide_type;
+static struct name constants[32], fields[16], fields2[16], tag, tag2, table, table2, pointers;
+static int64_t values[32];
+static unsigned nconstant, nfield, chars, prefix, stride, rows, npointers;
+static unsigned nfield2, stride2, rows2;
+static bool byte_type, wide_type, signed_word_type, signed_wide_type;
 struct byte_object { struct name name; unsigned extent; bool writable; };
 static struct byte_object byte_objects[8];
 static unsigned nbyte_object;
-static struct name scalar;
+struct global_object { struct name name; enum type type; };
+static struct global_object global_objects[16];
+static unsigned nglobal_object;
 struct signature { enum type result, args[3]; unsigned count; };
 static struct signature signatures[32];
 static enum type types[32];
@@ -60,6 +64,12 @@ static void number(unsigned x, bool log) {
     do { buf[--i] = '0' + x % 10; x /= 10; } while (x);
     if (log) log_text(buf + i);
     else while (i < sizeof buf - 1) emit_byte(buf[i++]);
+}
+static void signed_number(int64_t x) {
+    if (x < 0) {
+        emit("-");
+        number((unsigned)(0-(uint64_t)x), false);
+    } else number((unsigned)x, false);
 }
 static bool enter(void) {
 #if !__STDC_HOSTED__
@@ -165,7 +175,9 @@ static struct name ident(void) {
         "thread_local", "true", "typedef", "typeof", "typeof_unqual", "union", "unsigned",
         "void", "volatile", "while", "alignas", "alignof", "diagnose"
     };
-    if ((byte_type && named(id, "uint8_t")) || (wide_type && named(id, "uint64_t")))
+    if ((byte_type && named(id, "uint8_t")) || (wide_type && named(id, "uint64_t")) ||
+        (signed_word_type && named(id, "int32_t")) ||
+        (signed_wide_type && named(id, "int64_t")))
         fail("type name as identifier");
     if (id.len && arena[start] == '_') fail("leading underscore unsupported");
     for (unsigned i = 0; i < sizeof reserved / sizeof *reserved; ++i)
@@ -191,8 +203,24 @@ static void slot(int i) {
 static bool global_name(struct name id) {
     for (unsigned i = 0; i < nbyte_object; ++i)
         if (lookup(id, &byte_objects[i].name, 1) >= 0) return true;
-    return lookup(id, &scalar, 1) >= 0 || lookup(id, &table, 1) >= 0 ||
+    for (unsigned i = 0; i < nglobal_object; ++i)
+        if (lookup(id, &global_objects[i].name, 1) >= 0) return true;
+    return lookup(id, &table, 1) >= 0 || lookup(id, &table2, 1) >= 0 ||
            lookup(id, &pointers, 1) >= 0 || lookup(id, constants, nconstant) >= 0;
+}
+static int global_object(struct name id) {
+    for (unsigned i = 0; i < nglobal_object; ++i)
+        if (lookup(id, &global_objects[i].name, 1) >= 0) return (int)i;
+    return -1;
+}
+static void define_global(struct name id, enum type type) {
+    if (nglobal_object == sizeof global_objects / sizeof *global_objects || global_name(id)) {
+        fail("duplicate or excess scalar");
+        return;
+    }
+    global_objects[nglobal_object++] = (struct global_object){id, type};
+    emit(".bss\n"); symbol(id); emit(":\n .zero ");
+    number(type <= UINT ? 4 : 8, false); emit("\n.text\n");
 }
 static int byte_object(struct name id) {
     for (unsigned i = 0; i < nbyte_object; ++i)
@@ -215,6 +243,7 @@ static void define(struct name id, enum type type) {
 // expressions still require the caller to avoid signed overflow.
 static void convert(enum type type) {
     if (type == BOOL) emit(" testq %rax, %rax\n setne %al\n movzbq %al, %rax\n");
+    if (type == BYTE) emit(" movzbq %al, %rax\n");
     if (type == UINT) emit(" movl %eax, %eax\n");
 }
 static enum type expr(unsigned min);
@@ -257,10 +286,12 @@ static unsigned decimal(void) {
     if (!digit(peek())) { fail("expected decimal constant"); return 0; }
     unsigned value = 0, start = pos;
     while (pos < end && digit(arena[pos])) {
-        if (value > 99999999 || (pos != start && arena[start] == '0')) {
-            fail("expected small decimal constant"); return 0;
+        unsigned digit = arena[pos++] - '0';
+        if (value > UINT32_MAX/10 || (value == UINT32_MAX/10 && digit > UINT32_MAX%10) ||
+            (pos-1 != start && arena[start] == '0')) {
+            fail("expected 32-bit decimal constant"); return 0;
         }
-        value = value * 10 + arena[pos++] - '0';
+        value = value * 10 + digit;
     }
     return value;
 }
@@ -270,7 +301,8 @@ static unsigned term(void) {
     if (letter(peek())) {
         int i = lookup(ident(), constants, nconstant);
         if (i < 0) { fail("unknown enum constant"); return 0; }
-        return values[i];
+        if (values[i] < 0) { fail("negative file constant"); return 0; }
+        return (unsigned)values[i];
     }
     if (peek() != '0' || pos+1 >= end || arena[pos+1] != 'x') return decimal();
     pos += 2;
@@ -298,15 +330,36 @@ static unsigned constant(void) {
     } while (take('+'));
     return (unsigned)sum;
 }
+static int64_t enum_product(void) {
+    int64_t value = term();
+    while (take('*')) {
+        value *= term();
+        if (value > UINT32_MAX) fail("enum product out of range");
+    }
+    return value;
+}
+static int64_t enum_constant(void) {
+    bool minus = take('-');
+    int64_t value = enum_product();
+    if (minus) value = -value;
+    while (peek() == '+' || peek() == '-') {
+        bool subtract = take('-');
+        if (!subtract) need('+');
+        int64_t right = enum_product();
+        value = subtract ? value-right : value+right;
+        if (value < INT32_MIN || value > INT32_MAX) fail("enum value out of range");
+    }
+    return value;
+}
 static void enumeration(void) {
     if (letter(peek())) ident();
     need('{');
-    unsigned next = 0;
+    int64_t next = 0;
     do {
         struct name name = ident();
         if (nconstant == 32 || global_name(name)) { fail("duplicate or excess constant"); return; }
-        if (take('=')) next = constant();
-        if (next > INT32_MAX) { fail("enum value out of range"); return; }
+        if (take('=')) next = enum_constant();
+        if (next < INT32_MIN || next > INT32_MAX) { fail("enum value out of range"); return; }
         constants[nconstant] = name;
         values[nconstant++] = next++;
     } while (take(','));
@@ -316,41 +369,63 @@ static void enumeration(void) {
 // One record shape: a fixed ASCII name and unsigned 32-bit fields.
 // In the x86-64 LP64 model the first integer starts at a multiple of four.
 static void record_type(void) {
-    if (tag.len) { fail("one record type"); return; }
-    tag = ident();
+    bool second = tag.len;
+    if (tag2.len) { fail("two record types"); return; }
+    struct name name = ident();
+    if (second) tag2 = name;
+    else tag = name;
     need('{');
-    if (!keyword("char")) fail("expected char array");
-    fields[nfield++] = ident();
-    need('['); chars = constant(); need(']'); need(';');
-    if (!chars || chars > 128) fail("name extent");
-    prefix = (chars + 3) & ~3u;
+    struct name *members = second ? fields2 : fields;
+    unsigned *count = second ? &nfield2 : &nfield;
+    if (!second) {
+        if (!keyword("char")) fail("expected char array");
+        members[(*count)++] = ident();
+        need('['); chars = constant(); need(']'); need(';');
+        if (!chars || chars > 128) fail("name extent");
+        prefix = (chars + 3) & ~3u;
+    }
     while (keyword("unsigned")) {
         do {
             struct name member = ident();
-            if (nfield == 16 || lookup(member, fields, nfield) >= 0) {
+            if (*count == 16 || lookup(member, members, *count) >= 0) {
                 fail("duplicate or excess field"); return;
             }
-            fields[nfield++] = member;
+            members[(*count)++] = member;
         } while (take(','));
         need(';');
     }
-    if (nfield < 2) fail("expected unsigned fields");
-    stride = prefix + (nfield-1)*4;
+    if (*count < (second ? 1u : 2u)) fail("expected unsigned fields");
+    if (second) stride2 = nfield2*4;
+    else stride = prefix + (nfield-1)*4;
     need('}'); need(';');
 }
 static void data_byte(unsigned n) { emit(" .byte "); number(n, false); emit("\n"); }
 static void record_array(void) {
-    if (!tag.len || lookup(ident(), &tag, 1) < 0) { fail("unknown record type"); return; }
+    struct name type_name = ident();
+    bool second = lookup(type_name, &tag2, 1) >= 0;
+    if (lookup(type_name, &tag, 1) < 0 && !second) { fail("unknown record type"); return; }
     bool pointer = take('*');
     struct name id = ident();
-    if (global_name(id) || (pointer ? pointers.len : table.len)) { fail("duplicate array"); return; }
+    if (global_name(id) || (pointer ? pointers.len : second ? table2.len : table.len)) {
+        fail("duplicate array"); return;
+    }
     need('[');
     if (pointer) {
+        if (second) fail("second record pointer array unsupported");
         pointers = id;
         npointers = constant();
         if (!npointers || npointers > 65536) fail("pointer array extent");
         need(']'); need(';');
         emit(".bss\n"); symbol(id); emit(":\n .zero "); number(8*npointers, false); emit("\n.text\n");
+        return;
+    }
+    if (second) {
+        table2 = id;
+        rows2 = constant();
+        if (!rows2 || rows2 > 65536) fail("record array extent");
+        need(']'); need(';');
+        emit(".bss\n"); symbol(id); emit(":\n .zero ");
+        number(stride2*rows2, false); emit("\n.text\n");
         return;
     }
     table = id;
@@ -392,9 +467,7 @@ static void branch_false(unsigned n) {
 
 // Literal indices are checked here. An unsigned local keeps the source
 // program's own range check, including the short circuit before a lookup.
-static void indexed_address(bool pointer) {
-    struct name id = pointer ? pointers : table;
-    unsigned width = pointer ? 8 : stride;
+static void indexed_object_address(struct name id, unsigned width, unsigned extent) {
     need('[');
     unsigned start = pos, saved_line = line;
     int local = letter(peek()) ? lookup(ident(), locals, nlocal) : -1;
@@ -406,21 +479,28 @@ static void indexed_address(bool pointer) {
     } else {
         pos = start; line = saved_line;
         unsigned i = constant();
-        if (i >= (pointer ? npointers : rows)) fail("index out of range");
+        if (i >= extent) fail("index out of range");
         address(id, width*i);
     }
     need(']');
 }
+static void indexed_address(bool pointer) {
+    indexed_object_address(pointer ? pointers : table, pointer ? 8 : stride,
+                           pointer ? npointers : rows);
+}
 
 // RAX points at a record. Only the trailing 32-bit fields are writable.
-static enum type member(bool store) {
-    int field = lookup(ident(), fields, nfield);
+static enum type member(bool second, bool store) {
+    struct name *members = second ? fields2 : fields;
+    unsigned count = second ? nfield2 : nfield;
+    int field = lookup(ident(), members, count);
     if (field < 0) { fail("unknown field"); return INT; }
-    if (!field) {
+    if (!second && !field) {
         if (store) fail("array field is not assignable");
         return CHARS;
     }
-    emit(" addq $"); number(prefix + (field-1)*4, false); emit(", %rax\n");
+    emit(" addq $"); number(second ? (unsigned)field*4 : prefix + (field-1)*4, false);
+    emit(", %rax\n");
     if (!store) emit(" movl (%rax), %eax\n");
     return UINT;
 }
@@ -473,14 +553,26 @@ static enum type literal(void) {
 }
 static enum type primary(void) {
     if (take('(')) {
-        if (wide_type && keyword("uint64_t")) {
+        enum type cast = wide_type && keyword("uint64_t") ? U64 :
+                         signed_wide_type && keyword("int64_t") ? LONG :
+                         signed_word_type && keyword("int32_t") ? INT : NIL;
+        if (cast != NIL) {
             need(')');
             if (expr(11) >= BYTES) fail("unsupported pointer cast");
-            return U64;
+            convert(cast);
+            return cast;
         }
         enum type type = expr(1);
         need(')');
         return type;
+    }
+    if (take('\'')) {
+        unsigned value = pos < end ? (uint8_t)arena[pos++] : 0;
+        if (!value || value == '\\' || value == '\'' || value < ' ' || value > '~')
+            fail("unsupported character literal");
+        need('\'');
+        emit(" movq $"); number(value, false); emit(", %rax\n");
+        return INT;
     }
     if (take('"')) return literal();
     if (keyword("sizeof")) {
@@ -497,9 +589,30 @@ static enum type primary(void) {
         return INT;
     }
     if (take('&')) {
-        if (lookup(ident(), &table, 1) < 0) fail("expected record array");
-        indexed_address(false);
+        struct name id = ident();
+        int local = lookup(id, locals, nlocal);
+        if (local >= 0) {
+            if (types[local] != U64) fail("expected wide local address");
+            emit(" movq %rbp, %rax\n subq $"); number(8u*(local+1), false);
+            emit(", %rax\n");
+            return U64PTR;
+        }
+        if (lookup(id, &table, 1) >= 0) {
+            indexed_object_address(table, stride, rows);
+            return RECORD;
+        }
+        if (lookup(id, &table2, 1) >= 0) {
+            indexed_object_address(table2, stride2, rows2);
+            return RECORD2;
+        }
+        fail("expected record array");
         return RECORD;
+    }
+    if (take('*')) {
+        int local = lookup(ident(), locals, nlocal);
+        if (local < 0 || types[local] != U64PTR) fail("expected wide pointer");
+        emit(" movq "); slot(local); emit(", %rax\n movq (%rax), %rax\n");
+        return U64;
     }
     char c = peek();
     if (take('-') || take('~')) {
@@ -524,20 +637,33 @@ static enum type primary(void) {
         if (lookup(id, &table, 1) >= 0) {
             if (peek() == '[') {
                 indexed_address(false);
-                if (take('.')) return member(false);
+                if (take('.')) return member(false, false);
                 return RECORD;
             }
             address(id, 0);
             return RECORD;
         }
+        if (lookup(id, &table2, 1) >= 0) {
+            if (peek() == '[') {
+                indexed_object_address(table2, stride2, rows2);
+                if (take('.')) return member(true, false);
+                return RECORD2;
+            }
+            address(id, 0);
+            return RECORD2;
+        }
         if (lookup(id, &pointers, 1) >= 0) {
             indexed_address(true);
             emit(" movq (%rax), %rax\n");
+            if (take('-')) {
+                need('>');
+                return member(false, false);
+            }
             return RECORD;
         }
         int k = lookup(id, constants, nconstant);
         if (k >= 0) {
-            emit(" movq $"); number(values[k], false); emit(", %rax\n");
+            emit(" movq $"); signed_number(values[k]); emit(", %rax\n");
             return INT;
         }
         int i = lookup(id, locals, nlocal);
@@ -552,16 +678,23 @@ static enum type primary(void) {
             return INT; // unsigned char promotes to int before the shift
         }
         if (object >= 0) { address(id, 0); return BYTES; }
-        if (lookup(id, &scalar, 1) >= 0) {
+        int global = global_object(id);
+        if (global >= 0) {
             address(id, 0);
-            emit(" movl (%rax), %eax\n");
-            return UINT;
+            enum type type = global_objects[global].type;
+            emit(type <= UINT ? " movl (%rax), %eax\n" : " movq (%rax), %rax\n");
+            if ((type == RECORD || type == RECORD2) && take('-')) {
+                need('>');
+                return member(type == RECORD2, false);
+            }
+            convert(type);
+            return type;
         }
         if (i < 0) { fail("undeclared local"); return INT; }
         emit(" movq "); slot(i); emit(", %rax\n");
-        if (types[i] == RECORD && take('-')) {
+        if ((types[i] == RECORD || types[i] == RECORD2) && take('-')) {
             need('>');
-            return member(false);
+            return member(types[i] == RECORD2, false);
         }
         convert(types[i]);
         return types[i];
@@ -578,7 +711,7 @@ static unsigned precedence(char c, char next) {
     if ((c == '<' || c == '>') && next == c) return 8;
     if (c == '<' || c == '>') return 7;
     if (c == '+' || c == '-') return 9;
-    if (c == '*' || c == '/') return 10;
+    if (c == '*' || c == '/' || c == '%') return 10;
     return 0;
 }
 
@@ -597,11 +730,13 @@ static enum type binary(char c, bool inclusive, enum type left, enum type right)
     emit(" movq %rax, %rcx\n"); restore("%rax");
     if (result == UINT && left != UINT) convert(UINT);
     if (equality || c == '<' || c == '>') {
-        if (!equality && (result == U64 || (inclusive && c == '>')))
-            fail("unsupported comparison");
         emit(" cmpq %rcx, %rax\n");
-        emit(c == '=' ? " sete" : c == '!' ? " setne" : c == '>' ? " setg" :
-             inclusive ? " setle" : " setl");
+        if (!equality && result == U64)
+            emit(c == '>' ? (inclusive ? " setae" : " seta") :
+                            (inclusive ? " setbe" : " setb"));
+        else emit(c == '=' ? " sete" : c == '!' ? " setne" : c == '>' ?
+                  (inclusive ? " setge" : " setg") :
+                  inclusive ? " setle" : " setl");
         emit(" %al\n movzbq %al, %rax\n");
         return INT;
     }
@@ -658,6 +793,14 @@ static enum type expr(unsigned min) {
             if (right >= BYTES) fail("pointer shift count");
             emit(" movq %rax, %rcx\n"); restore("%rax");
             emit(c == '<' ? " shlq %cl, %rax\n" : " shrq %cl, %rax\n");
+            convert(left);
+            continue;
+        }
+        if (c == '%' && left < BYTES && digit(peek())) {
+            unsigned divisor = term();
+            if (!divisor || (divisor & (divisor-1))) fail("expected power-of-two remainder");
+            emit(" movq $"); number(divisor-1, false);
+            emit(", %rcx\n andq %rcx, %rax\n");
             convert(left);
             continue;
         }
@@ -733,9 +876,11 @@ static void return_value(void) {
 static const unsigned no_loop = UINT32_MAX;
 static void statements(unsigned resume);
 static void local_or_store(void);
-static void increment(int i) {
+static void increment(int i, bool subtract) {
     if (i < 0 || types[i] != UINT) { fail("expected unsigned counter"); return; }
-    emit(" movq "); slot(i); emit(", %rax\n addq $1, %rax\n movl %eax, %eax\n movq %rax, ");
+    emit(" movq "); slot(i); emit(subtract ? ", %rax\n subq $1, %rax\n" :
+                                              ", %rax\n addq $1, %rax\n");
+    emit(" movl %eax, %eax\n movq %rax, ");
     slot(i); emit("\n");
 }
 static void body(unsigned resume) {
@@ -780,15 +925,24 @@ static void counted_loop(void) {
     else if (take('{')) { statements(step); need('}'); }
     else local_or_store();
     place(step);
-    increment(index);
+    increment(index, false);
     jump(" jmp ", start);
     place(done);
     nlocal = index;
 }
 static bool prefix_increment(void) {
-    if (skip_space() != '+' || pos+1 >= end || arena[pos+1] != '+') return false;
+    char change = skip_space();
+    if ((change != '+' && change != '-') || pos+1 >= end || arena[pos+1] != change) return false;
     pos += 2;
-    increment(lookup(ident(), locals, nlocal));
+    int local = lookup(ident(), locals, nlocal);
+    if (local >= 0 && (types[local] == RECORD || types[local] == RECORD2) && take('-')) {
+        need('>');
+        emit(" movq "); slot(local); emit(", %rax\n");
+        enum type type = member(types[local] == RECORD2, true);
+        if (type != UINT) fail("expected unsigned field");
+        emit(change == '-' ? " movl (%rax), %ecx\n subq $1, %rcx\n movl %ecx, (%rax)\n" :
+                             " movl (%rax), %ecx\n addq $1, %rcx\n movl %ecx, (%rax)\n");
+    } else increment(local, change == '-');
     need(';');
     return true;
 }
@@ -825,27 +979,46 @@ static enum type record_initializer(void) {
 }
 static void byte_array(bool writable);
 static void local_or_store(void) {
+    if (take('*')) {
+        int local = lookup(ident(), locals, nlocal);
+        if (local < 0 || types[local] != U64PTR) fail("expected wide pointer store");
+        emit(" movq "); slot(local); emit(", %rax\n");
+        save_value(); need('='); assign(U64, expr(1)); restore("%rcx");
+        emit(" movq %rax, (%rcx)\n");
+        need(';');
+        return;
+    }
     if (keyword("static")) {
         bool writable = !keyword("const");
         byte_array(writable);
         return;
     }
     enum type type = INT; // No plain int declarations in this dialect.
-    if (keyword("unsigned")) type = UINT;
+    if (byte_type && keyword("uint8_t")) type = BYTE;
+    else if (keyword("unsigned")) type = UINT;
     else if (keyword("long")) type = LONG;
+    else if (wide_type && keyword("uint64_t")) type = U64;
+    else if (signed_wide_type && keyword("int64_t")) type = LONG;
+    else if (signed_word_type && keyword("int32_t")) type = INT;
     else if (keyword("const")) type = pointer_type();
     else if (keyword("struct")) {
-        if (lookup(ident(), &tag, 1) < 0) fail("unknown record type");
+        struct name record = ident();
+        if (lookup(record, &tag, 1) >= 0) type = RECORD;
+        else if (lookup(record, &tag2, 1) >= 0) type = RECORD2;
+        else fail("unknown record type");
         need('*');
-        type = RECORD;
     }
     if (type != INT) {
         do {
             struct name id = ident();
-            need('=');
-            assign(type, type == RECORD ? record_initializer() : expr(1));
+            bool initialized = take('=');
+            if (!initialized) {
+                if (type != U64) fail("expected initialized local");
+                emit(" movq $0, %rax\n");
+            } else assign(type, type == RECORD ? record_initializer() : expr(1));
             define(id, type);
             emit(" movq %rax, "); slot(nlocal-1); emit("\n");
+            if (!initialized) break;
         } while (type == UINT && take(','));
     } else {
         unsigned start = pos, saved_line = line;
@@ -864,16 +1037,20 @@ static void local_or_store(void) {
             need(';');
             return;
         }
-        if (lookup(id, &scalar, 1) >= 0) {
+        int global = global_object(id);
+        if (global >= 0) {
             bool add = take('+');
             need('=');
-            assign(UINT, expr(1));
+            enum type type = global_objects[global].type;
+            assign(type, expr(1));
             if (add) {
+                if (type != UINT) fail("expected unsigned global accumulator");
                 emit(" leaq "); symbol(id); emit("(%rip), %rcx\n movl (%rcx), %ecx\n addq %rcx, %rax\n");
                 convert(UINT);
             }
             emit(" movq %rax, %rcx\n leaq "); symbol(id);
-            emit("(%rip), %rax\n movl %ecx, (%rax)\n");
+            emit(type <= UINT ? "(%rip), %rax\n movl %ecx, (%rax)\n" :
+                                "(%rip), %rax\n movq %rcx, (%rax)\n");
             need(';');
             return;
         }
@@ -885,10 +1062,10 @@ static void local_or_store(void) {
         }
         int i = lookup(id, locals, nlocal);
         if (i < 0) { fail("undeclared local"); return; }
-        if (types[i] == RECORD && take('-')) {
+        if ((types[i] == RECORD || types[i] == RECORD2) && take('-')) {
             need('>');
             emit(" movq "); slot(i); emit(", %rax\n");
-            member(true);
+            member(types[i] == RECORD2, true);
             need('=');
             save_value();
             assign(UINT, expr(1));
@@ -920,7 +1097,11 @@ static void statements(unsigned resume) {
             if (peek() != '}') fail("expected end of block after return");
             break;
         }
-        if (keyword("for")) counted_loop();
+        if (keyword("continue")) {
+            if (resume == no_loop) fail("continue outside loop");
+            need(';'); jump(" jmp ", resume);
+        }
+        else if (keyword("for")) counted_loop();
         else if (keyword("if")) conditional(resume);
         else if (keyword("while")) while_loop();
         else if (keyword("diagnose")) diagnostic();
@@ -985,13 +1166,20 @@ static void byte_array(bool writable) {
 }
 static void declaration(void) {
     if (keyword("typedef")) {
-        if (nfunc || nbyte_object || !keyword("unsigned")) fail("expected leading unsigned typedef");
-        if (!byte_type && keyword("char")) {
+        if (nfunc || nbyte_object) fail("expected leading typedef");
+        bool unsigned_type = keyword("unsigned");
+        if (unsigned_type && !byte_type && keyword("char")) {
             if (!keyword("uint8_t")) fail("expected uint8_t");
             byte_type = true;
-        } else if (!wide_type && keyword("long")) {
+        } else if (unsigned_type && !wide_type && keyword("long")) {
             if (!keyword("uint64_t")) fail("expected uint64_t");
             wide_type = true;
+        } else if (!unsigned_type && !signed_word_type && keyword("int")) {
+            if (!keyword("int32_t")) fail("expected int32_t");
+            signed_word_type = true;
+        } else if (!unsigned_type && !signed_wide_type && keyword("long")) {
+            if (!keyword("int64_t")) fail("expected int64_t");
+            signed_wide_type = true;
         } else fail("unsupported typedef");
         need(';');
         return;
@@ -1007,10 +1195,30 @@ static void declaration(void) {
     if (!nfunc && keyword("enum")) { enumeration(); return; }
     if (!nfunc && keyword("struct")) { record_type(); return; }
     bool local = keyword("static");
-    if (local && !nfunc && keyword("struct")) { record_array(); return; }
+    if (local && keyword("struct")) { record_array(); return; }
+    if (local) {
+        unsigned start = pos, saved_line = line;
+        enum type global_type = NIL;
+        if (keyword("const")) {
+            if (keyword("struct")) {
+                struct name record = ident();
+                if (lookup(record, &tag, 1) >= 0) global_type = RECORD;
+                else if (lookup(record, &tag2, 1) >= 0) global_type = RECORD2;
+                else fail("unknown global record pointer");
+                need('*');
+            } else if (keyword("char")) {
+                need('*'); global_type = CHARS;
+            }
+        } else if (signed_wide_type && keyword("int64_t")) global_type = LONG;
+        if (global_type != NIL) {
+            struct name id = ident();
+            if (take(';')) { define_global(id, global_type); return; }
+        }
+        pos = start; line = saved_line;
+    }
     bool qualified = local && keyword("const");
     if (qualified && !keyword("char")) { byte_array(false); return; }
-    if (local && !qualified && !nfunc) {
+    if (local && !qualified) {
         unsigned start = pos, saved_line = line;
         if (byte_type && keyword("uint8_t")) {
             pos = start; line = saved_line;
@@ -1021,18 +1229,21 @@ static void declaration(void) {
         if (keyword("unsigned")) {
             struct name id = ident();
             if (take(';')) {
-                if (scalar.len || global_name(id)) fail("duplicate scalar");
-                scalar = id;
-                emit(".bss\n"); symbol(id); emit(":\n .zero 4\n.text\n");
+                define_global(id, UINT);
                 return;
             }
         }
         pos = start; line = saved_line;
     }
     if (qualified) need('*');
-    enum type result = qualified ? CHARS : keyword("unsigned") ? UINT : keyword("bool") ? BOOL :
+    bool signed_result = signed_wide_type && keyword("int64_t");
+    bool word_result = !signed_result && signed_word_type && keyword("int32_t");
+    enum type result = qualified ? CHARS : signed_result ? LONG : word_result ? INT :
+                       keyword("unsigned") ? UINT : keyword("bool") ? BOOL :
                        wide_type && keyword("uint64_t") ? U64 : keyword("void") ? NIL : LONG;
-    if (result == LONG && !keyword("long")) { fail("expected long or unsigned function"); return; }
+    if (result == LONG && !signed_result && !keyword("long")) {
+        fail("expected long or unsigned function"); return;
+    }
     struct name name = ident();
     if (nfunc == 32 || global_name(name) || lookup(name, funcs, nfunc) >= 0) {
         fail("duplicate function or function limit"); return;
@@ -1045,9 +1256,26 @@ static void declaration(void) {
     if (!keyword("void")) {
         do {
             if (fn->count == 3) { fail("at most three parameters"); return; }
-            enum type type = keyword("const") ? pointer_type() : keyword("unsigned") ? UINT :
-                             wide_type && keyword("uint64_t") ? U64 : LONG;
-            if (type == LONG && !keyword("long")) { fail("expected parameter type"); return; }
+            bool signed_param = signed_wide_type && keyword("int64_t");
+            bool word_param = !signed_param && signed_word_type && keyword("int32_t");
+            enum type type;
+            if (signed_param) type = LONG;
+            else if (word_param) type = INT;
+            else if (keyword("const")) {
+                if (keyword("struct")) {
+                    struct name record = ident();
+                    if (lookup(record, &tag, 1) >= 0) type = RECORD;
+                    else if (lookup(record, &tag2, 1) >= 0) type = RECORD2;
+                    else { fail("unknown record parameter"); type = RECORD; }
+                    need('*');
+                } else type = pointer_type();
+            } else if (keyword("unsigned")) type = UINT;
+            else if (wide_type && keyword("uint64_t")) {
+                type = take('*') ? U64PTR : U64;
+            } else type = LONG;
+            if (type == LONG && !signed_param && !keyword("long")) {
+                fail("expected parameter type"); return;
+            }
             fn->args[fn->count++] = type;
             define(ident(), type);
         } while (take(','));
