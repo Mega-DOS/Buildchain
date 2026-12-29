@@ -5,6 +5,7 @@ Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 """
 from pathlib import Path
 import os
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -69,6 +70,8 @@ class TinyCCTests(unittest.TestCase):
         for line in asm.splitlines():
             if line.startswith(b" j"):
                 self.assertEqual(asm.splitlines().count(line.split()[1] + b":"), 1)
+        for target in re.findall(rb"leaq (\.Lstr\d+)\(%rip\)", asm):
+            self.assertEqual(asm.splitlines().count(target + b":"), 1)
         for bad in (source + b" garbage", source.replace(b"i < n", b"i <="),
                     source.replace(b"++i", b"i = i % 3"), source + b"static int more = 1;"):
             p = subprocess.run([self.compiler], input=bad, capture_output=True)

@@ -10,7 +10,7 @@ static char assembly[128 * 1024];
 static size_t used;
 static int entries;
 enum { OBJECTS = 32 };
-static struct object { Sym *sym; unsigned section, offset, size; } objects[OBJECTS];
+static struct object { unsigned section, offset, size; } objects[OBJECTS];
 static unsigned object_count;
 static size_t frame_at;
 enum { FRAME_LIMIT = 96, EDGES = 1024 };
@@ -150,7 +150,8 @@ static void object_label(Sym *s, ElfSym *e) {
 
 static void emit_object(Sym *s, ElfSym *e) {
     for (unsigned i = 0; i < object_count; ++i)
-        if (objects[i].sym == s) return;
+        if (objects[i].section == e->st_shndx && objects[i].offset == e->st_value &&
+            objects[i].size == e->st_size) return;
     if (object_count == OBJECTS) tcc_error("object limit");
     Section *sec = e->st_shndx == rodata_section->sh_num ? rodata_section :
                    e->st_shndx == data_section->sh_num ? data_section :
@@ -171,7 +172,7 @@ static void emit_object(Sym *s, ElfSym *e) {
                  (!array && (s->type.t & VT_BTYPE) == VT_INT))) {
         tcc_error("unsupported zero object");
     }
-    objects[object_count++] = (struct object){s, e->st_shndx, e->st_value, e->st_size};
+    objects[object_count++] = (struct object){e->st_shndx, e->st_value, e->st_size};
     emit_text(sec == rodata_section ? ".rdata\n" : sec == data_section ? ".data\n" : ".bss\n");
     object_label(s, e);
     emit_text(":\n");
