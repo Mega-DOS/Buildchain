@@ -3,12 +3,12 @@
 // Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 #include "streams.h"
 
-enum { SPACE = 128 * 1024, STACK = 256 * 1024 };
+enum { SPACE = 256 * 1024, STACK = 256 * 1024 };
 struct name { unsigned at, len; };
 static char arena[SPACE]; // source followed by staged assembly, monotonically allocated
 static unsigned end, pos, used, nlocal, nfunc, labels, depth;
 static unsigned line = 1;
-static struct name locals[32], funcs[32];
+static struct name locals[32], funcs[64];
 enum type { BOOL, BYTE, INT, UINT, LONG, U64, BYTES, U64PTR, OPAQUE, CHARS, RECORD, RECORD2, NIL };
 static unsigned live, slots;
 static struct name constants[32], fields[16], fields2[16], tag, tag2, table, table2, pointers;
@@ -23,7 +23,7 @@ struct global_object { struct name name; enum type type; };
 static struct global_object global_objects[16];
 static unsigned nglobal_object;
 struct signature { enum type result, args[3]; unsigned count; };
-static struct signature signatures[32];
+static struct signature signatures[64];
 static enum type types[32];
 static const char *error;
 #if !__STDC_HOSTED__
@@ -869,6 +869,11 @@ static enum type pointer_type(void) {
     return bytes ? BYTES : OPAQUE;
 }
 static void return_value(void) {
+    if (signatures[nfunc-1].result == NIL) {
+        need(';');
+        emit(" leave\n retq\n");
+        return;
+    }
     assign(signatures[nfunc-1].result, expr(1)); need(';');
     emit(" leave\n retq\n");
 }
@@ -900,7 +905,8 @@ static void conditional(unsigned resume) {
         unsigned after = labels++;
         jump(" jmp ", after);
         place(done);
-        body(resume);
+        if (keyword("if")) conditional(resume);
+        else body(resume);
         done = after;
     }
     place(done);
@@ -995,6 +1001,7 @@ static void local_or_store(void) {
     }
     enum type type = INT; // No plain int declarations in this dialect.
     if (byte_type && keyword("uint8_t")) type = BYTE;
+    else if (keyword("bool")) type = BOOL;
     else if (keyword("unsigned")) type = UINT;
     else if (keyword("long")) type = LONG;
     else if (wide_type && keyword("uint64_t")) type = U64;
@@ -1245,7 +1252,7 @@ static void declaration(void) {
         fail("expected long or unsigned function"); return;
     }
     struct name name = ident();
-    if (nfunc == 32 || global_name(name) || lookup(name, funcs, nfunc) >= 0) {
+    if (nfunc == 64 || global_name(name) || lookup(name, funcs, nfunc) >= 0) {
         fail("duplicate function or function limit"); return;
     }
     need('(');
@@ -1261,6 +1268,7 @@ static void declaration(void) {
             enum type type;
             if (signed_param) type = LONG;
             else if (word_param) type = INT;
+            else if (keyword("bool")) type = BOOL;
             else if (keyword("const")) {
                 if (keyword("struct")) {
                     struct name record = ident();

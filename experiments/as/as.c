@@ -2,8 +2,9 @@
 // Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 #include "streams.h"
 
-enum { SPACE = 128 * 1024, BSS_LIMIT = 512 * 1024, STACK_LIMIT = 256 * 1024,
-       SYMBOLS = 512, FIXUPS = 1024 };
+enum { SOURCE_SPACE = 256 * 1024, OBJECT_SPACE = 128 * 1024,
+       BSS_LIMIT = 512 * 1024, STACK_LIMIT = 256 * 1024,
+       SYMBOLS = 1024, FIXUPS = 1536 };
 enum section_id { NONE, TEXT, RDATA, DATA, BSS, STACK, ABI };
 struct section {
     char name[9]; // Eight COFF bytes plus a local terminator.
@@ -27,8 +28,8 @@ struct fixup { unsigned section, offset, symbol, at; bool address; };
 static struct symbol symbols[SYMBOLS];
 static struct fixup fixups[FIXUPS];
 static unsigned symbol_count, fixup_count;
-static char source[SPACE + 1];  // The extra NUL is the only end-of-input sentinel.
-static uint8_t object[SPACE];
+static char source[SOURCE_SPACE + 1];  // The extra NUL is the only end-of-input sentinel.
+static uint8_t object[OBJECT_SPACE];
 static unsigned length, pos, current;
 static bool writing;
 static const char *error;
@@ -108,7 +109,7 @@ static void store(unsigned at, uint64_t value, unsigned width) {
     for (unsigned i = 0; i < width; ++i) object[at+i] = (uint8_t)(value >> (8*i));
 }
 // A .bss reservation advances the virtual cursor without using object bytes.
-static unsigned section_limit(void) { return current == BSS ? BSS_LIMIT : SPACE; }
+static unsigned section_limit(void) { return current == BSS ? BSS_LIMIT : OBJECT_SPACE; }
 static void emit(uint64_t value, unsigned width) {
     struct section *s = &sections[current];
     if (error) return;
@@ -479,7 +480,7 @@ static unsigned layout(void) {
         }
     }
 
-    // At most three SPACE-sized payloads, two records and bounded tables.
+    // At most three OBJECT_SPACE-sized payloads, two records and bounded tables.
     // Check the complete file before writing any bytes on the second pass.
     unsigned end = 20 + 40 * count;
     for (unsigned i = TEXT; i <= ABI; ++i) {
@@ -489,7 +490,7 @@ static unsigned layout(void) {
     }
     unsigned table = end + 10 * nrel;
     unsigned pool = table + 18 * nsyms;
-    if (pool + strings > SPACE) fail(pos, "object limit");
+    if (pool + strings > OBJECT_SPACE) fail(pos, "object limit");
     if (error) return 0;
     writing = true;
     parse();
@@ -579,7 +580,7 @@ uint64_t program_main(const struct launch *record, size_t size) {
         for (unsigned i = 0; i < t.count; ++i) {
             char c = t.bytes >> (8*i);
             if (!c) { fail(length, "zero byte in source"); break; }
-            if (length == SPACE) { fail(length, "input limit"); break; }
+            if (length == SOURCE_SPACE) { fail(length, "input limit"); break; }
             source[length++] = c;
         }
     }

@@ -93,9 +93,30 @@ Local branches and calls use fixed near displacements resolved in the assembler.
 
 Anonymous snippets can assemble with no symbols. Core's checked link rejects such inputs. The ordinary program proof needs an exported `program_main` and the exact symbol inventory accepted by that proof. Unresolved externals require a provider and are tested separately with two objects on the host.
 
-The assembler reserves 128 KiB for source plus a sentinel, 128 KiB for the complete object, space for 512 distinct names of up to 127 bytes each and 1,024 fixups including local branches. Code and initialized sections are each limited to 128 KiB. The independent `.bss` limit is 512 KiB across all reservations, even when the section is reopened. Raising the source and object limits to fit a larger `.bss` would grow the assembler’s own storage requirements again.
+The assembler reserves 256 KiB for source plus a sentinel, 128 KiB for the complete object, space for 1,024 distinct names of up to 127 bytes each and 1,536 fixups including local branches. The larger source and metadata reservations admit complete bootstrap-tool assembly without increasing the object or payload ceilings. Code and initialized sections are each limited to 128 KiB. The independent `.bss` limit is 512 KiB across all reservations, even when the section is reopened. Raising the source and object limits to fit a larger `.bss` would grow the assembler’s own storage requirements again.
 
-AS itself reserves a 256 KiB stack. The reference executable has a 304 KiB virtual image extent including its header. Actual stack high-water usage remains unmeasured.
+AS itself reserves a 256 KiB stack. LD enforces the 512 KiB `.bss` ceiling when it links both the ordinary and bootstrap forms. Actual stack high-water usage remains unmeasured.
+
+## Bootstrap replacement
+
+[`bootstrap.c`](bootstrap.c) is the complete preprocessing-free AS source for
+the self-hosting chain. Seed CC translates it to assembly, seed AS assembles
+that text and seed LD links the resulting replacement executable. The source
+keeps AS's parser, instruction encodings, two-pass layout, relocations and
+diagnostics, while packing tokens and operands into integers to stay within
+CC's two-record bootstrap dialect.
+
+```sh
+make test-bootstrap-assembler MD_CORE=../Core-cc65
+```
+
+The native reference test compares the replacement with ordinary AS on the
+replacement's own compiler output, the replacement-LD compiler output and a
+second program. It also checks short object and log writes, malformed input,
+the source ceiling, failed reads and a clean retry. This is reference evidence;
+[Core #83](https://github.com/Mega-DOS/Core/issues/83) runs the rebuilt AS in
+the guest, uses it to assemble both LD and the second program, discards the
+seed AS and LD, and executes that program through rebuilt LD.
 
 ## Verification
 
@@ -108,7 +129,7 @@ The [tool-sized program](../../README.md#check-the-combination-on-q35) and
 [first guest assembly](https://github.com/Mega-DOS/Buildchain/blob/10d9426680ef92a399cf477eb96cb45e294a63fa/experiments/as/README.md#verification)
 also have their own pins.
 
-The [host tests](test_as.py) check instruction bytes and whole objects,
+The [ordinary host tests](test_as.py) check instruction bytes and whole objects,
 stack requests, virtual reservations, range errors and table exhaustion.
 They also exercise short writes, retry and failed publication. A
 two-object LLD link checks a resolved call and positive and negative

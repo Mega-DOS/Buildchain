@@ -214,7 +214,7 @@ input sizes and final publication remain outside the staged program.
 
 ### Storage and exit status
 
-CC accepts 32 function names including the integer stream routines.
+CC accepts 64 function names including the integer stream routines.
 Each function can have up to 32 locals including parameters. While emitting
 a function, CC tracks the most slots needed at once for locals, pending
 arguments and expression temporaries. It then patches the prologue with
@@ -222,7 +222,7 @@ that many eight-byte slots rounded up to 16 bytes. A function needing no
 slots keeps just its saved frame pointer and return address. Adding a
 small literal to an integer uses an immediate instruction. CC allows 64
 nested statement and expression levels. Source and assembly share
-128 KiB. CC reserves a 256 KiB stack and samples it during parsing.
+256 KiB. CC reserves a 256 KiB stack and samples it during parsing.
 A generated program gets the [default stack](../ld/README.md#input-and-output).
 A sample does not establish maximum use.
 
