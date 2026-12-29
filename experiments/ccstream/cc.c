@@ -9,7 +9,10 @@ static char arena[SPACE]; // source followed by staged assembly, monotonically a
 static unsigned end, pos, used, nlocal, nfunc, labels, depth;
 static unsigned line = 1;
 static struct name locals[32], funcs[32];
-static bool unary[32];
+enum type { INT, UINT, LONG };
+struct signature { enum type result, args[2]; unsigned count; };
+static struct signature signatures[32];
+static enum type types[32];
 static const char *error;
 #if !__STDC_HOSTED__
 static uintptr_t top;
@@ -170,53 +173,105 @@ static void slot(int i) {
     if (i < 0) { fail("undeclared local"); return; }
     emit("-"); number(8u * (i+1), false); emit("(%rbp)");
 }
-static void define(struct name id) {
+static void define(struct name id, enum type type) {
     if (nlocal == 32 || lookup(id, locals, nlocal) >= 0 || lookup(id, funcs, nfunc) >= 0)
         fail("duplicate name, shadowing, or local limit");
-    else locals[nlocal++] = id;
+    else {
+        types[nlocal] = type;
+        locals[nlocal++] = id;
+    }
 }
-static void expr(unsigned min);
-static void primary(void) {
-    if (take('(')) { expr(1); need(')'); }
-    else if (take('-')) { expr(4); emit(" negq %rax\n"); }
-    else if (digit(peek())) {
+
+// Keep unsigned values zero-extended after every conversion or operation.
+// The low 32 bits implement arithmetic modulo 2^32. Signed inputs and
+// expressions still require the caller to avoid signed overflow.
+static void convert(enum type type) {
+    if (type == UINT) emit(" movl %eax, %eax\n");
+}
+static enum type expr(unsigned min);
+static enum type call(struct name id) {
+    int i = lookup(id, funcs, nfunc);
+    if (i < 0) { fail("unknown function"); return INT; }
+    struct signature *fn = &signatures[i];
+    if (fn->count) {
+        expr(1);
+        convert(fn->args[0]);
+        if (fn->count == 2) {
+            // Preserve the first value across calls inside the second
+            // argument, keeping RSP aligned at every call site.
+            emit(" subq $16, %rsp\n movq %rax, (%rsp)\n");
+            need(',');
+            expr(1);
+            convert(fn->args[1]);
+            emit(" movq %rax, %rsi\n movq (%rsp), %rdi\n addq $16, %rsp\n");
+        } else emit(" movq %rax, %rdi\n");
+    }
+    need(')'); emit(" call "); symbol(id); emit("\n");
+    convert(fn->result);
+    return fn->result;
+}
+static enum type primary(void) {
+    if (take('(')) {
+        enum type type = expr(1);
+        need(')');
+        return type;
+    }
+    char c = peek();
+    if (take('-') || take('~')) {
+        enum type type = expr(5);
+        emit(c == '-' ? " negq %rax\n" : " notq %rax\n");
+        convert(type);
+        return type;
+    }
+    if (digit(peek())) {
         unsigned value = 0, start = pos;
         while (pos < end && digit(arena[pos])) {
             if (value > 99999999 || (pos != start && arena[start] == '0')) {
-                fail("expected small decimal constant"); return;
+                fail("expected small decimal constant"); return INT;
             }
             value = value * 10 + arena[pos++] - '0';
         }
         emit(" movq $"); number(value, false); emit(", %rax\n");
-    } else if (letter(peek())) {
+        return INT;
+    }
+    if (letter(peek())) {
         struct name id = ident();
-        if (take('(')) {
-            int i = lookup(id, funcs, nfunc);
-            if (i < 0) { fail("unknown function"); return; }
-            if (unary[i]) { expr(1); emit(" movq %rax, %rdi\n"); }
-            need(')'); emit(" call "); symbol(id); emit("\n");
-        } else {
-            emit(" movq "); slot(lookup(id, locals, nlocal)); emit(", %rax\n");
-        }
-    } else fail("expected expression");
+        if (take('(')) return call(id);
+        int i = lookup(id, locals, nlocal);
+        if (i < 0) { fail("undeclared local"); return INT; }
+        emit(" movq "); slot(i); emit(", %rax\n");
+        convert(types[i]);
+        return types[i];
+    }
+    fail("expected expression");
+    return INT;
 }
-static void expr(unsigned min) {
-    if (!enter()) return;
-    primary();
+static enum type expr(unsigned min) {
+    if (!enter()) return INT;
+    enum type left = primary();
     while (!error) {
         char c = peek();
-        unsigned priority = c == '<' ? 1 : (c == '+' || c == '-') ? 2 : c == '*' ? 3 : 0;
+        unsigned priority = c == '&' ? 1 : c == '<' ? 2 :
+                            (c == '+' || c == '-') ? 3 : c == '*' ? 4 : 0;
         if (priority < min) break;
         ++pos;
-        // Preserve call alignment while the right operand is being evaluated.
         emit(" subq $16, %rsp\n movq %rax, (%rsp)\n");
-        expr(priority + 1);
+        enum type right = expr(priority + 1);
+        // LP64 long represents every value of unsigned int.
+        if (right > left) left = right;
         emit(" movq %rax, %rcx\n movq (%rsp), %rax\n addq $16, %rsp\n");
-        if (c == '<') emit(" cmpq %rcx, %rax\n setl %al\n movzbq %al, %rax\n");
-        else emit(c == '+' ? " addq %rcx, %rax\n" : c == '-' ? " subq %rcx, %rax\n" :
-                  " imulq %rcx, %rax\n");
+        if (c == '<') {
+            if (left == UINT) fail("unsigned comparison unsupported");
+            emit(" cmpq %rcx, %rax\n setl %al\n movzbq %al, %rax\n");
+            left = INT;
+        } else {
+            emit(c == '+' ? " addq %rcx, %rax\n" : c == '-' ? " subq %rcx, %rax\n" :
+                 c == '&' ? " andq %rcx, %rax\n" : " imulq %rcx, %rax\n");
+            convert(left);
+        }
     }
     --depth;
+    return left;
 }
 static void label(unsigned n) { emit(".L"); number(n, false); }
 
@@ -247,7 +302,7 @@ static void statements(void) {
     while (!error && peek() != '}') {
         if (keyword("return")) {
             returned = true;
-            expr(1); need(';'); emit(" leave\n retq\n");
+            expr(1); convert(signatures[nfunc-1].result); need(';'); emit(" leave\n retq\n");
             if (peek() != '}') fail("expected end of block after return");
             break;
         }
@@ -267,8 +322,10 @@ static void statements(void) {
             if (decl && depth != 1) fail("declarations require function scope");
             struct name id = ident();
             need('='); expr(1); need(';');
-            if (decl) define(id);
-            emit(" movq %rax, "); slot(lookup(id, locals, nlocal)); emit("\n");
+            if (decl) define(id, LONG);
+            int i = lookup(id, locals, nlocal);
+            if (i >= 0) convert(types[i]);
+            emit(" movq %rax, "); slot(i); emit("\n");
         }
     }
     if (depth == 1 && !returned) fail("expected final return");
@@ -283,32 +340,46 @@ static void function(void) {
         imports = diagnostic_declared = true;
         return;
     }
-    if (!keyword("long")) { fail("expected long function"); return; }
+    bool local = keyword("static");
+    enum type result = keyword("unsigned") ? UINT : LONG;
+    if (result == LONG && !keyword("long")) { fail("expected long or unsigned function"); return; }
     struct name name = ident();
     if (nfunc == 32 || lookup(name, funcs, nfunc) >= 0) {
         fail("duplicate function or function limit"); return;
     }
     need('(');
-    bool arg = keyword("long");
-    if (!arg && !keyword("void")) fail("expected long or void parameter list");
-    funcs[nfunc] = name; unary[nfunc++] = arg; nlocal = 0;
-    if (arg) define(ident());
+    struct signature *fn = &signatures[nfunc];
+    fn->result = result;
+    funcs[nfunc++] = name;
+    nlocal = 0;
+    if (!keyword("void")) {
+        do {
+            if (fn->count == 2) { fail("at most two parameters"); return; }
+            enum type type = keyword("unsigned") ? UINT : LONG;
+            if (type == LONG && !keyword("long")) { fail("expected parameter type"); return; }
+            fn->args[fn->count++] = type;
+            define(ident(), type);
+        } while (take(','));
+    }
     need(')');
     bool write = named(name, "write_byte");
     if (write || named(name, "read_byte") || named(name, "have_input") || named(name, "have_output")) {
-        if (arg != write) fail("wrong stream prototype");
+        if (local || result != LONG || fn->count != (unsigned)write ||
+            (write && fn->args[0] != LONG)) fail("wrong stream prototype");
         need(';');
         imports = true;
         return;
     }
     if (named(name, "stream_main") || named(name, "program_main")) {
-        if (arg || stream_entry || ordinary_entry) fail("expected one entry with no arguments");
+        if (local || result != LONG || fn->count || stream_entry || ordinary_entry) fail("expected one entry with no arguments");
         stream_entry = named(name, "stream_main");
         ordinary_entry = !stream_entry;
     }
-    emit(".globl "); symbol(name); emit("\n"); symbol(name);
+    if (!local) { emit(".globl "); symbol(name); emit("\n"); }
+    symbol(name);
     emit(":\n pushq %rbp\n movq %rsp, %rbp\n subq $256, %rsp\n");
-    if (arg) emit(" movq %rdi, -8(%rbp)\n");
+    if (fn->count) emit(" movq %rdi, -8(%rbp)\n");
+    if (fn->count == 2) emit(" movq %rsi, -16(%rbp)\n");
     need('{'); statements(); need('}');
 }
 

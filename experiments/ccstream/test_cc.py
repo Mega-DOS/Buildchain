@@ -83,6 +83,22 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(run(assembly, record=launch(GRANTS[2:])), (0, b"ABCDEFGH", b""))
         self.assertEqual(run(assembly, capacity=1), (4, b"A", b""))
 
+    def test_linker_arithmetic(self):
+        lines = (builder.HERE.parent / "ld/ld.c").read_bytes().splitlines(keepends=True)
+        align, = (line for line in lines if line.startswith(b"static unsigned align("))
+        asm, _, _ = self.translate(align + b"long program_main(void) { return align(-1, 512); }")
+        self.assertNotIn(b".globl align", asm)
+        self.assertIn(b" call align", asm)
+        self.assertIn(b" andq ", asm)
+        self.assertIn(b" notq ", asm)
+        self.assertIn(b" movl %eax, %eax", asm)
+        for bad in [b"align(1)", b"align(1, 2, 3)", b"align(1, 2) < 3", b"align(1, 2) && 1"]:
+            source = align + b"long program_main(void) {return " + bad + b";}"
+            self.assertEqual(self.invoke("cc", source, 1)[0], b"")
+        for bad in [b"static long program_main(void)", b"unsigned program_main(void)",
+                    b"long f(long x, long y, long z)"]:
+            self.assertEqual(self.invoke("cc", bad + b"{return 1;}", 1)[0], b"")
+
     def test_grants_and_record_bounds(self):
         asm = self.translate()[0]
         self.assertEqual(run(asm, record=launch((GRANTS[0], GRANTS[2]))),

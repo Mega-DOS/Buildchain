@@ -4,7 +4,7 @@
 
 ## Prepare the seeds
 
-Follow the [prerequisites](../../README.md#build-the-first-experiment) to prepare Core at `ac82d547e7a8ab3bd1ab0c38ef29e6761cb0c3ab`. For [Core #75](https://github.com/Mega-DOS/Core/issues/75), select the Buildchain revision pinned by the integration checkout. Run from the clean Buildchain root.
+Follow the [prerequisites](../../README.md#build-the-first-experiment) to prepare Core at `ac82d547e7a8ab3bd1ab0c38ef29e6761cb0c3ab`. For the original COPY sizes and hashes below, use [Buildchain 629a3e7](https://github.com/Mega-DOS/Buildchain/tree/629a3e7497f09ce7750b04c66dd0ea613ddfbdc8). For [Core #75](https://github.com/Mega-DOS/Core/issues/75), select the Buildchain revision pinned by the integration checkout. Run from the clean Buildchain root.
 
 ```sh
 make stream-compiler test-stream-compiler assembler test-assembler linker test-linker MD_CORE=../Core-cc65
@@ -87,9 +87,11 @@ Each primitive requests one byte, tests the status in RAX and checks the count i
 
 ## Limits and verification
 
-Use the [original arithmetic subset](../../README.md#scope) plus braced `if`, a return at the end of any block, line and block comments and the declarations above. A final return is required at function scope. Use ASCII names starting with a letter and no more than 127 characters. The diagnostic literal supports printable ASCII and the escapes `\r`, `\n`, `\\` and `\"`. Use LF or CRLF and no line continuations. Preprocessing, general pointers and strings, arrays, `else` and multiple parameters remain outside this experiment. Avoid arithmetic overflow and unbounded recursion.
+Use the [original arithmetic subset](../../README.md#scope) plus braced `if`, a return at the end of any block, line and block comments and the declarations above. A final return is required at function scope. Use ASCII names starting with a letter and no more than 127 characters. The diagnostic literal supports printable ASCII and the escapes `\r`, `\n`, `\\` and `\"`. Use LF or CRLF and no line continuations. Preprocessing, general pointers and strings, arrays, `else` and more than two parameters remain outside this experiment. Avoid signed arithmetic overflow and unbounded recursion.
 
-CC permits 32 long-returning functions including the stream declarations, 32 locals per function including its parameter, and 64 nested statement and expression levels. Source and generated assembly share 128 KiB. CC stages all assembly before writing. A source error or short output returns 1. A missing grant, malformed launch or lost compiler diagnostic returns 2. Discard incomplete outputs. AS and LD enforce their own limits. CC uses a 256 KiB stack, with samples taken during parsing. The generated program uses the 16 KiB default. Neither figure measures high-water use.
+The [LD trial](../ld-trial/README.md) adds static functions, `long` or `unsigned` results and up to two parameters of either type. The entry and stream declarations retain their original types. Local declarations still require `long`. Unsigned arithmetic wraps at 32 bits. The operators `~` and `&` support integer masks. An unsigned less-than comparison is rejected.
+
+CC permits 32 functions including the stream declarations, 32 locals per function including its parameters, and 64 nested statement and expression levels. Source and generated assembly share 128 KiB. CC stages all assembly before writing. A source error or short output returns 1. A missing grant, malformed launch or lost compiler diagnostic returns 2. Discard incomplete outputs. AS and LD enforce their own limits. CC uses a 256 KiB stack, with samples taken during parsing. The generated program uses the 16 KiB default. Neither figure measures high-water use.
 
 [Host tests](test_cc.py) run CC, AS and LD with counted streams. A [small model](model.py) interprets the emitted text to vary record lengths, grant order, handles and trap responses even on an Arm host. The [assembler tests](../as/test_as.py) check exact instruction bytes. Core #75 tests the linked x86-64 program in the guest. Rebuilding the tools themselves remains future work.
 
