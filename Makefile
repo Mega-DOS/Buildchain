@@ -25,6 +25,10 @@ linker:
 test-linker:
 	$(PYTHON) -B experiments/ld/test_ld.py
 
+.PHONY: test-bootstrap-linker
+test-bootstrap-linker:
+	$(PYTHON) -B experiments/ld/test_bootstrap.py
+
 .PHONY: stream-compiler test-stream-compiler
 stream-compiler:
 	$(PYTHON) -B experiments/ccstream/build_cc.py

@@ -2,6 +2,43 @@
 
 [LD.EXE](ld.c) is an ordinary x86-64 program for [Buildchain #3](https://github.com/Mega-DOS/Buildchain/issues/3). It reads one complete object from [AS](../as/README.md), writes one PE32+ program and reports the outcome on a separate diagnostic stream. The monitor passes no arguments. This gives each tool a single input without introducing files or a container for objects.
 
+## Rebuild LD
+
+[`bootstrap.c`](bootstrap.c) is the complete replacement-LD translation unit.
+It contains no include directive and needs no guest preprocessing or host-side
+source splice. Its pure linker core, from `align` through `link_object`, is
+byte-for-byte identical to [`ld.c`](ld.c). Only the launch shell changes: it
+uses CC's single-byte input, output and log calls, including dynamic linker
+diagnostics.
+
+Run the native reference and the seed CC → AS → LD chain with the pinned Core
+writer:
+
+```sh
+make test-bootstrap-linker MD_CORE=../Core-cc65
+```
+
+The regression preserves the ordinary source's first unsupported diagnostic,
+compiles the complete replacement, assembles and links it, and compares a
+native-Clang reference with ordinary LD. Both link the replacement object, an
+independently packed relocation object and a separately assembled program
+that returns 29. The reference build also checks short output, short log, read
+failure, the 128 KiB input limit and a clean retry.
+
+The current deterministic seed path uses these buffer bounds:
+
+| Artifact | Bytes | Guest reservation |
+| --- | ---: | ---: |
+| `bootstrap.c` | 15,673 | 16 KiB source |
+| CC assembly | 90,089 | 128 KiB |
+| AS object | 20,319 | 32 KiB |
+| rebuilt LD | 19,456 | 32 KiB |
+| second object / program | 159 / 1,024 | 16 KiB / 16 KiB |
+
+The native harness in [`bootstrap_host.c`](bootstrap_host.c) exists only for
+the host oracle. The decisive Core integration runs the rebuilt PE itself and
+then uses that PE—not the seed linker—to link and run the second program.
+
 ## Try it
 
 Use the [pinned Core writer and prerequisites](../../README.md#build-the-first-experiment). From a clean Buildchain checkout, run
