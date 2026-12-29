@@ -227,16 +227,17 @@ static enum type call(struct name id) {
     int i = lookup(id, funcs, nfunc);
     if (i < 0) { fail("unknown function"); return INT; }
     struct signature *fn = &signatures[i];
-    static const char *const regs[] = {"%rdi", "%rsi", "%rdx"};
     for (unsigned k = 0; k < fn->count; ++k) {
-        if (k) need(',');
+        if (k) { save_value(); need(','); }
         assign(fn->args[k], expr(1));
-        if (k + 1 < fn->count) save_value();
-        else {
-            emit(" movq %rax, "); emit(regs[k]); emit("\n");
-            for (unsigned j = k; j; --j) restore(regs[j-1]);
-        }
     }
+    if (fn->count == 3) {
+        emit(" movq %rax, %rdx\n");
+        restore("%rsi"); restore("%rdi");
+    } else if (fn->count == 2) {
+        emit(" movq %rax, %rsi\n");
+        restore("%rdi");
+    } else if (fn->count) emit(" movq %rax, %rdi\n");
     need(')'); emit(" call "); symbol(id); emit("\n");
     convert(fn->result);
     return fn->result;
@@ -450,8 +451,9 @@ static enum type expr(unsigned min) {
     enum type left = primary();
     while (!error) {
         char c = peek();
-        bool different = c == '!' && pos+1 < end && arena[pos+1] == '=';
-        bool shift = c == '<' && pos+1 < end && arena[pos+1] == '<';
+        char next = pos+1 < end ? arena[pos+1] : 0;
+        bool different = c == '!' && next == '=';
+        bool shift = c == '<' && next == '<';
         unsigned priority = c == '|' ? 1 : c == '&' ? 2 : different ? 3 : shift ? 5 : c == '<' ? 4 :
                             (c == '+' || c == '-') ? 6 : c == '*' ? 7 : 0;
         if (priority < min) break;
@@ -462,8 +464,8 @@ static enum type expr(unsigned min) {
             unsigned count = decimal();
             // The shift takes the promoted left type. A literal is the
             // complete right operand here, so reject e.g. x << 1 + 2.
-            char next = peek();
-            if (next == '+' || next == '-' || next == '*' ||
+            char following = peek();
+            if (following == '+' || following == '-' || following == '*' ||
                 count >= (left == LONG || left == U64 ? 64u : 32u))
                 fail("expected in-range literal shift");
             emit(" shlq $"); number(count, false); emit(", %rax\n");
