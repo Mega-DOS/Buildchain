@@ -192,6 +192,10 @@ void load(int r, SValue *v) {
     if (nocode_wanted) return;
     const char *dst = reg_name(r, 0);
     int src = v->r & VT_VALMASK;
+    // A materialized comparison fits a register. A stored _Bool occupies
+    // just one byte, so a word load could also consume adjacent fields.
+    if ((v->r & VT_LVAL) && (v->type.t & VT_BTYPE) == VT_BOOL)
+        tcc_error("unsupported bool load");
     if (src == VT_CMP) {
         // MOV leaves the flags intact. Skip the zero on a true condition.
         emit_text(" movq $1, %s\n", dst);

@@ -91,6 +91,17 @@ class TinyCCTests(unittest.TestCase):
             if line.startswith(b" j"):
                 self.assertEqual(asm.splitlines().count(line.split()[1] + b":"), 1)
 
+    def test_no_word_load_from_byte_sized_bool(self):
+        for index in (b"i", b"0"):
+            source = (b"struct pair {bool a; bool b;};"
+                      b"static struct pair t[]={{false,true},{true,true}};"
+                      b"static long f(unsigned i){if(t[" + index + b"].a)return 5;return 6;}"
+                      b"long program_main(void){return f(0);}")
+            p = subprocess.run([self.compiler], input=source, capture_output=True)
+            self.assertEqual(p.returncode, 1)
+            self.assertIn(b"unsupported bool load", p.stderr)
+            self.assertEqual(p.stdout, b"")
+
     def test_no_partial_output(self):
         for source in (b"long program_main(void) { return 1; } garbage",
                        b"int unused; long program_main(void) { return 1; }",

@@ -655,6 +655,8 @@ static void return_value(void) {
     assign(signatures[nfunc-1].result, expr(1)); need(';');
     emit(" leave\n retq\n");
 }
+// Label zero is a valid target when a while loop starts the first function.
+static const unsigned no_loop = UINT32_MAX;
 static void statements(unsigned resume);
 static void increment(int i) {
     if (i < 0 || types[i] != UINT) { fail("expected unsigned counter"); return; }
@@ -664,7 +666,7 @@ static void increment(int i) {
 static void body(unsigned resume) {
     if (keyword("return")) return_value();
     else if (keyword("continue")) {
-        if (!resume) fail("continue outside loop");
+        if (resume == no_loop) fail("continue outside loop");
         need(';'); jump(" jmp ", resume);
     } else { need('{'); statements(resume); need('}'); }
 }
@@ -901,7 +903,7 @@ static void declaration(void) {
     if (fn->count) emit(" movq %rdi, -8(%rbp)\n");
     if (fn->count >= 2) emit(" movq %rsi, -16(%rbp)\n");
     if (fn->count == 3) emit(" movq %rdx, -24(%rbp)\n");
-    need('{'); statements(0); need('}');
+    need('{'); statements(no_loop); need('}');
     if (error) return;
     // No more than 32 locals plus 64 levels with two pending arguments
     // per call. Keep the reservation wide enough even at that limit.

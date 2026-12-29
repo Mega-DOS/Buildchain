@@ -160,6 +160,14 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(before=before, after=after):
                 self.assertEqual(self.invoke("cc", source.replace(before, after), 1)[0], b"")
 
+    def test_continue_can_target_the_first_label(self):
+        source = (b"long program_main(void){unsigned i=0;"
+                  b"while(i<3){++i; if(i==2) continue;} return i;}")
+        asm, _, _ = self.translate(source)
+        self.assertEqual(asm.count(b" jmp .L0\n"), 2)
+        bad = b"long program_main(void){if(1) continue; return 0;}"
+        self.assertIn(b"continue outside loop", self.invoke("cc", bad, 1)[1])
+
     def test_section_parser(self):
         ld = (builder.HERE.parent / "ld/ld.c").read_bytes()
         source = (b"typedef unsigned char uint8_t; typedef unsigned long uint64_t;"
