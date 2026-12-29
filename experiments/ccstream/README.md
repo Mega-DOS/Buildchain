@@ -108,21 +108,21 @@ Use the [original arithmetic subset](../../README.md#scope) plus braced
 with a return. Use ASCII names starting with a letter, up to 127 characters.
 Diagnostic literals accept printable ASCII and the escapes `\r`, `\n`,
 `\\` and `\"`. Use LF or CRLF without line continuations. CC does not
-handle preprocessing, general pointers, writable arrays, general strings or `else`.
+handle preprocessing, general pointers, general writable arrays or arbitrary strings.
 
 ### Integer expressions
 
 The [LD trial](../ld-trial/README.md#what-each-path-does) needs to round
 a 32-bit offset on a 64-bit CPU. CC accepts `static` functions, `long` or
 `unsigned` results and up to three parameters of either type. Entry points
-and stream declarations keep their original types. Locals require `long`.
+and stream declarations keep their original types. Integer locals can be signed long or unsigned int.
 
 Arithmetic on `unsigned int` wraps at 32 bits. A [32-bit register write](../as/README.md#accepted-text)
 clears the high half before the caller uses the result as a `long`.
 The operators `~` and `&` form bit masks. A signed `long` can represent
 every `unsigned` value on this target. Two unsigned 32-bit operands also compare
-correctly with signed 64-bit `<` after zero extension. Mixed comparisons
-with an unsigned common type remain unsupported. Avoid signed overflow and unbounded recursion.
+correctly with signed 64-bit `<` after zero extension. When an int meets an
+unsigned word, CC converts both operands to 32 bits first. Avoid signed overflow and unbounded recursion.
 
 ### Read a byte array
 
@@ -153,8 +153,25 @@ constants, earlier enumerators, products and sums. One structure can
 contain a fixed character array followed by unsigned fields. CC accepts
 an initialized table of those records and a zero-filled array of pointers
 to them. Each initializer names the first member, then supplies the first
-unsigned value. Indices into those two tables must be constants. There is
-no general structure assignment, pointer dereference or string support.
+unsigned value. A constant index is checked during translation. A local
+unsigned index relies on the program's own bounds checks.
+
+### Parse the section table
+
+The parser returns a pointer to a plain ASCII literal on failure and
+`nullptr` on success. CC puts the literals in read-only storage. Local
+record pointers can name a row or come from an indexed pointer slot.
+A chained initializer can put the same address into both. A store through
+`s->size` changes four bytes. A store to `by_index[i]` changes eight.
+
+`&&` and `||` skip the right operand when the left decides the result.
+This matters at the end of the name search, where `next` can be one past
+the array. CC also handles `!`, `==`, `>`, `<=`, braced `else`, matching
+conditional arms (including a null pointer), unsigned division, block
+locals, unsigned `+=`, prefix increments and a conditional `continue`.
+The caller must supply valid indices and a nonzero divisor. General
+structure assignment, arbitrary pointer dereference and preprocessing
+remain outside this experiment.
 
 ### Storage and exit status
 
@@ -186,6 +203,6 @@ A [small model](model.py) interprets the COPY assembly to vary record
 lengths, grant order, handles and trap responses on an Arm host.
 [Core #75](https://github.com/Mega-DOS/Core/issues/75) runs COPY on Q35.
 [Core #76](https://github.com/Mega-DOS/Core/issues/76) checks the integer
-operations on alignment, the three little-endian readers and section names from LD.
+operations on alignment, the three little-endian readers and the section parser from LD.
 
 *Co-authored by Mega-DOS contributors and OpenAI Codex.*

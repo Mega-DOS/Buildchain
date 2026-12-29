@@ -61,8 +61,8 @@ the argument at `-8(%rbp)`.
 [Core’s reader test](https://github.com/Mega-DOS/Core/blob/main/docs/test/coff-reader.md)
 uses a whole object and checks the same value, `0xfedcba9876543210`, in
 the guest. Both paths use a staged read-only array. LD normally fills
-writable storage from its input stream. The section parser and the
-complete linker still need more language and runtime support.
+writable storage from its input stream. The [section parser](#parse-a-table) works with staged input.
+The complete linker still needs stream and header support.
 
 ## Compare section names
 
@@ -80,6 +80,22 @@ the original function and lays out the declarations. Its upstream backend
 usually records branch lists in encoded displacements. The adapter instead
 tracks jump destinations as positions in the assembly listing and inserts
 labels before writing the result. AS chooses the encodings.
+
+## Parse a table
+
+The same translation now includes [LD’s `read_sections`](../ld/ld.c).
+The caller supplies section count and symbol table offset from the staged
+object. The [guest compiler](../ccstream/README.md#parse-the-section-table)
+and the host adapter emit indirect stores for the index and fields.
+TinyCC uses `((void *)0)` for C23 `nullptr`. The adapter emits the
+anonymous strings after the input bytes in `.rdata`. It also handles
+materialized comparisons, multiplication and unsigned 32-bit division.
+A spilled record address still occupies eight bytes when it points at
+a four-byte field.
+
+Run [the parser trial](https://github.com/Mega-DOS/Core/blob/main/docs/test/read-sections.md)
+with matching seeds. The extraction ends before `layout`. The host
+adapter still depends on TinyCC’s own parser and register allocator.
 
 ## What each path does
 
@@ -164,7 +180,7 @@ Its separate 128 KiB text buffer reserves one byte for the terminator.
 The tested subset uses direct calls, up to three integer or pointer
 arguments, conditional jumps and a `long program_main(void)` entry.
 Frames range from 16 to 96 bytes in 16-byte steps. The adapter limits the
-translation to 1,024 jump sites. It accepts one read-only byte array,
+translation to 1,024 jump sites. It accepts one read-only byte array followed by literals,
 one initialized record array and one zero-filled array of pointers.
 General global stores and arbitrary aggregate layouts remain unsupported.
 It still depends on the host C library, filesystem and generated headers.

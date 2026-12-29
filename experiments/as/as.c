@@ -200,7 +200,7 @@ static void instruction(struct token op) {
     }
     unsigned branch = is(op, "je") ? 0x840f : is(op, "jne") ? 0x850f :
                       is(op, "jb") ? 0x820f : is(op, "ja") ? 0x870f :
-                      is(op, "jae") ? 0x830f : 0;
+                      is(op, "jae") ? 0x830f : is(op, "jbe") ? 0x860f : 0;
     if (branch || is(op, "call") || is(op, "callq") || is(op, "jmp")) {
         if (branch) emit(branch, 2);
         else emit(is(op, "jmp") ? 0xe9 : 0xe8, 1);
@@ -246,11 +246,18 @@ static void instruction(struct token op) {
         modrm(dst, (struct operand){REG, src, 0});
         return;
     }
+    // DIV r/m32 uses EDX:EAX as a single unsigned dividend. The
+    // compiler clears EDX and supplies the nonzero divisor in ECX.
+    if (is(op, "divl")) {
+        if (reg32() != 1) fail(op.at, "expected %ecx");
+        emit(0xf1f7, 2);
+        return;
+    }
     if (is(op, "movl") && peek() == '%') {
         unsigned src = reg32();
         if (!take(',')) fail(pos, "expected ','");
         struct operand dst = peek() == '%' ? (struct operand){REG, reg32(), 0} : operand();
-        if (dst.kind != REG && (dst.kind != SLOT || dst.reg != 5)) fail(op.at, "invalid operands");
+        if (dst.kind != REG && dst.kind != INDIRECT && (dst.kind != SLOT || dst.reg != 5)) fail(op.at, "invalid operands");
         emit(0x89, 1);
         modrm(src, dst);
         return;
@@ -269,10 +276,13 @@ static void instruction(struct token op) {
     bool mov = is(op, "movq"), add = is(op, "addq"), sub = is(op, "subq");
     bool cmp = is(op, "cmpq"), test = is(op, "testq"), mul = is(op, "imulq");
     bool extend = is(op, "movzbq");
-    bool set = is(op, "setl") || is(op, "setne");
+    // SETcc writes one byte. Keep the destination restricted to AL.
+    unsigned set = is(op, "setl") ? 0x9c : is(op, "setne") ? 0x95 :
+                   is(op, "sete") ? 0x94 : is(op, "setle") ? 0x9e :
+                   is(op, "setg") ? 0x9f : 0;
     if (is(op, "pushq") || is(op, "popq") || is(op, "negq") || set) {
         struct operand a = operand();
-        if (set && a.kind == BYTE) emit(is(op, "setl") ? 0xc09c0f : 0xc0950f, 3);
+        if (set && a.kind == BYTE) emit(0xc0000f | (set << 8), 3);
         else if (a.kind != REG || set) fail(op.at, "invalid operand");
         else if (is(op, "negq")) { emit(0xf748, 2); modrm(3, a); }
         else emit((is(op, "pushq") ? 0x50 : 0x58) + a.reg, 1);
@@ -328,7 +338,7 @@ static void instruction(struct token op) {
         emit(0x8b, 1);
         modrm(dst.reg, src);
     } else if (src.kind == REG && ((dst.kind == REG && !extend && !mul)
-                                  || (mov && dst.kind == SLOT))) {
+                                  || (mov && (dst.kind == SLOT || dst.kind == INDIRECT)))) {
         emit(mov ? 0x89 : add ? 0x01 : sub ? 0x29 : cmp ? 0x39 : 0x85, 1);
         modrm(src.reg, dst);
     } else fail(op.at, "invalid operands");

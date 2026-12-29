@@ -62,7 +62,7 @@ In the table, a register means one of `%rax`, `%rcx`, `%rdx`, `%rbx`, `%rsp`, `%
 | `shlq` | Shift a register left by an immediate count from `$0` through `$63` |
 | `leaq` | Load the address of a defined `.rdata`, `.data` or `.bss` label with `name(%rip), register` |
 | `movzbq` | Read one byte at `(register)` into a register, clearing all higher bits |
-| `movq`, `movl` | Read eight or four bytes using `(%rax)`, `(%rcx)`, `(%rdx)` or `(%rsi)` into a register of the same width |
+| `movq`, `movl` | Transfer eight or four bytes between `(%rax)`, `(%rcx)`, `(%rdx)` or `(%rsi)` and a register of the same width |
 | `movslq` | Sign-extend a 32-bit register into a 64-bit register |
 | `movl` | Copy four bytes between a 32-bit register and `disp(%rbp)` in either direction |
 | `movl` | Copy between the 32-bit forms of the eight registers, clearing the destination’s high half |
@@ -70,9 +70,10 @@ In the table, a register means one of `%rax`, `%rcx`, `%rdx`, `%rbx`, `%rsp`, `%
 | `int` | Only `$129`, the Stage 0 stream interrupt |
 | `addq`, `subq`, `cmpq` | Register or immediate to register |
 | `imulq`, `testq` | Two registers |
+| `divl %ecx` | Divide unsigned EDX:EAX by ECX. The quotient goes to EAX and the remainder to EDX. Both compilers clear EDX first. |
 | `negq`, `pushq`, `popq` | One register |
-| `setl`, `setne`, `movzbq` | `setl %al`, `setne %al` or `movzbq %al, register` |
-| `call`, `callq`, `je`, `jne`, `jb`, `ja`, `jae`, `jmp` | One symbol, local or global in `.text` or explicitly external |
+| `setl`, `setle`, `setg`, `sete`, `setne`, `movzbq` | `setcc %al` or `movzbq %al, register` |
+| `call`, `callq`, `je`, `jne`, `jb`, `ja`, `jae`, `jbe`, `jmp` | One symbol, local or global in `.text` or explicitly external |
 | `leave`, `retq`, `ret` | No operands |
 
 The [linker experiment](../ld-trial/README.md#what-each-path-does) uses

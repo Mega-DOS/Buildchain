@@ -58,7 +58,8 @@ void gjmp_addr(int at) { gsym_addr(gjmp(0), at); }
 
 ST_FUNC int gjmp_cond(int op, int t) {
     const char *name = op == TOK_EQ ? "je" : op == TOK_NE ? "jne" :
-                       op == TOK_ULT ? "jb" : op == TOK_UGE ? "jae" : NULL;
+                       op == TOK_ULT ? "jb" : op == TOK_UGE ? "jae" :
+                       op == TOK_ULE ? "jbe" : op == TOK_UGT ? "ja" : NULL;
     if (!name) tcc_error("unsupported condition");
     return branch_text(name, t);
 }
@@ -136,6 +137,22 @@ static int frame_slot(SValue *v, int word) {
 static void array_address(SValue *v, int r) {
     Sym *s = v->sym;
     ElfSym *e = s ? elfsym(s) : NULL;
+    // A literal follows the staged byte array in .rdata. The parser
+    // allocates each anonymous array in source order, including its NUL.
+    if (e && s->v >= SYM_FIRST_ANOM && e->st_shndx == rodata_section->sh_num) {
+        if (e->st_value != array_size || !e->st_size || v->c.i || (v->r & VT_LVAL) ||
+            (s->type.t & (VT_BTYPE | VT_ARRAY)) != (VT_PTR | VT_ARRAY) ||
+            (s->type.ref->type.t & VT_BTYPE) != VT_BYTE ||
+            e->st_size != rodata_section->data_offset - array_size ||
+            rodata_section->data[rodata_section->data_offset - 1])
+            tcc_error("unsupported literal layout");
+        emit_text(".rdata\n.Lstr%u:\n", array_size);
+        for (unsigned i = 0; i < e->st_size; ++i)
+            emit_text(" .byte %u\n", (unsigned)rodata_section->data[array_size+i]);
+        emit_text(".text\n leaq .Lstr%u(%%rip), %s\n", array_size, reg_name(r, 0));
+        array_size += e->st_size;
+        return;
+    }
     if (!e || e->st_value || !e->st_size || e->st_size > sizeof assembly ||
         (s->type.t & (VT_BTYPE | VT_ARRAY | VT_STATIC)) != (VT_PTR | VT_ARRAY | VT_STATIC) ||
         (v->r & VT_VALMASK) != VT_CONST || (uint64_t)v->c.i > e->st_size)
@@ -152,7 +169,7 @@ static void array_address(SValue *v, int r) {
     } else if (e->st_shndx == bss_section->sh_num && (elem & VT_BTYPE) == VT_PTR) {
         sec = bss_section; size = &zero_size; directive = ".bss";
     } else tcc_error("unsupported static array");
-    if (sec->data_offset != e->st_size || sec->reloc) tcc_error("unsupported array layout");
+    if (sec->data_offset != (*size ? *size : e->st_size) || sec->reloc) tcc_error("unsupported array layout");
     if (!*size) {
         *size = e->st_size;
         emit_text("%s\n%s:\n", directive, get_tok_str(s->v, NULL));
@@ -175,6 +192,14 @@ void load(int r, SValue *v) {
     if (nocode_wanted) return;
     const char *dst = reg_name(r, 0);
     int src = v->r & VT_VALMASK;
+    if (src == VT_CMP) {
+        // MOV leaves the flags intact. Skip the zero on a true condition.
+        emit_text(" movq $1, %s\n", dst);
+        int yes = gjmp_cond(v->cmp_op, 0);
+        emit_text(" movq $0, %s\n", dst);
+        gsym(yes);
+        return;
+    }
     if (v->r & VT_SYM) {
         array_address(v, r);
         return;
@@ -188,6 +213,17 @@ void load(int r, SValue *v) {
     }
     int word = word_type(v->type.t);
     if (v->r & VT_LVAL) {
+        // A spill of an lvalue holds its address, even for a 32-bit field.
+        if (src == VT_LLOCAL) {
+            SValue address = *v;
+            address.r = VT_LOCAL | VT_LVAL;
+            emit_text(" movq %d(%%rbp), %s\n", frame_slot(&address, 0), dst);
+            src = r;
+        }
+        if (src < VT_CONST) {
+            emit_text(" mov%s (%s), %s\n", word ? "l" : "q", reg_name(src, 0), reg_name(r, word));
+            return;
+        }
         emit_text(" mov%s %d(%%rbp), %s\n", word ? "l" : "q", frame_slot(v, word), reg_name(r, word));
         return;
     } else if (src == VT_CONST) {
@@ -201,6 +237,12 @@ void load(int r, SValue *v) {
 
 void store(int r, SValue *v) {
     int word = word_type(v->type.t);
+    int dst = v->r & VT_VALMASK;
+    if ((v->type.t & VT_BTYPE) == VT_BOOL) tcc_error("unsupported bool store");
+    if (dst < VT_CONST && (v->r & VT_LVAL) && !(v->r & VT_SYM)) {
+        emit_text(" mov%s %s, (%s)\n", word ? "l" : "q", reg_name(r, word), reg_name(dst, 0));
+        return;
+    }
     emit_text(" mov%s %s, %d(%%rbp)\n", word ? "l" : "q", reg_name(r, word), frame_slot(v, word));
 }
 
@@ -218,14 +260,22 @@ ST_FUNC void gen_cvt_sxtw(void) {
 
 void gen_opi(int op) {
     int word = word_type(vtop[-1].type.t);
-    if (op == TOK_NE || op == TOK_EQ || op == TOK_ULT || op == TOK_UGE) {
+    if (op == TOK_NE || op == TOK_EQ || op == TOK_ULT || op == TOK_UGE || op == TOK_ULE || op == TOK_UGT) {
         gv2(RC_INT, RC_INT);
         emit_text(" cmpq %s, %s\n", reg_name(vtop->r, 0), reg_name(vtop[-1].r, 0));
         --vtop;
         vset_VT_CMP(op);
         return;
     }
-    if (op == TOK_SHL) {
+    if (op == TOK_UDIV && word) {
+        // EDX:EAX / ECX leaves the quotient in EAX. Spill any unrelated
+        // value held in EDX before replacing it with the high zero word.
+        gv2(RC_RAX, RC_RCX);
+        --vtop;
+        save_reg(TREG_RDX);
+        emit_text(" movq $0, %%rdx\n divl %%ecx\n");
+        vtop->r = TREG_RAX;
+    } else if (op == TOK_SHL) {
         if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST ||
             (uint64_t)vtop->c.i >= (word ? 32u : 64u)) tcc_error("expected constant shift");
         int count = vtop->c.i;
@@ -239,8 +289,7 @@ void gen_opi(int op) {
         emit_text(" notq %s\n", reg_name(r, 0));
     } else {
         const char *mnemonic = op == '+' ? "addq" : op == '-' ? "subq" : op == '&' ? "andq" :
-                               op == '|' ? "orq" : NULL;
-        if (op == '*') tcc_error("integer multiplication unsupported");
+                               op == '|' ? "orq" : op == '*' ? "imulq" : NULL;
         if (!mnemonic) tcc_error("unsupported integer operation %d", op);
         gv2(RC_INT, RC_INT);
         emit_text(" %s %s, %s\n", mnemonic, reg_name(vtop->r, 0), reg_name(vtop[-1].r, 0));
@@ -275,6 +324,7 @@ int main(int argc, char **argv) {
     tcc_define_symbol(s1, "bool", "_Bool");
     tcc_define_symbol(s1, "true", "1");
     tcc_define_symbol(s1, "false", "0");
+    tcc_define_symbol(s1, "nullptr", "((void *)0)");
     int failed = tcc_set_options(s1, "-nostdlib -nostdinc -Werror") < 0 ||
                  tcc_set_output_type(s1, TCC_OUTPUT_OBJ) < 0 ||
                  tcc_compile_string(s1, source) < 0;

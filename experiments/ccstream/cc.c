@@ -9,7 +9,7 @@ static char arena[SPACE]; // source followed by staged assembly, monotonically a
 static unsigned end, pos, used, nlocal, nfunc, labels, depth;
 static unsigned line = 1;
 static struct name locals[32], funcs[32];
-enum type { BOOL, INT, UINT, LONG, U64, BYTES, OPAQUE, CHARS, RECORD };
+enum type { BOOL, INT, UINT, LONG, U64, BYTES, OPAQUE, CHARS, RECORD, NIL };
 static unsigned live, slots;
 static struct name constants[32], fields[16], tag, table, pointers;
 static unsigned values[32], nconstant, nfield, chars, prefix, stride, rows, npointers;
@@ -218,6 +218,7 @@ static void restore(const char *reg) {
     emit(" movq "); slot(nlocal + --live); emit(", "); emit(reg); emit("\n");
 }
 static void assign(enum type dst, enum type src) {
+    if (src == NIL && dst >= BYTES) return;
     if (dst != src && (src >= BYTES || dst >= BYTES) &&
         !(dst == OPAQUE && src >= BYTES) && !(src == OPAQUE && dst == BYTES))
         fail("incompatible pointer");
@@ -371,38 +372,86 @@ static void address(struct name id, unsigned offset) {
     emit(" leaq "); symbol(id); emit("(%rip), %rax\n");
     if (offset) { emit(" addq $"); number(offset, false); emit(", %rax\n"); }
 }
-static enum type member(struct name id, bool pointer) {
+static void label(unsigned n) { emit(".L"); number(n, false); }
+static void place(unsigned n) { label(n); emit(":\n"); }
+static void jump(const char *op, unsigned n) { emit(op); label(n); emit("\n"); }
+static void branch_false(unsigned n) {
+    emit(" testq %rax, %rax\n");
+    jump(" je ", n);
+}
+
+// Literal indices are checked here. An unsigned local keeps the source
+// program's own range check, including the short circuit before a lookup.
+static void indexed_address(bool pointer) {
+    struct name id = pointer ? pointers : table;
+    unsigned width = pointer ? 8 : stride;
     need('[');
-    unsigned i = constant();
-    need(']');
-    if (i >= (pointer ? npointers : rows)) { fail("index out of range"); return INT; }
-    if (pointer) {
-        address(id, 8*i);
-        emit(" movq (%rax), %rax\n");
-        return RECORD;
+    unsigned start = pos, saved_line = line;
+    int local = letter(peek()) ? lookup(ident(), locals, nlocal) : -1;
+    if (local >= 0) {
+        if (types[local] != UINT) fail("expected unsigned index");
+        address(id, 0);
+        emit(" movq $"); number(width, false); emit(", %rcx\n movq ");
+        slot(local); emit(", %rdx\n imulq %rdx, %rcx\n addq %rcx, %rax\n");
+    } else {
+        pos = start; line = saved_line;
+        unsigned i = constant();
+        if (i >= (pointer ? npointers : rows)) fail("index out of range");
+        address(id, width*i);
     }
-    need('.');
+    need(']');
+}
+
+// RAX points at a record. Only the trailing 32-bit fields are writable.
+static enum type member(bool store) {
     int field = lookup(ident(), fields, nfield);
     if (field < 0) { fail("unknown field"); return INT; }
-    address(id, stride*i + (field ? prefix + (field-1)*4 : 0));
-    if (!field) return CHARS;
-    emit(" movl (%rax), %eax\n");
+    if (!field) {
+        if (store) fail("array field is not assignable");
+        return CHARS;
+    }
+    emit(" addq $"); number(prefix + (field-1)*4, false); emit(", %rax\n");
+    if (!store) emit(" movl (%rax), %eax\n");
     return UINT;
+}
+static enum type literal(void) {
+    unsigned id = labels++;
+    emit(".rdata\n"); place(id);
+    while (!error && pos < end && arena[pos] != '"') {
+        char c = arena[pos++];
+        if (c < ' ' || c > '~' || c == '\\') fail("expected plain ASCII literal");
+        else data_byte(c);
+    }
+    need('"'); data_byte(0);
+    emit(".text\n leaq "); label(id); emit("(%rip), %rax\n");
+    return CHARS;
 }
 static enum type primary(void) {
     if (take('(')) {
         if (wide_type && keyword("uint64_t")) {
             need(')');
-            if (expr(8) >= BYTES) fail("unsupported pointer cast");
+            if (expr(11) >= BYTES) fail("unsupported pointer cast");
             return U64;
         }
         enum type type = expr(1);
         need(')');
         return type;
     }
+    if (take('"')) return literal();
+    if (keyword("nullptr")) { emit(" movq $0, %rax\n"); return NIL; }
+    if (take('!')) {
+        expr(11);
+        emit(" testq %rax, %rax\n sete %al\n movzbq %al, %rax\n");
+        return INT;
+    }
+    if (take('&')) {
+        if (lookup(ident(), &table, 1) < 0) fail("expected record array");
+        indexed_address(false);
+        return RECORD;
+    }
     char c = peek();
     if (take('-') || take('~')) {
-        enum type type = expr(8);
+        enum type type = expr(11);
         if (type >= BYTES) fail("unsupported unary pointer operation");
         if (type == BOOL) type = INT;
         emit(c == '-' ? " negq %rax\n" : " notq %rax\n");
@@ -419,8 +468,16 @@ static enum type primary(void) {
     if (letter(peek())) {
         struct name id = ident();
         if (take('(')) return call(id);
-        if (lookup(id, &table, 1) >= 0) return member(id, false);
-        if (lookup(id, &pointers, 1) >= 0) return member(id, true);
+        if (lookup(id, &table, 1) >= 0) {
+            indexed_address(false);
+            need('.');
+            return member(false);
+        }
+        if (lookup(id, &pointers, 1) >= 0) {
+            indexed_address(true);
+            emit(" movq (%rax), %rax\n");
+            return RECORD;
+        }
         int k = lookup(id, constants, nconstant);
         if (k >= 0) {
             emit(" movq $"); number(values[k], false); emit(", %rax\n");
@@ -440,11 +497,62 @@ static enum type primary(void) {
         if (global) { address(id, 0); return BYTES; }
         if (i < 0) { fail("undeclared local"); return INT; }
         emit(" movq "); slot(i); emit(", %rax\n");
+        if (types[i] == RECORD && take('-')) {
+            need('>');
+            return member(false);
+        }
         convert(types[i]);
         return types[i];
     }
     fail("expected expression");
     return INT;
+}
+// Precedence increases from the conditional expression to multiplication.
+// Separate logical operators from bitwise ones before consuming any token.
+static unsigned precedence(char c, char next) {
+    if (c == '|') return next == '|' ? 2 : 4;
+    if (c == '&') return next == '&' ? 3 : 5;
+    if ((c == '!' || c == '=') && next == '=') return 6;
+    if (c == '<' && next == '<') return 8;
+    if (c == '<' || c == '>') return 7;
+    if (c == '+' || c == '-') return 9;
+    if (c == '*' || c == '/') return 10;
+    return 0;
+}
+
+static enum type binary(char c, bool inclusive, enum type left, enum type right) {
+    bool equality = c == '=' || c == '!';
+    if ((left >= BYTES || right >= BYTES) &&
+        !(c == '+' && left == BYTES && right < BYTES) &&
+        !(equality && left >= BYTES && right >= BYTES &&
+          (left == right || left == NIL || right == NIL)))
+        fail("unsupported pointer operation");
+    enum type result = left > right ? left : right;
+    if (result == BOOL) result = INT;
+    // Mixed int/unsigned uses the low 32 bits of both operands. Once
+    // zero-extended, even UINT_MAX fits a signed 64-bit comparison.
+    if (result == UINT && right != UINT) convert(UINT);
+    emit(" movq %rax, %rcx\n"); restore("%rax");
+    if (result == UINT && left != UINT) convert(UINT);
+    if (equality || c == '<' || c == '>') {
+        if (!equality && (result == U64 || (inclusive && c == '>')))
+            fail("unsupported comparison");
+        emit(" cmpq %rcx, %rax\n");
+        emit(c == '=' ? " sete" : c == '!' ? " setne" : c == '>' ? " setg" :
+             inclusive ? " setle" : " setl");
+        emit(" %al\n movzbq %al, %rax\n");
+        return INT;
+    }
+    if (c == '/') {
+        if (result != UINT) fail("expected unsigned division");
+        emit(" movq $0, %rdx\n divl %ecx\n");
+    } else {
+        emit(c == '+' ? " addq %rcx, %rax\n" : c == '-' ? " subq %rcx, %rax\n" :
+             c == '|' ? " orq %rcx, %rax\n" : c == '&' ? " andq %rcx, %rax\n" :
+             " imulq %rcx, %rax\n");
+        convert(result);
+    }
+    return result;
 }
 static enum type expr(unsigned min) {
     if (!enter()) return INT;
@@ -452,20 +560,29 @@ static enum type expr(unsigned min) {
     while (!error) {
         char c = peek();
         char next = pos+1 < end ? arena[pos+1] : 0;
-        bool different = c == '!' && next == '=';
-        bool shift = c == '<' && next == '<';
-        unsigned priority = c == '|' ? 1 : c == '&' ? 2 : different ? 3 : shift ? 5 : c == '<' ? 4 :
-                            (c == '+' || c == '-') ? 6 : c == '*' ? 7 : 0;
+        unsigned priority = precedence(c, next);
         if (priority < min) break;
         ++pos;
-        if (shift) {
+        if (priority <= 3) {
+            ++pos;
+            unsigned done = labels++;
+            convert(BOOL);
+            emit(" testq %rax, %rax\n");
+            jump(c == '|' ? " jne " : " je ", done);
+            expr(priority + 1);
+            convert(BOOL);
+            place(done);
+            left = INT;
+            continue;
+        }
+        if (priority == 8) {
             ++pos;
             if (left >= BYTES) fail("shift of pointer");
             unsigned count = decimal();
             // The shift takes the promoted left type. A literal is the
             // complete right operand here, so reject e.g. x << 1 + 2.
             char following = peek();
-            if (following == '+' || following == '-' || following == '*' ||
+            if (following == '+' || following == '-' || following == '*' || following == '/' ||
                 count >= (left == LONG || left == U64 ? 64u : 32u))
                 fail("expected in-range literal shift");
             emit(" shlq $"); number(count, false); emit(", %rax\n");
@@ -476,7 +593,7 @@ static enum type expr(unsigned min) {
         // multiplication to the normal precedence parser (x + 2 * y).
         if ((c == '+' || c == '-') && left < BYTES && digit(peek())) {
             unsigned start = pos, saved_line = line, value = decimal();
-            if (peek() != '*') {
+            if (peek() != '*' && peek() != '/') {
                 emit(c == '+' ? " addq $" : " subq $"); number(value, false); emit(", %rax\n");
                 if (left == BOOL) left = INT;
                 convert(left);
@@ -484,35 +601,27 @@ static enum type expr(unsigned min) {
             }
             pos = start; line = saved_line;
         }
-        if (different) ++pos;
+        if (next == '=' && (priority == 6 || priority == 7)) ++pos;
         save_value();
         enum type right = expr(priority + 1);
-        bool words = left == UINT && right == UINT;
-        if ((left >= BYTES || right >= BYTES) && !(c == '+' && left == BYTES && right < BYTES))
-            fail("unsupported pointer operation");
-        if (right > left) left = right;
-        if (left == BOOL) left = INT;
-        emit(" movq %rax, %rcx\n"); restore("%rax");
-        if (different) {
-            if (left == UINT && !words) fail("mixed unsigned comparison");
-            emit(" cmpq %rcx, %rax\n setne %al\n movzbq %al, %rax\n");
-            left = INT;
-        } else if (c == '<') {
-            // Two zero-extended unsigned words fit in signed 64-bit registers.
-            if ((left == UINT && !words) || left == U64) fail("unsigned comparison unsupported");
-            emit(" cmpq %rcx, %rax\n setl %al\n movzbq %al, %rax\n");
-            left = INT;
-        } else {
-            emit(c == '+' ? " addq %rcx, %rax\n" : c == '-' ? " subq %rcx, %rax\n" :
-                 c == '|' ? " orq %rcx, %rax\n" : c == '&' ? " andq %rcx, %rax\n" :
-                 " imulq %rcx, %rax\n");
-            convert(left);
-        }
+        left = binary(c, next == '=', left, right);
+    }
+    if (min == 1 && take('?')) {
+        unsigned other = labels++, done = labels++;
+        branch_false(other);
+        left = expr(1);
+        need(':');
+        jump(" jmp ", done);
+        place(other);
+        enum type right = expr(1);
+        place(done);
+        if (left == NIL && right >= BYTES) left = right;
+        else if (left != right && !(right == NIL && left >= BYTES))
+            fail("incompatible conditional arms");
     }
     --depth;
     return left;
 }
-static void label(unsigned n) { emit(".L"); number(n, false); }
 
 // A literal diagnostic expands to ordinary calls. No host string table or
 // pointer crosses the trap. Stop at the first loss, preserving the exit code
@@ -536,6 +645,7 @@ static void diagnostic(void) {
     label(done); emit(":\n");
 }
 static enum type pointer_type(void) {
+    if (keyword("char")) { need('*'); return CHARS; }
     bool bytes = byte_type && keyword("uint8_t");
     if (!bytes && !keyword("void")) fail("expected byte or void pointer");
     need('*');
@@ -545,77 +655,158 @@ static void return_value(void) {
     assign(signatures[nfunc-1].result, expr(1)); need(';');
     emit(" leave\n retq\n");
 }
-static void statements(void);
-static void conditional(void) {
+static void statements(unsigned resume);
+static void increment(int i) {
+    if (i < 0 || types[i] != UINT) { fail("expected unsigned counter"); return; }
+    emit(" movq "); slot(i); emit(", %rax\n addq $1, %rax\n movl %eax, %eax\n movq %rax, ");
+    slot(i); emit("\n");
+}
+static void body(unsigned resume) {
+    if (keyword("return")) return_value();
+    else if (keyword("continue")) {
+        if (!resume) fail("continue outside loop");
+        need(';'); jump(" jmp ", resume);
+    } else { need('{'); statements(resume); need('}'); }
+}
+static void conditional(unsigned resume) {
     need('('); expr(1); need(')');
     unsigned done = labels++;
-    emit(" testq %rax, %rax\n je "); label(done); emit("\n");
-    if (keyword("return")) return_value();
-    else { need('{'); statements(); need('}'); }
-    label(done); emit(":\n");
+    branch_false(done);
+    body(resume);
+    if (skip_space() == 'e' && keyword("else")) {
+        unsigned after = labels++;
+        jump(" jmp ", after);
+        place(done);
+        body(resume);
+        done = after;
+    }
+    place(done);
 }
-// A counted loop has a block-scoped unsigned index and prefix increment.
-// Emit the update after the body without buffering another token stream.
+// The increment has its own target so continue cannot skip the update.
 static void counted_loop(void) {
     need('(');
     if (!keyword("unsigned")) fail("expected unsigned counter");
     struct name name = ident();
-    unsigned index = nlocal, start = labels;
-    labels += 2;
+    unsigned index = nlocal, start = labels++, step = labels++, done = labels++;
     need('='); assign(UINT, expr(1)); need(';');
     define(name, UINT);
     emit(" movq %rax, "); slot(index); emit("\n");
-    label(start); emit(":\n");
+    place(start);
     expr(1); need(';');
-    emit(" testq %rax, %rax\n je "); label(start+1); emit("\n");
+    branch_false(done);
     if (skip_space() != '+' || pos+1 >= end || arena[pos+1] != '+') fail("expected ++");
     else pos += 2;
     if (lookup(ident(), &name, 1) < 0) fail("wrong counter");
     need(')');
-    if (keyword("if")) conditional();
-    else { need('{'); statements(); need('}'); }
-    emit(" movq "); slot(index); emit(", %rax\n addq $1, %rax\n movl %eax, %eax\n movq %rax, ");
-    slot(index); emit("\n jmp "); label(start); emit("\n");
-    label(start+1); emit(":\n");
+    if (keyword("if")) conditional(step);
+    else { need('{'); statements(step); need('}'); }
+    place(step);
+    increment(index);
+    jump(" jmp ", start);
+    place(done);
     nlocal = index;
 }
-static void statements(void) {
+static bool prefix_increment(void) {
+    if (skip_space() != '+' || pos+1 >= end || arena[pos+1] != '+') return false;
+    pos += 2;
+    increment(lookup(ident(), locals, nlocal));
+    need(';');
+    return true;
+}
+static void while_loop(void) {
+    unsigned start = labels++, done = labels++;
+    place(start);
+    need('('); expr(1); need(')');
+    branch_false(done);
+    if (!prefix_increment()) { need('{'); statements(start); need('}'); }
+    jump(" jmp ", start);
+    place(done);
+}
+
+// A record pointer can also initialize an indexed pointer slot. Keep
+// the destination address live across evaluation of the right side.
+static enum type record_initializer(void) {
+    if (!pointers.len || !letter(peek())) return expr(1);
+    if (keyword("nullptr")) { emit(" movq $0, %rax\n"); return NIL; }
+    unsigned start = pos, saved_line = line;
+    if (lookup(ident(), &pointers, 1) >= 0) {
+        indexed_address(true);
+        if (!take('=')) {
+            emit(" movq (%rax), %rax\n");
+            return RECORD;
+        }
+        save_value();
+        assign(RECORD, expr(1));
+        restore("%rcx");
+        emit(" movq %rax, (%rcx)\n");
+        return RECORD;
+    }
+    pos = start; line = saved_line;
+    return expr(1);
+}
+static void local_or_store(void) {
+    enum type type = INT; // No plain int declarations in this dialect.
+    if (keyword("unsigned")) type = UINT;
+    else if (keyword("long")) type = LONG;
+    else if (keyword("const")) type = pointer_type();
+    else if (keyword("struct")) {
+        if (lookup(ident(), &tag, 1) < 0) fail("unknown record type");
+        need('*');
+        type = RECORD;
+    }
+    if (type != INT) {
+        do {
+            struct name id = ident();
+            need('=');
+            assign(type, type == RECORD ? record_initializer() : expr(1));
+            define(id, type);
+            emit(" movq %rax, "); slot(nlocal-1); emit("\n");
+        } while (type == UINT && take(','));
+    } else {
+        int i = lookup(ident(), locals, nlocal);
+        if (i < 0) { fail("undeclared local"); return; }
+        if (types[i] == RECORD && take('-')) {
+            need('>');
+            emit(" movq "); slot(i); emit(", %rax\n");
+            member(true);
+            need('=');
+            save_value();
+            assign(UINT, expr(1));
+            restore("%rcx");
+            emit(" movl %eax, (%rcx)\n");
+        } else {
+            bool add = take('+');
+            need('=');
+            if (add && types[i] != UINT) fail("expected unsigned accumulator");
+            assign(types[i], expr(1));
+            if (add) {
+                emit(" movq "); slot(i); emit(", %rcx\n addq %rcx, %rax\n");
+                convert(UINT);
+            }
+            emit(" movq %rax, "); slot(i); emit("\n");
+        }
+    }
+    need(';');
+}
+static void statements(unsigned resume) {
     if (!enter()) return;
+    unsigned base = nlocal;
     bool returned = false;
-    while (!error && peek() != '}') {
+    while (!error && skip_space() != '}') {
+        if (prefix_increment()) continue;
         if (keyword("return")) {
             returned = true;
             return_value();
             if (peek() != '}') fail("expected end of block after return");
             break;
         }
-        if (keyword("for")) {
-            counted_loop();
-        } else if (keyword("if")) {
-            conditional();
-        } else if (keyword("while")) {
-            unsigned n = labels; labels += 2;
-            label(n); emit(":\n");
-            need('('); expr(1); need(')');
-            emit(" testq %rax, %rax\n je "); label(n+1); emit("\n");
-            need('{'); statements(); need('}');
-            emit(" jmp "); label(n); emit("\n");
-            label(n+1); emit(":\n");
-        } else if (keyword("diagnose")) {
-            diagnostic();
-        } else {
-            bool pointer = keyword("const");
-            enum type type = pointer ? pointer_type() : LONG;
-            bool decl = pointer || keyword("long");
-            if (decl && depth != 1) fail("declarations require function scope");
-            struct name id = ident();
-            need('='); enum type src = expr(1); need(';');
-            if (decl) define(id, type);
-            int i = lookup(id, locals, nlocal);
-            if (i >= 0) assign(types[i], src);
-            emit(" movq %rax, "); slot(i); emit("\n");
-        }
+        if (keyword("for")) counted_loop();
+        else if (keyword("if")) conditional(resume);
+        else if (keyword("while")) while_loop();
+        else if (keyword("diagnose")) diagnostic();
+        else local_or_store();
     }
+    nlocal = base;
     if (depth == 1 && !returned) fail("expected final return");
     --depth;
 }
@@ -663,12 +854,10 @@ static void declaration(void) {
     if (!nfunc && keyword("struct")) { record_type(); return; }
     bool local = keyword("static");
     if (local && !nfunc && keyword("struct")) { record_array(); return; }
-    if (local && keyword("const")) {
-        if (keyword("char")) { fail("static const char unsupported"); return; }
-        byte_array();
-        return;
-    }
-    enum type result = keyword("unsigned") ? UINT : keyword("bool") ? BOOL :
+    bool qualified = local && keyword("const");
+    if (qualified && !keyword("char")) { byte_array(); return; }
+    if (qualified) need('*');
+    enum type result = qualified ? CHARS : keyword("unsigned") ? UINT : keyword("bool") ? BOOL :
                        wide_type && keyword("uint64_t") ? U64 : LONG;
     if (result == LONG && !keyword("long")) { fail("expected long or unsigned function"); return; }
     struct name name = ident();
@@ -712,7 +901,7 @@ static void declaration(void) {
     if (fn->count) emit(" movq %rdi, -8(%rbp)\n");
     if (fn->count >= 2) emit(" movq %rsi, -16(%rbp)\n");
     if (fn->count == 3) emit(" movq %rdx, -24(%rbp)\n");
-    need('{'); statements(); need('}');
+    need('{'); statements(0); need('}');
     if (error) return;
     // No more than 32 locals plus 64 levels with two pending arguments
     // per call. Keep the reservation wide enough even at that limit.

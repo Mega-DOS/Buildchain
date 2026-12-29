@@ -94,7 +94,7 @@ class CompilerTests(unittest.TestCase):
         self.assertIn(b" andq ", asm)
         self.assertIn(b" notq ", asm)
         self.assertIn(b" movl %eax, %eax", asm)
-        for bad in [b"align(1)", b"align(1, 2, 3)", b"align(1, 2) < 3", b"align(1, 2) && 1"]:
+        for bad in [b"align(1)", b"align(1, 2, 3)", b"align(1, 2) >= 3", b"align(1, 2) &&"]:
             source = align + b"long program_main(void) {return " + bad + b";}"
             self.assertEqual(self.invoke("cc", source, 1)[0], b"")
         for bad in [b"static long program_main(void)", b"unsigned program_main(void)",
@@ -119,7 +119,7 @@ class CompilerTests(unittest.TestCase):
                     source.replace(b"char", b"char long"), source.replace(b"obj[i]", b"other[i]"),
                     source.replace(b" << 16", b" << 32"), source.replace(b"<< 32", b"<< 64"),
                     source.replace(b"<< 8", b"<< i"), source.replace(b"<< 8", b"<< 8+1"),
-                    source.replace(b"|", b"||"), source.replace(b"u64(0)", b"u64(0) < 1")):
+                    source.replace(b"|", b"|||"), source.replace(b"u64(0)", b"u64(0) < 1")):
             with self.subTest(source=bad):
                 self.assertEqual(self.invoke("cc", bad, 1)[0], b"")
 
@@ -160,6 +160,28 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(before=before, after=after):
                 self.assertEqual(self.invoke("cc", source.replace(before, after), 1)[0], b"")
 
+    def test_section_parser(self):
+        ld = (builder.HERE.parent / "ld/ld.c").read_bytes()
+        source = (b"typedef unsigned char uint8_t; typedef unsigned long uint64_t;"
+                  b"static const uint8_t obj[]={0};"
+                  + ld[ld.index(b"enum { LIMIT"):ld.index(b"static uint8_t obj")]
+                  + ld[ld.index(b"enum kind"):ld.index(b"struct symbol")]
+                  + ld[ld.index(b"static bool equal"):ld.index(b"static void write_le")]
+                  + ld[ld.index(b"static const char *read_sections"):ld.index(b"static const char *layout")]
+                  + b"long program_main(void){return read_sections(1,0)!=nullptr;}")
+        asm, obj, _ = self.translate(source)
+        for op in (b" call read_sections", b" movl %eax, (%rcx)", b" movq %rax, (%rcx)",
+                   b" divl %ecx", b" call equal", b" imulq "):
+            self.assertIn(op, asm)
+        self.assertIn(b"truncated sections\0", obj)
+        for before, after in [(b"->count =", b"->name ="), (b"->raw =", b"->bogus ="),
+                              (b"&sections[next]", b"nullptr + 1"), (b"next == ZERO ?", b"next == ZERO ? nullptr +"),
+                              (b"return read_sections(1,0)!=nullptr;", b"return i;"),
+                              (b"++next;", b"++missing;"), (b"nullptr :", b"4 :"),
+                              (b"by_index[i] =", b"by_index[i] = 4 +")]:
+            with self.subTest(after=after):
+                self.assertEqual(self.invoke("cc", source.replace(before, after), 1)[0], b"")
+
     def test_grants_and_record_bounds(self):
         asm = self.translate()[0]
         self.assertEqual(run(asm, record=launch((GRANTS[0], GRANTS[2]))),
@@ -197,7 +219,7 @@ class CompilerTests(unittest.TestCase):
                    b"long stream_main(void) {return 1--2;}", b"x" * (128*1024+1),
                    b"long stream_main(void) {return " + b"("*66 + b"1" + b")"*66 + b";}",
                    COPY + LINEAR, COPY.replace(b"long read_byte(void);", b""),
-                   COPY.replace(b"if (status)", b"if (status == 1)"),
+                   COPY.replace(b"if (status)", b"if (status == )"),
                    COPY.replace(b"return byte;", b"return byte / 2;"),
                    COPY.replace(b"copy read failed", b"bad\\x1b"),
                    COPY.replace(b"copy read failed", b"X"*2400),
