@@ -289,13 +289,13 @@ class CompilerTests(unittest.TestCase):
                    b"long have_log(long x);", b"long write_log_byte(void);",
                    b"long read_byte(void) { return 7; }", b"long stream_main(long i) {return i;}",
                    b"long stream_main(void) {long while = 2; return while;}",
-                   b"long stream_main(void) {return 1--2;}", b"x" * (256*1024+1),
+                   b"long stream_main(void) {return 1--2;}", b"x" * (496*1024+1),
                    b"long stream_main(void) {return " + b"("*66 + b"1" + b")"*66 + b";}",
                    COPY + LINEAR, COPY.replace(b"long read_byte(void);", b""),
                    COPY.replace(b"if (status)", b"if (status == )"),
                    COPY.replace(b"return byte;", b"return byte / 2;"),
                    COPY.replace(b"copy read failed", b"bad\\x1b"),
-                   COPY.replace(b"copy read failed", b"X"*5000),
+                   COPY.replace(b"copy read failed", b"X"*100000),
                    COPY.replace(b"byte)", b"byte, long y)"), COPY.replace(b"long status", b"int status")]
         for index, source in enumerate(invalid):
             with self.subTest(index=index):

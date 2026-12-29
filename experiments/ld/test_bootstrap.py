@@ -74,7 +74,7 @@ class BootstrapLinkerTests(unittest.TestCase):
         self.assertEqual(
             diagnostic,
             b"error at line 4, byte 199 - expected long or unsigned function\r\n"
-            b"arena=14742 stack_sample=0\r\n",
+            b"arena=14743 stack_sample=0\r\n",
         )
 
     def test_seed_chain_builds_a_bounded_replacement(self):

@@ -93,9 +93,9 @@ Local branches and calls use fixed near displacements resolved in the assembler.
 
 Anonymous snippets can assemble with no symbols. Core's checked link rejects such inputs. The ordinary program proof needs an exported `program_main` and the exact symbol inventory accepted by that proof. Unresolved externals require a provider and are tested separately with two objects on the host.
 
-The assembler reserves 256 KiB for source plus a sentinel, 128 KiB for the complete object, space for 1,024 distinct names of up to 127 bytes each and 1,536 fixups including local branches. The larger source and metadata reservations admit complete bootstrap-tool assembly without increasing the object or payload ceilings. Code and initialized sections are each limited to 128 KiB. The independent `.bss` limit is 512 KiB across all reservations, even when the section is reopened. Raising the source and object limits to fit a larger `.bss` would grow the assembler’s own storage requirements again.
+The assembler reserves 448 KiB for source plus a sentinel, 128 KiB for the complete object, space for 2,048 distinct names of up to 127 bytes each and 4,096 fixups including local branches. The larger source and metadata reservations admit complete bootstrap-tool assembly without increasing the object or payload ceilings. Code and initialized sections are each limited to 128 KiB. The independent `.bss` limit is 768 KiB across all reservations, even when the section is reopened. Raising the source and object limits to fit a larger `.bss` would grow the assembler’s own storage requirements again.
 
-AS itself reserves a 256 KiB stack. LD enforces the 512 KiB `.bss` ceiling when it links both the ordinary and bootstrap forms. Actual stack high-water usage remains unmeasured.
+AS itself reserves a 256 KiB stack. LD enforces the 768 KiB `.bss` ceiling when it links both the ordinary and bootstrap forms. Actual stack high-water usage remains unmeasured.
 
 ## Bootstrap replacement
 

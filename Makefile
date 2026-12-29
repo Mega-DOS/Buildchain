@@ -32,12 +32,15 @@ test-linker:
 test-bootstrap-linker:
 	$(PYTHON) -B experiments/ld/test_bootstrap.py
 
-.PHONY: stream-compiler test-stream-compiler
+.PHONY: stream-compiler test-stream-compiler test-bootstrap-compiler
 stream-compiler:
 	$(PYTHON) -B experiments/ccstream/build_cc.py
 
 test-stream-compiler:
 	$(PYTHON) -B experiments/ccstream/test_cc.py
+
+test-bootstrap-compiler:
+	$(PYTHON) -B experiments/ccstream/test_bootstrap.py
 
 .PHONY: tinycc-trial test-tinycc-trial
 tinycc-trial:

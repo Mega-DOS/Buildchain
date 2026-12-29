@@ -3,12 +3,12 @@
 // Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 #include "streams.h"
 
-enum { SPACE = 256 * 1024, STACK = 256 * 1024 };
+enum { SPACE = 496 * 1024, STACK = 256 * 1024 };
 struct name { unsigned at, len; };
 static char arena[SPACE]; // source followed by staged assembly, monotonically allocated
-static unsigned end, pos, used, nlocal, nfunc, labels, depth;
+static unsigned end, pos, used, nlocal, nfunc, labels, depth, current_function;
 static unsigned line = 1;
-static struct name locals[32], funcs[64];
+static struct name locals[32], funcs[128];
 enum type { BOOL, BYTE, INT, UINT, LONG, U64, BYTES, U64PTR, OPAQUE, CHARS, RECORD, RECORD2, NIL };
 static unsigned live, slots;
 static struct name constants[32], fields[16], fields2[16], tag, tag2, table, table2, pointers;
@@ -19,11 +19,15 @@ static bool byte_type, wide_type, signed_word_type, signed_wide_type;
 struct byte_object { struct name name; unsigned extent; bool writable; };
 static struct byte_object byte_objects[8];
 static unsigned nbyte_object;
+struct wide_object { struct name name; unsigned extent; };
+static struct wide_object wide_objects[16];
+static unsigned nwide_object;
 struct global_object { struct name name; enum type type; };
-static struct global_object global_objects[16];
+static struct global_object global_objects[64];
 static unsigned nglobal_object;
 struct signature { enum type result, args[3]; unsigned count; };
-static struct signature signatures[64];
+static struct signature signatures[128];
+static bool function_defined[128];
 static enum type types[32];
 static const char *error;
 #if !__STDC_HOSTED__
@@ -205,6 +209,8 @@ static bool global_name(struct name id) {
         if (lookup(id, &byte_objects[i].name, 1) >= 0) return true;
     for (unsigned i = 0; i < nglobal_object; ++i)
         if (lookup(id, &global_objects[i].name, 1) >= 0) return true;
+    for (unsigned i = 0; i < nwide_object; ++i)
+        if (lookup(id, &wide_objects[i].name, 1) >= 0) return true;
     return lookup(id, &table, 1) >= 0 || lookup(id, &table2, 1) >= 0 ||
            lookup(id, &pointers, 1) >= 0 || lookup(id, constants, nconstant) >= 0;
 }
@@ -225,6 +231,11 @@ static void define_global(struct name id, enum type type) {
 static int byte_object(struct name id) {
     for (unsigned i = 0; i < nbyte_object; ++i)
         if (lookup(id, &byte_objects[i].name, 1) >= 0) return (int)i;
+    return -1;
+}
+static int wide_object(struct name id) {
+    for (unsigned i = 0; i < nwide_object; ++i)
+        if (lookup(id, &wide_objects[i].name, 1) >= 0) return (int)i;
     return -1;
 }
 static void define(struct name id, enum type type) {
@@ -553,7 +564,8 @@ static enum type literal(void) {
 }
 static enum type primary(void) {
     if (take('(')) {
-        enum type cast = wide_type && keyword("uint64_t") ? U64 :
+        enum type cast = keyword("unsigned") ? UINT :
+                         wide_type && keyword("uint64_t") ? U64 :
                          signed_wide_type && keyword("int64_t") ? LONG :
                          signed_word_type && keyword("int32_t") ? INT : NIL;
         if (cast != NIL) {
@@ -578,8 +590,11 @@ static enum type primary(void) {
     if (keyword("sizeof")) {
         struct name id = ident();
         int object = byte_object(id);
-        if (object < 0) { fail("expected byte array after sizeof"); return UINT; }
-        emit(" movq $"); number(byte_objects[object].extent, false); emit(", %rax\n");
+        int wide = wide_object(id);
+        if (object < 0 && wide < 0) { fail("expected array after sizeof"); return UINT; }
+        emit(" movq $");
+        number(object >= 0 ? byte_objects[object].extent : 8*wide_objects[wide].extent, false);
+        emit(", %rax\n");
         return UINT;
     }
     if (keyword("nullptr")) { emit(" movq $0, %rax\n"); return NIL; }
@@ -626,7 +641,10 @@ static enum type primary(void) {
     if (digit(peek())) {
         unsigned value = term();
         bool wide = keyword("u");
-        emit(" movq $"); number(value, false); emit(", %rax\n");
+        emit(" movq $");
+        if (wide && value > INT32_MAX) signed_number((int32_t)value);
+        else number(value, false);
+        emit(", %rax\n");
         return wide ? UINT : INT;
     }
     if (keyword("false")) { emit(" movq $0, %rax\n"); return INT; }
@@ -668,16 +686,26 @@ static enum type primary(void) {
         }
         int i = lookup(id, locals, nlocal);
         int object = byte_object(id);
+        int wide = wide_object(id);
         if (take('[')) {
-            if (object < 0 && (i < 0 || types[i] != BYTES)) fail("unknown byte array");
+            bool local_wide = i >= 0 && types[i] == U64PTR;
+            if (object < 0 && wide < 0 && !local_wide &&
+                (i < 0 || (types[i] != BYTES && types[i] != CHARS)))
+                fail("unknown array");
             if (expr(1) >= BYTES) fail("expected integer index");
             need(']');
-            if (object >= 0) { emit(" leaq "); symbol(id); emit("(%rip), %rcx\n"); }
+            if (wide >= 0) {
+                emit(" shlq $3, %rax\n leaq "); symbol(id); emit("(%rip), %rcx\n");
+            } else if (local_wide) {
+                emit(" shlq $3, %rax\n movq "); slot(i); emit(", %rcx\n");
+            } else if (object >= 0) { emit(" leaq "); symbol(id); emit("(%rip), %rcx\n"); }
             else { emit(" movq "); slot(i); emit(", %rcx\n"); }
-            emit(" addq %rcx, %rax\n movzbq (%rax), %rax\n");
-            return INT; // unsigned char promotes to int before the shift
+            emit(wide >= 0 || local_wide ? " addq %rcx, %rax\n movq (%rax), %rax\n" :
+                                           " addq %rcx, %rax\n movzbq (%rax), %rax\n");
+            return wide >= 0 || local_wide ? U64 : INT;
         }
         if (object >= 0) { address(id, 0); return BYTES; }
+        if (wide >= 0) { address(id, 0); return U64PTR; }
         int global = global_object(id);
         if (global >= 0) {
             address(id, 0);
@@ -718,7 +746,7 @@ static unsigned precedence(char c, char next) {
 static enum type binary(char c, bool inclusive, enum type left, enum type right) {
     bool equality = c == '=' || c == '!';
     if ((left >= BYTES || right >= BYTES) &&
-        !(c == '+' && left == BYTES && right < BYTES) &&
+        !(c == '+' && (left == BYTES || left == U64PTR) && right < BYTES) &&
         !(equality && left >= BYTES && right >= BYTES &&
           (left == right || left == NIL || right == NIL)))
         fail("unsupported pointer operation");
@@ -728,6 +756,7 @@ static enum type binary(char c, bool inclusive, enum type left, enum type right)
     // zero-extended, even UINT_MAX fits a signed 64-bit comparison.
     if (result == UINT && right != UINT) convert(UINT);
     emit(" movq %rax, %rcx\n"); restore("%rax");
+    if (c == '+' && left == U64PTR && right < BYTES) emit(" shlq $3, %rcx\n");
     if (result == UINT && left != UINT) convert(UINT);
     if (equality || c == '<' || c == '>') {
         emit(" cmpq %rcx, %rax\n");
@@ -864,17 +893,18 @@ static void diagnostic(void) {
 static enum type pointer_type(void) {
     if (keyword("char")) { need('*'); return CHARS; }
     bool bytes = byte_type && keyword("uint8_t");
-    if (!bytes && !keyword("void")) fail("expected byte or void pointer");
+    bool wide = !bytes && wide_type && keyword("uint64_t");
+    if (!bytes && !wide && !keyword("void")) fail("expected byte, wide or void pointer");
     need('*');
-    return bytes ? BYTES : OPAQUE;
+    return bytes ? BYTES : wide ? U64PTR : OPAQUE;
 }
 static void return_value(void) {
-    if (signatures[nfunc-1].result == NIL) {
+    if (signatures[current_function].result == NIL) {
         need(';');
         emit(" leave\n retq\n");
         return;
     }
-    assign(signatures[nfunc-1].result, expr(1)); need(';');
+    assign(signatures[current_function].result, expr(1)); need(';');
     emit(" leave\n retq\n");
 }
 // Label zero is a valid target when a while loop starts the first function.
@@ -1031,6 +1061,7 @@ static void local_or_store(void) {
         unsigned start = pos, saved_line = line;
         struct name id = ident();
         int object = byte_object(id);
+        int wide = wide_object(id);
         if (object >= 0 && take('[')) {
             if (!byte_objects[object].writable) fail("read-only byte array");
             if (expr(1) >= BYTES) fail("expected integer index");
@@ -1041,6 +1072,16 @@ static void local_or_store(void) {
             if (expr(1) >= BYTES) fail("expected byte value");
             restore("%rcx");
             emit(" movb %al, (%rcx)\n");
+            need(';');
+            return;
+        }
+        if (wide >= 0 && take('[')) {
+            if (expr(1) >= BYTES) fail("expected integer index");
+            need(']');
+            emit(" shlq $3, %rax\n leaq "); symbol(id);
+            emit("(%rip), %rcx\n addq %rax, %rcx\n movq %rcx, %rax\n");
+            save_value(); need('='); assign(U64, expr(1)); restore("%rcx");
+            emit(" movq %rax, (%rcx)\n");
             need(';');
             return;
         }
@@ -1116,7 +1157,7 @@ static void statements(unsigned resume) {
     }
     nlocal = base;
     if (depth == 1 && !returned) {
-        if (signatures[nfunc-1].result == NIL) emit(" leave\n retq\n");
+        if (signatures[current_function].result == NIL) emit(" leave\n retq\n");
         else fail("expected final return");
     }
     --depth;
@@ -1170,6 +1211,19 @@ static void byte_array(bool writable) {
     object->extent = count;
     need(';');
     emit(".text\n");
+}
+static void wide_array(void) {
+    if (nwide_object == sizeof wide_objects / sizeof *wide_objects) {
+        fail("wide array limit"); return;
+    }
+    if (!wide_type || !keyword("uint64_t")) { fail("expected wide array"); return; }
+    struct name name = ident();
+    if (global_name(name)) fail("duplicate array");
+    need('['); unsigned extent = constant(); need(']'); need(';');
+    if (!extent) fail("wide array extent");
+    wide_objects[nwide_object++] = (struct wide_object){name, extent};
+    emit(".bss\n"); symbol(name); emit(":\n .zero ");
+    number(8*extent, false); emit("\n.text\n");
 }
 static void declaration(void) {
     if (keyword("typedef")) {
@@ -1227,6 +1281,15 @@ static void declaration(void) {
     if (qualified && !keyword("char")) { byte_array(false); return; }
     if (local && !qualified) {
         unsigned start = pos, saved_line = line;
+        if (wide_type && keyword("uint64_t")) {
+            ident();
+            if (peek() == '[') {
+                pos = start; line = saved_line;
+                wide_array();
+                return;
+            }
+        }
+        pos = start; line = saved_line;
         if (byte_type && keyword("uint8_t")) {
             pos = start; line = saved_line;
             byte_array(true);
@@ -1252,17 +1315,23 @@ static void declaration(void) {
         fail("expected long or unsigned function"); return;
     }
     struct name name = ident();
-    if (nfunc == 64 || global_name(name) || lookup(name, funcs, nfunc) >= 0) {
+    int prior = lookup(name, funcs, nfunc);
+    if ((prior < 0 && nfunc == 128) || global_name(name) ||
+        (prior >= 0 && function_defined[prior])) {
         fail("duplicate function or function limit"); return;
     }
     need('(');
-    struct signature *fn = &signatures[nfunc];
-    fn->result = result;
-    funcs[nfunc++] = name;
+    unsigned function = prior < 0 ? nfunc : (unsigned)prior;
+    struct signature *fn = &signatures[function];
+    if (prior < 0) {
+        fn->result = result;
+        funcs[nfunc++] = name;
+    } else if (fn->result != result) fail("prototype result mismatch");
     live = slots = nlocal = 0;
+    unsigned arguments = 0;
     if (!keyword("void")) {
         do {
-            if (fn->count == 3) { fail("at most three parameters"); return; }
+            if (arguments == 3) { fail("at most three parameters"); return; }
             bool signed_param = signed_wide_type && keyword("int64_t");
             bool word_param = !signed_param && signed_word_type && keyword("int32_t");
             enum type type;
@@ -1284,11 +1353,16 @@ static void declaration(void) {
             if (type == LONG && !signed_param && !keyword("long")) {
                 fail("expected parameter type"); return;
             }
-            fn->args[fn->count++] = type;
+            if (prior < 0) fn->args[arguments] = type;
+            else if (arguments >= fn->count || fn->args[arguments] != type)
+                fail("prototype parameter mismatch");
+            ++arguments;
             define(ident(), type);
         } while (take(','));
     }
     need(')');
+    if (prior < 0) fn->count = arguments;
+    else if (arguments != fn->count) fail("prototype parameter mismatch");
     bool write = named(name, "write_byte") || named(name, "write_log_byte");
     if (write || named(name, "read_byte") || named(name, "have_input") ||
         named(name, "have_output") || named(name, "have_log")) {
@@ -1296,8 +1370,12 @@ static void declaration(void) {
             (write && fn->args[0] != LONG)) fail("wrong stream prototype");
         need(';');
         imports = true;
+        function_defined[function] = true;
         return;
     }
+    if (take(';')) return;
+    function_defined[function] = true;
+    current_function = function;
     if (named(name, "stream_main") || named(name, "program_main")) {
         if (local || result != LONG || fn->count || stream_entry || ordinary_entry) fail("expected one entry with no arguments");
         stream_entry = named(name, "stream_main");

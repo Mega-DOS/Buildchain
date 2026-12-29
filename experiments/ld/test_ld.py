@@ -142,7 +142,7 @@ class LinkTests(unittest.TestCase):
 
     def test_virtual_limits_and_stack_fields(self):
         # Include the three measured seed .bss sizes and a page boundary.
-        for size in (131072, 131073, 131704, 284736, 269432, 524288):
+        for size in (131072, 131073, 131704, 284736, 269432, 524288, 786432):
             src = HAND + f".bss\n.zero {size}\n.stack 262144".encode()
             obj = tool_object(size)
             self.assertEqual(self.run_tool(src, "as"), obj)
@@ -156,7 +156,7 @@ class LinkTests(unittest.TestCase):
         for stack in (4096, 16384, 262144):
             obj = self.run_tool(f".stack {stack}\n".encode() + HAND, "as")
             self.assertEqual(self.run_tool(obj), expected(stack=stack))
-        for bad in (524289, 0xffffffff):
+        for bad in (786433, 0xffffffff):
             self.reject(tool_object(bss=bad), b"section fields")
         image = expected(STUB + MOVE, (b".bss", b"", 524288, 0xc0000080), stack=262144)
         self.assertEqual(self.run_tool(tool_object(), status=1, capacity=len(image)-1),
@@ -274,7 +274,7 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(len(obj), SPACE)
         self.assertEqual(self.run_tool(obj), expected(STUB + b"\xc3" * (SPACE-151)))
         self.reject(obj+b"x", b"object limit")
-        self.run_tool(self.run_tool(ENTRY + b"call program_main\n" * 1024, "as"))
+        self.run_tool(self.run_tool(ENTRY + b"call program_main\n" * 4096, "as"))
         names = b"".join(f".globl s{i}\ns{i}:\n".encode() for i in range(255))
         self.run_tool(self.run_tool(ENTRY + names + b"retq", "as"))
 

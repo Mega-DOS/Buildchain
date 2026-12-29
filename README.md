@@ -74,10 +74,11 @@ make linker test-linker MD_CORE=../Core-cc65
 
 The [linker guide](experiments/ld/README.md) describes the accepted objects, limits, entry sequence and stack budget.
 
-The same guide also describes the first replacement step: seed CC compiles a
-self-contained LD source, seed AS encodes it and seed LD links the resulting
-replacement. The separate bootstrap check includes a second, unrelated
-program object.
+The tool guides also describe the full replacement chain. Seed CC builds the
+self-contained replacement compiler, which rebuilds itself plus AS and LD;
+the rebuilt trio then compiles, assembles, links and runs a second, unrelated
+C program. Run `make test-bootstrap-compiler`, `test-bootstrap-assembler` and
+`test-bootstrap-linker` with the same pinned Core writer before the guest proof.
 
 ## Build COPY from C
 

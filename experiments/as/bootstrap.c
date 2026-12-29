@@ -8,9 +8,9 @@ typedef int int32_t;
 typedef long int64_t;
 
 enum { INT32_MIN = -2147483647 - 1, INT32_MAX = 2147483647,
-       SOURCE_SPACE = 256 * 1024, OBJECT_SPACE = 128 * 1024,
-       BSS_LIMIT = 512 * 1024, STACK_LIMIT = 256 * 1024,
-       SYMBOLS = 1024, FIXUPS = 1536, ITEMS = SYMBOLS + FIXUPS,
+       SOURCE_SPACE = 448 * 1024, OBJECT_SPACE = 128 * 1024,
+       BSS_LIMIT = 768 * 1024, STACK_LIMIT = 256 * 1024,
+       SYMBOLS = 2048, FIXUPS = 4096, ITEMS = SYMBOLS + FIXUPS,
        STREAM_OUTPUT = 2, STREAM_LOG = 3 };
 enum section_id { NONE, TEXT, RDATA, DATA, BSS, STACK, ABI };
 enum kind { REG, SLOT, IMM, BYTE, R8, FIELD, HANDLE, INDIRECT };
@@ -28,9 +28,8 @@ static struct section sections[] = {
     {.name = ".mdabi", 0x00100800}
 };
 struct item {
-    unsigned at, len, section, value, index;
-    unsigned global, external, addressed;
-    unsigned offset, symbol, address;
+    unsigned at, len, value, index;
+    unsigned offset, symbol, properties;
 };
 static struct item items[ITEMS];
 static uint8_t source[SOURCE_SPACE + 1];
@@ -53,6 +52,18 @@ static unsigned current;
 static unsigned writing;
 static const char *error;
 static unsigned error_at;
+
+static unsigned item_section(const struct item *p) { return p->properties & 7; }
+static bool item_global(const struct item *p) { return p->properties & 8; }
+static bool item_external(const struct item *p) { return p->properties & 16; }
+static bool item_addressed(const struct item *p) { return p->properties & 32; }
+static bool item_address(const struct item *p) { return p->properties & 64; }
+static unsigned item_with_section(unsigned properties, unsigned section) {
+    return (properties & 4294967288u) | section;
+}
+static unsigned item_with_property(unsigned properties, unsigned property) {
+    return properties | property;
+}
 
 static void fail(unsigned at, const char *message) {
     if (!error) {
@@ -184,15 +195,15 @@ static void reference(uint64_t name, bool address) {
         unsigned id = intern(name);
         unsigned row = SYMBOLS + fixup_count;
         struct item *p = &items[row];
-        p->section = current;
+        p->properties = item_with_section(p->properties, current);
         unsigned owner = current;
         struct section *s = &sections[owner];
         p->offset = s->cursor;
         p->symbol = id;
         p->at = token_at(name);
-        p->address = address;
+        if (address) p->properties = item_with_property(p->properties, 64);
         struct item *target = &items[id];
-        if (address) target->addressed = true;
+        if (address) target->properties = item_with_property(target->properties, 32);
         fixup_count += 1;
     }
     if (current == TEXT) emit(0, 4);
@@ -471,9 +482,9 @@ static void statement(void) {
         if (!writing) {
             unsigned id = intern(op);
             struct item *s = &items[id];
-            if (s->section || s->external)
+            if (item_section(s) || item_external(s))
                 fail(token_at(op), "duplicate or external definition");
-            s->section = current;
+            s->properties = item_with_section(s->properties, current);
             unsigned owner = current;
             struct section *section = &sections[owner];
             s->value = section->cursor;
@@ -485,10 +496,11 @@ static void statement(void) {
         if (writing) return;
         unsigned id = intern(name);
         struct item *s = &items[id];
-        if (s->global || s->external || (s->section && is(op, ".extern")))
+        if (item_global(s) || item_external(s) ||
+            (item_section(s) && is(op, ".extern")))
             fail(token_at(name), "conflicting declaration");
-        if (is(op, ".extern")) s->external = true;
-        else s->global = true;
+        if (is(op, ".extern")) s->properties = item_with_property(s->properties, 16);
+        else s->properties = item_with_property(s->properties, 8);
         return;
     }
     bool directive = is(op, ".section");
@@ -535,10 +547,10 @@ static void parse(void) {
 }
 
 static bool needs_coff_symbol(const struct item *s) {
-    return s->global || s->external || s->addressed;
+    return item_global(s) || item_external(s) || item_addressed(s);
 }
 static bool needs_relocation(unsigned section, const struct item *target) {
-    return section != TEXT || target->section != TEXT || target->global;
+    return section != TEXT || item_section(target) != TEXT || item_global(target);
 }
 
 static unsigned layout(void) {
@@ -565,10 +577,10 @@ static unsigned layout(void) {
     marker->index = count;
     for (unsigned i = 0; i < symbol_count; ++i) {
         struct item *s = &items[i];
-        if (!s->external && !s->section) fail(s->at, "undefined symbol");
-        unsigned owner = s->section;
+        if (!item_external(s) && !item_section(s)) fail(s->at, "undefined symbol");
+        unsigned owner = item_section(s);
         struct section *section = &sections[owner];
-        if (s->section && s->value >= section->size)
+        if (item_section(s) && s->value >= section->size)
             fail(s->at, "label outside section contents");
         if (needs_coff_symbol(s)) {
             s->index = nsyms;
@@ -582,13 +594,13 @@ static unsigned layout(void) {
         struct item *p = &items[row];
         unsigned symbol = p->symbol;
         struct item *s = &items[symbol];
-        if (p->section == TEXT && p->address &&
-            (s->section < RDATA || s->section > BSS))
+        if (item_section(p) == TEXT && item_address(p) &&
+            (item_section(s) < RDATA || item_section(s) > BSS))
             fail(p->at, "expected data address");
-        if (!p->address && !s->external && s->section != TEXT)
+        if (!item_address(p) && !item_external(s) && item_section(s) != TEXT)
             fail(p->at, "branch target outside .text");
-        if (needs_relocation(p->section, s)) {
-            unsigned owner = p->section;
+        if (needs_relocation(item_section(p), s)) {
+            unsigned owner = item_section(p);
             struct section *section = &sections[owner];
             section->relocations = section->relocations + 1;
             ++nrel;
@@ -629,7 +641,7 @@ static unsigned layout(void) {
         for (unsigned k = 0; k < fixup_count; ++k) {
             unsigned item = SYMBOLS + k;
             struct item *p = &items[item];
-            if (p->section != i) continue;
+            if (item_section(p) != i) continue;
             unsigned symbol = p->symbol;
             struct item *target = &items[symbol];
             if (!needs_relocation(i, target)) {
@@ -657,10 +669,10 @@ static unsigned layout(void) {
         }
         for (unsigned j = 0; j < s->len; ++j) object[dest+j] = source[s->at+j];
         store(row+8, s->value, 4);
-        unsigned owner = s->section;
+        unsigned owner = item_section(s);
         struct section *section = &sections[owner];
         store(row+12, section->index, 2);
-        object[row+16] = s->global || s->external ? 2 : 3;
+        object[row+16] = item_global(s) || item_external(s) ? 2 : 3;
     }
     return pool + strings;
 }
