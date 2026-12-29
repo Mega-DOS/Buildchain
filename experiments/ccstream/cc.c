@@ -255,6 +255,7 @@ static void define(struct name id, enum type type) {
 static void convert(enum type type) {
     if (type == BOOL) emit(" testq %rax, %rax\n setne %al\n movzbq %al, %rax\n");
     if (type == BYTE) emit(" movzbq %al, %rax\n");
+    if (type == INT) emit(" movslq %eax, %rax\n");
     if (type == UINT) emit(" movl %eax, %eax\n");
 }
 static enum type expr(unsigned min);

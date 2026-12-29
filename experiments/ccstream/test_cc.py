@@ -165,6 +165,15 @@ class CompilerTests(unittest.TestCase):
                     source.replace(b"bool yes", b"bool yes, bool no, bool a, bool b")):
             self.assertEqual(self.invoke("cc", bad, 1)[0], b"")
 
+    def test_signed_word_cast_sign_extends(self):
+        source = (b"typedef int int32_t;"
+                  b"long program_main(void){unsigned bits=4294967288u;"
+                  b"return (int32_t)bits<0?29:1;}")
+        asm, _, _ = self.translate(source)
+        self.assertIn(b" movq $-8, %rax", asm)
+        self.assertIn(b" movslq %eax, %rax", asm)
+        self.assertEqual(run(asm)[0], 29)
+
     def test_explicit_void_return(self):
         source = (b"static void stop(bool early){if(early)return;}"
                   b"long program_main(void){stop(true);return 7;}")

@@ -66,7 +66,7 @@ class BootstrapCompilerTests(unittest.TestCase):
         self.assertEqual(
             diagnostic,
             b"error at line 4, byte 230 - expected long or unsigned function\r\n"
-            b"arena=61009 stack_sample=0\r\n",
+            b"arena=61060 stack_sample=0\r\n",
         )
 
     def replacement_build(self, source):
