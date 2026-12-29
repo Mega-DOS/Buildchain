@@ -31,3 +31,10 @@ stream-compiler:
 
 test-stream-compiler:
 	$(PYTHON) -B experiments/ccstream/test_cc.py
+
+.PHONY: tinycc-trial test-tinycc-trial
+tinycc-trial:
+	$(PYTHON) -B experiments/ld-trial/build_tinycc.py "$(TINYCC)" .build/ld-trial/md-tcc
+
+test-tinycc-trial:
+	TINYCC="$(TINYCC)" $(PYTHON) -B experiments/ld-trial/test_tinycc.py

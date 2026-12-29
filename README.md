@@ -44,6 +44,10 @@ The [linker guide](experiments/ld/README.md) describes the accepted objects, lim
 
 [Buildchain #5](https://github.com/Mega-DOS/Buildchain/issues/5) uses a [separate stream compiler](experiments/ccstream/README.md), the extended assembler and the ordinary linker. [COPY](experiments/ccstream/copy.c) runs its loop and handles errors in C. The compiler emits the launch and stream routines in the same assembly unit. See the [guest walkthrough](experiments/ccstream/README.md#try-the-guest-build) for the four runs and a source edit that changes every output byte.
 
+## Compare the compilers on LD
+
+[Run the first linker test](experiments/ld-trial/README.md) with the native stream compiler and a host-only TinyCC adaptation. Both emit text for the same AS and LD. Clang provides the reference results in Core.
+
 ## Build a tool-sized program
 
 [Buildchain #4](https://github.com/Mega-DOS/Buildchain/issues/4) separates the amount of zero-filled storage a program requests from the space its files occupy. Save this assembly as `ASSEMBLY`. It requests 512 KiB of zero-filled storage and a 256 KiB stack.
