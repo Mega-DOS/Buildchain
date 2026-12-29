@@ -155,6 +155,29 @@ class CompilerTests(unittest.TestCase):
         self.assertIn(b" subq $272, %rsp", asm)
         self.assertEqual(run(asm)[0], 31)
 
+    def test_boolean_parameters_and_locals(self):
+        source = (b"bool choose(bool yes, unsigned value){bool ready=yes;"
+                  b"if(ready)return value!=0;return false;}"
+                  b"long program_main(void){bool answer=choose(true,7);return answer;}")
+        asm, _, _ = self.translate(source)
+        self.assertEqual(run(asm)[0], 1)
+        for bad in (source.replace(b"bool ready=yes", b"bool ready"),
+                    source.replace(b"bool yes", b"bool yes, bool no, bool a, bool b")):
+            self.assertEqual(self.invoke("cc", bad, 1)[0], b"")
+
+    def test_explicit_void_return(self):
+        source = (b"static void stop(bool early){if(early)return;}"
+                  b"long program_main(void){stop(true);return 7;}")
+        asm, _, _ = self.translate(source)
+        self.assertEqual(run(asm), (7, b"", b""))
+
+    def test_else_if_chain(self):
+        source = (b"long choose(long n){long result=11;if(n==1)result=7;"
+                  b"else if(n==2)result=9;return result;}"
+                  b"long program_main(void){return choose(2);}")
+        asm, _, _ = self.translate(source)
+        self.assertEqual(run(asm)[0], 9)
+
     def test_equal_and_section_layout(self):
         ld = (builder.HERE.parent / "ld/ld.c").read_bytes()
         source = (b"typedef unsigned char uint8_t;static const uint8_t obj[]={46,116,101,120,116,0,0,0};"
@@ -266,13 +289,13 @@ class CompilerTests(unittest.TestCase):
                    b"long have_log(long x);", b"long write_log_byte(void);",
                    b"long read_byte(void) { return 7; }", b"long stream_main(long i) {return i;}",
                    b"long stream_main(void) {long while = 2; return while;}",
-                   b"long stream_main(void) {return 1--2;}", b"x" * (128*1024+1),
+                   b"long stream_main(void) {return 1--2;}", b"x" * (256*1024+1),
                    b"long stream_main(void) {return " + b"("*66 + b"1" + b")"*66 + b";}",
                    COPY + LINEAR, COPY.replace(b"long read_byte(void);", b""),
                    COPY.replace(b"if (status)", b"if (status == )"),
                    COPY.replace(b"return byte;", b"return byte / 2;"),
                    COPY.replace(b"copy read failed", b"bad\\x1b"),
-                   COPY.replace(b"copy read failed", b"X"*2400),
+                   COPY.replace(b"copy read failed", b"X"*5000),
                    COPY.replace(b"byte)", b"byte, long y)"), COPY.replace(b"long status", b"int status")]
         for index, source in enumerate(invalid):
             with self.subTest(index=index):

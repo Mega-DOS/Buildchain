@@ -18,6 +18,7 @@ from build_as import seed
 from tools.build.linkage import _symbols
 
 SPACE = 128 * 1024
+SOURCE_SPACE = 256 * 1024
 HAND = b".text\n.globl program_main\nprogram_main:\n movq $42, %rax\n retq\n"
 CALLER = b"""\
 .text
@@ -379,14 +380,14 @@ done:
                 self.reject(source, reason)
 
     def test_workspace(self):
-        full = HAND + b"#" + b"x" * (SPACE - len(HAND) - 1)
+        full = HAND + b"#" + b"x" * (SOURCE_SPACE - len(HAND) - 1)
         self.assertEqual(self.assemble(full), self.assemble(HAND))
         self.reject(full + b"x", b"input limit")
-        names = b"".join(f"s{i}:\n".encode() for i in range(511))
+        names = b"".join(f"s{i}:\n".encode() for i in range(1023))
         self.assemble(HAND + names + b"retq")
         self.reject(HAND + names + b"x:\nretq", b"symbol limit")
         self.reject(HAND + b"x"*128 + b":\nretq", b"name too long")
-        calls = HAND + b"call program_main\n" * 1024
+        calls = HAND + b"call program_main\n" * 1536
         self.assemble(calls)
         self.reject(calls + b"call program_main", b"fixup limit")
         self.reject(HAND + b".bss\n.zero 524288\n.zero 1", b"section limit")

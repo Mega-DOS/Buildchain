@@ -11,12 +11,15 @@ build:
 test:
 	$(PYTHON) -B experiments/cc65/test_build.py
 
-.PHONY: assembler test-assembler
+.PHONY: assembler test-assembler test-bootstrap-assembler
 assembler:
 	$(PYTHON) -B experiments/as/build_as.py
 
 test-assembler:
 	$(PYTHON) -B experiments/as/test_as.py
+
+test-bootstrap-assembler:
+	$(PYTHON) -B experiments/as/test_bootstrap.py
 
 .PHONY: linker test-linker
 linker:

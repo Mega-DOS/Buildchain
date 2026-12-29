@@ -86,9 +86,15 @@ def run(assembly, source=b"", record=launch(), capacity=65536, log_capacity=512,
                 assert r["%rsp"] <= address(dst) < top
                 stack[address(dst)] = read(src)
         elif op == "movl":
-            index = address(args[0])-base
-            assert 0 <= index <= len(record)-4
-            r[{"%eax": "%rax", "%ecx": "%rcx"}[args[1]]] = unpack_from("<I", record, index)[0]
+            wide = {"%eax": "%rax", "%ecx": "%rcx", "%edx": "%rdx",
+                    "%ebx": "%rbx", "%esp": "%rsp", "%ebp": "%rbp",
+                    "%esi": "%rsi", "%edi": "%rdi"}
+            if args[0].startswith("%"):
+                r[wide[args[1]]] = r[wide[args[0]]] & 0xffffffff
+            else:
+                index = address(args[0])-base
+                assert 0 <= index <= len(record)-4
+                r[wide[args[1]]] = unpack_from("<I", record, index)[0]
         elif op in ("cmpq", "testq"):
             right, left = map(read, args)
             if op == "testq":
@@ -98,8 +104,10 @@ def run(assembly, source=b"", record=launch(), capacity=65536, log_capacity=512,
             r[args[1]] = {"addq": b+a, "subq": b-a, "imulq": b*a}[op]
         elif op == "negq":
             r[args[0]] = -read(args[0])
-        elif op == "setl":
-            r["%al"] = int(left < right)
+        elif op in ("setl", "setle", "setg", "sete", "setne"):
+            r["%al"] = int({"setl": left < right, "setle": left <= right,
+                             "setg": left > right, "sete": left == right,
+                             "setne": left != right}[op])
         elif op == "movzbq":
             r[args[1]] = r["%al"]
         elif op == "pushq":
