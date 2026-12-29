@@ -1,9 +1,9 @@
-# The first linker test
+# Two compiler paths through LD
 
 Can either compiler build the linker that turns its output into a program?
 Both still stop near the top of [LD’s source](../ld/ld.c). Both can compile
-one of its functions, `align`. It rounds a file offset up to the next block
-boundary and leaves an aligned offset alone.
+the `align` function and the three little-endian readers, `u16`, `u32`
+and `u64`. The readers combine individual bytes into a COFF field.
 
 - [Print assembly on the host](#reproduce-on-arm64-macos) with TinyCC.
 - [Run both versions on Q35](https://github.com/Mega-DOS/Core/blob/main/docs/test/ld-trial.md#run-the-trial)
@@ -38,6 +38,32 @@ and a `call align` in the caller. You now have [assembly for AS](../as/README.md
 The [guest trial](https://github.com/Mega-DOS/Core/blob/main/docs/test/ld-trial.md#read-the-results)
 checks the return value.
 
+## Read a COFF field
+
+From the same checkout, ask the adapter to translate all three readers.
+The input below represents eight bytes at an odd offset. The zero at the
+start is padding. The top bit of the last byte must reach bit 63.
+
+```sh
+(
+  printf '%s\n' 'typedef unsigned char uint8_t;' 'typedef unsigned long uint64_t;'
+  printf '%s\n' 'static const uint8_t obj[] = {0,16,50,84,118,152,186,220,254};'
+  sed -n '/^static unsigned u16(/,/^static uint64_t u64(/p' experiments/ld/ld.c
+  printf '%s\n' 'long program_main(void) { return u64(1); }'
+) | .build/ld-trial/md-tcc
+```
+
+Look for `leaq obj(%rip)`, two byte loads in `u16` and a shift by 32 in
+`u64`. The first `u32` result has to survive the second call. TinyCC
+assigns it four bytes at `-12(%rbp)`. A wider store there would overlap
+the argument at `-8(%rbp)`.
+
+[Core’s reader test](https://github.com/Mega-DOS/Core/blob/main/docs/test/coff-reader.md)
+uses a whole object and checks the same value, `0xfedcba9876543210`, in
+the guest. Both paths use a staged read-only array. LD normally fills
+writable storage from its input stream. The section parser and the
+complete linker still need more language and runtime support.
+
 ## What each path does
 
 ### From C to assembly
@@ -54,8 +80,9 @@ determine where to discard the high 32 bits of a register.
 [The TinyCC experiment](https://github.com/Mega-DOS/Buildchain/issues/7)
 keeps the upstream preprocessor, parser, value stack and register allocator
 on the host. [The replacement backend](tinycc.c) emits assembly for
-function entry, return, calls, loads and integer operations. It rejects
-stores, register spills and attempts to encode instructions directly.
+function entry, return, calls, loads and integer operations. It accepts
+four- and eight-byte frame slots and rejects attempts to encode instructions
+directly.
 
 ### From assembly to a running program
 
@@ -118,8 +145,11 @@ the standard include paths. Use a fresh destination and discard it on error.
 The adapter accepts at most 128 KiB of source without embedded NULs.
 Its separate 128 KiB text buffer reserves one byte for the terminator.
 The tested subset uses straight-line integer functions, direct calls,
-a `long program_main(void)` entry and two eight-byte parameter slots.
-The adapter cannot spill registers, emit data sections or generate branches.
+a `long program_main(void)` entry and a fixed 16-byte frame shared by
+parameters and spills. The adapter can emit one static read-only byte
+array from TinyCC’s initialized data and index it through a register.
+Writable globals, general pointers, larger frames and branches remain
+outside the trial.
 It still depends on the host C library, filesystem and generated headers.
 
 ## Source and credits

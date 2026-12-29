@@ -135,6 +135,13 @@ program_main:
             ("popq %rdx", "5a"),
             ("movl %eax, %eax", "89c0"),
             ("movl %edx, %esi", "89d6"),
+            ("movl %eax, -12(%rbp)", "8945f4"),
+            ("movl -12(%rbp), %ecx", "8b4df4"),
+            ("movzbq (%rcx), %rax", "480fb601"),
+            ("movzbq (%rsp), %rsi", "480fb63424"),
+            ("movzbq (%rbp), %rdx", "480fb65500"),
+            ("shlq $32, %rdx", "48c1e220"),
+            ("orq %rdx, %rcx", "4809d1"),
             ("notq %rcx", "48f7d1"),
             ("andq %rcx, %rax", "4821c8"),
             ("jne local", "0f8500000000"),
@@ -145,6 +152,27 @@ program_main:
         data = self.assemble(b".section .text\n.globl f\nf:\n" + text.rstrip().encode())
         expected = bytes.fromhex("".join(code for _, code in cases))
         self.assertEqual(data[100:100+len(expected)], expected)
+
+    def test_read_only_address(self):
+        unit = HAND + b" leaq bytes(%rip), %rcx\n.rdata\nbytes:\n .byte 0\n .byte 255\n"
+        obj = self.assemble(unit)
+        table, = unpack_from("<I", obj, 8)
+        raw, fixup = unpack_from("<II", obj, 40)
+        self.assertEqual(obj[raw+8:raw+17], bytes.fromhex("488d0d 00000000 00ff"))
+        self.assertEqual(unpack_from("<IIH", obj, fixup), (11, 1, 4))
+        self.assertEqual(unpack_from("<8sIhHBB", obj, table+18), (b"bytes\0\0\0", 0, 2, 0, 3, 0))
+        for tail, reason in (
+                (b"leaq program_main(%rip), %rcx", b".rdata address"),
+                (b"leaq x(%rax), %rcx", b"name(%rip)"),
+                (b"leaq x(%rip), %rax\n.data\nx:\n.quad 0", b".rdata address"),
+                (b"shlq $64, %rax", b"out of range"),
+                (b"movl %edx, (%rsp)", b"invalid operands"),
+                (b"movl %edx, (%rdi)", b"invalid operands"),
+                (b".rdata\n.byte 256", b"out of range"),
+                (b".rdata\n.byte -1", b"out of range"),
+                (b".byte 0", b"misplaced directive")):
+            with self.subTest(tail=tail):
+                self.reject(HAND + tail, reason)
 
     def test_stream_forms(self):
         source = b"""\

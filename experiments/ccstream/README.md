@@ -108,7 +108,7 @@ Use the [original arithmetic subset](../../README.md#scope) plus braced
 with a return. Use ASCII names starting with a letter, up to 127 characters.
 Diagnostic literals accept printable ASCII and the escapes `\r`, `\n`,
 `\\` and `\"`. Use LF or CRLF without line continuations. CC does not
-handle preprocessing, general pointers, arrays, general strings or `else`.
+handle preprocessing, general pointers, writable arrays, general strings or `else`.
 
 ### Integer expressions
 
@@ -117,11 +117,26 @@ a 32-bit offset on a 64-bit CPU. CC accepts `static` functions, `long` or
 `unsigned` results and up to two parameters of either type. Entry points
 and stream declarations keep their original types. Locals require `long`.
 
-Unsigned arithmetic wraps at 32 bits. A [32-bit register write](../as/README.md#accepted-text)
+Arithmetic on `unsigned int` wraps at 32 bits. A [32-bit register write](../as/README.md#accepted-text)
 clears the high half before the caller uses the result as a `long`.
 The operators `~` and `&` form bit masks. A signed `long` can represent
 every `unsigned` value on this target. CC rejects `<` when the common
 operand type is unsigned. Avoid signed overflow and unbounded recursion.
+
+### Read a byte array
+
+The [COFF trial](../ld-trial/README.md#read-a-coff-field) supplies two
+leading declarations, `typedef unsigned char uint8_t;` and
+`typedef unsigned long uint64_t;`. Use one `static const uint8_t name[]`
+with a nonempty brace list of decimal bytes. The compiler emits the
+initializer into read-only storage. Keep every index in bounds. There
+is no runtime bounds check.
+
+Indexing promotes each byte to `int`. The left shift accepts a single
+decimal count below the promoted left operand’s width. It binds more
+tightly than bitwise OR. LD casts the upper half of an eight-byte value
+to `uint64_t` **before** shifting by 32. CC supports this cast and
+`uint64_t` results. The narrower reader still returns `unsigned`.
 
 ### Storage and exit status
 
@@ -148,6 +163,6 @@ A [small model](model.py) interprets the COPY assembly to vary record
 lengths, grant order, handles and trap responses on an Arm host.
 [Core #75](https://github.com/Mega-DOS/Core/issues/75) runs COPY on Q35.
 [Core #76](https://github.com/Mega-DOS/Core/issues/76) checks the integer
-operations on a function from LD.
+operations on alignment and the three little-endian readers from LD.
 
 *Co-authored by Mega-DOS contributors and OpenAI Codex.*

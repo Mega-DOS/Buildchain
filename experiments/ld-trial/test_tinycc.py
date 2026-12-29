@@ -32,6 +32,27 @@ class TinyCCTests(unittest.TestCase):
         self.assertIn(b" notq ", asm)
         self.assertIn(b" movl %eax, %eax", asm)
 
+    def test_readers_and_spills(self):
+        lines = (HERE.parent / "ld/ld.c").read_bytes().splitlines(keepends=True)
+        readers = b"".join(line for line in lines if line.startswith(
+            (b"static unsigned u16(", b"static unsigned u32(", b"static uint64_t u64(")))
+        data = b"static const uint8_t obj[] = {16,50,84,118,152,186,220,254};\n"
+        source = (b"typedef unsigned char uint8_t; typedef unsigned long uint64_t;\n" +
+                  data + readers + b"long program_main(void) { return u64(0); }\n")
+        asm = subprocess.check_output([self.compiler], input=source)
+        self.assertEqual(asm.count(b".rdata\nobj:\n"), 1)
+        self.assertEqual(asm.count(b" leaq obj(%rip)"), 2)
+        self.assertEqual(asm.count(b" movl %eax, -12(%rbp)"), 2)
+        self.assertIn(b" shlq $32,", asm)
+        self.assertIn(b" .byte 254\n", asm)
+        for bad in (source.replace(b"const ", b""), source.replace(b"static const", b"const"),
+                    source.replace(data, data + data.replace(b"obj", b"other")),
+                    source.replace(b"<< 8", b"<< i"), source.replace(b"u64(0)", b"u64(0) +")):
+            with self.subTest(source=bad):
+                p = subprocess.run([self.compiler], input=bad, capture_output=True)
+                self.assertEqual(p.returncode, 1, p.stderr)
+                self.assertEqual(p.stdout, b"")
+
     def test_no_partial_output(self):
         for source in (b"long program_main(void) { return 1; } garbage",
                        b"int unused; long program_main(void) { return 1; }",

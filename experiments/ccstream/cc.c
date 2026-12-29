@@ -9,7 +9,9 @@ static char arena[SPACE]; // source followed by staged assembly, monotonically a
 static unsigned end, pos, used, nlocal, nfunc, labels, depth;
 static unsigned line = 1;
 static struct name locals[32], funcs[32];
-enum type { INT, UINT, LONG };
+enum type { INT, UINT, LONG, U64 };
+static bool byte_type, wide_type;
+static struct name array;
 struct signature { enum type result, args[2]; unsigned count; };
 static struct signature signatures[32];
 static enum type types[32];
@@ -152,6 +154,8 @@ static struct name ident(void) {
         "thread_local", "true", "typedef", "typeof", "typeof_unqual", "union", "unsigned",
         "void", "volatile", "while", "alignas", "alignof", "diagnose"
     };
+    if ((byte_type && named(id, "uint8_t")) || (wide_type && named(id, "uint64_t")))
+        fail("type name as identifier");
     if (id.len && arena[start] == '_') fail("leading underscore unsupported");
     for (unsigned i = 0; i < sizeof reserved / sizeof *reserved; ++i)
         if (named(id, reserved[i])) fail("reserved name");
@@ -174,7 +178,8 @@ static void slot(int i) {
     emit("-"); number(8u * (i+1), false); emit("(%rbp)");
 }
 static void define(struct name id, enum type type) {
-    if (nlocal == 32 || lookup(id, locals, nlocal) >= 0 || lookup(id, funcs, nfunc) >= 0)
+    if (nlocal == 32 || lookup(id, &array, 1) >= 0 ||
+        lookup(id, locals, nlocal) >= 0 || lookup(id, funcs, nfunc) >= 0)
         fail("duplicate name, shadowing, or local limit");
     else {
         types[nlocal] = type;
@@ -210,33 +215,51 @@ static enum type call(struct name id) {
     convert(fn->result);
     return fn->result;
 }
+static unsigned decimal(void) {
+    if (!digit(peek())) { fail("expected decimal constant"); return 0; }
+    unsigned value = 0, start = pos;
+    while (pos < end && digit(arena[pos])) {
+        if (value > 99999999 || (pos != start && arena[start] == '0')) {
+            fail("expected small decimal constant"); return 0;
+        }
+        value = value * 10 + arena[pos++] - '0';
+    }
+    return value;
+}
 static enum type primary(void) {
     if (take('(')) {
+        if (wide_type && keyword("uint64_t")) {
+            need(')');
+            expr(7); // Unsigned int already occupies a zero-extended register.
+            return U64;
+        }
         enum type type = expr(1);
         need(')');
         return type;
     }
     char c = peek();
     if (take('-') || take('~')) {
-        enum type type = expr(5);
+        enum type type = expr(7);
         emit(c == '-' ? " negq %rax\n" : " notq %rax\n");
         convert(type);
         return type;
     }
     if (digit(peek())) {
-        unsigned value = 0, start = pos;
-        while (pos < end && digit(arena[pos])) {
-            if (value > 99999999 || (pos != start && arena[start] == '0')) {
-                fail("expected small decimal constant"); return INT;
-            }
-            value = value * 10 + arena[pos++] - '0';
-        }
+        unsigned value = decimal();
         emit(" movq $"); number(value, false); emit(", %rax\n");
         return INT;
     }
     if (letter(peek())) {
         struct name id = ident();
         if (take('(')) return call(id);
+        if (take('[')) {
+            if (lookup(id, &array, 1) < 0) fail("unknown byte array");
+            expr(1);
+            need(']');
+            emit(" leaq "); symbol(id); emit("(%rip), %rcx\n");
+            emit(" addq %rcx, %rax\n movzbq (%rax), %rax\n");
+            return INT; // unsigned char promotes to int before the shift
+        }
         int i = lookup(id, locals, nlocal);
         if (i < 0) { fail("undeclared local"); return INT; }
         emit(" movq "); slot(i); emit(", %rax\n");
@@ -251,22 +274,37 @@ static enum type expr(unsigned min) {
     enum type left = primary();
     while (!error) {
         char c = peek();
-        unsigned priority = c == '&' ? 1 : c == '<' ? 2 :
-                            (c == '+' || c == '-') ? 3 : c == '*' ? 4 : 0;
+        bool shift = c == '<' && pos+1 < end && arena[pos+1] == '<';
+        unsigned priority = c == '|' ? 1 : c == '&' ? 2 : shift ? 4 : c == '<' ? 3 :
+                            (c == '+' || c == '-') ? 5 : c == '*' ? 6 : 0;
         if (priority < min) break;
         ++pos;
+        if (shift) {
+            ++pos;
+            unsigned count = decimal();
+            // The shift takes the promoted left type. A literal is the
+            // complete right operand here, so reject e.g. x << 1 + 2.
+            char next = peek();
+            if (next == '+' || next == '-' || next == '*' ||
+                count >= (left == LONG || left == U64 ? 64u : 32u))
+                fail("expected in-range literal shift");
+            emit(" shlq $"); number(count, false); emit(", %rax\n");
+            convert(left);
+            continue;
+        }
         emit(" subq $16, %rsp\n movq %rax, (%rsp)\n");
         enum type right = expr(priority + 1);
         // LP64 long represents every value of unsigned int.
         if (right > left) left = right;
         emit(" movq %rax, %rcx\n movq (%rsp), %rax\n addq $16, %rsp\n");
         if (c == '<') {
-            if (left == UINT) fail("unsigned comparison unsupported");
+            if (left == UINT || left == U64) fail("unsigned comparison unsupported");
             emit(" cmpq %rcx, %rax\n setl %al\n movzbq %al, %rax\n");
             left = INT;
         } else {
             emit(c == '+' ? " addq %rcx, %rax\n" : c == '-' ? " subq %rcx, %rax\n" :
-                 c == '&' ? " andq %rcx, %rax\n" : " imulq %rcx, %rax\n");
+                 c == '|' ? " orq %rcx, %rax\n" : c == '&' ? " andq %rcx, %rax\n" :
+                 " imulq %rcx, %rax\n");
             convert(left);
         }
     }
@@ -331,7 +369,35 @@ static void statements(void) {
     if (depth == 1 && !returned) fail("expected final return");
     --depth;
 }
-static void function(void) {
+// Bound the declaration grammar to the two LP64 aliases used by LD
+// and one unsized array. The initializer determines its exact extent.
+static void byte_array(void) {
+    if (!byte_type || !keyword("uint8_t") || array.len) { fail("expected one byte array"); return; }
+    array = ident();
+    if (lookup(array, funcs, nfunc) >= 0) fail("duplicate name");
+    need('['); need(']'); need('='); need('{');
+    emit(".rdata\n"); symbol(array); emit(":\n");
+    do {
+        unsigned value = decimal();
+        if (value > 255) fail("byte out of range");
+        emit(" .byte "); number(value, false); emit("\n");
+    } while (take(','));
+    need('}'); need(';');
+    emit(".text\n");
+}
+static void declaration(void) {
+    if (keyword("typedef")) {
+        if (nfunc || array.len || !keyword("unsigned")) fail("expected leading unsigned typedef");
+        if (!byte_type && keyword("char")) {
+            if (!keyword("uint8_t")) fail("expected uint8_t");
+            byte_type = true;
+        } else if (!wide_type && keyword("long")) {
+            if (!keyword("uint64_t")) fail("expected uint64_t");
+            wide_type = true;
+        } else fail("unsupported typedef");
+        need(';');
+        return;
+    }
     if (keyword("void")) {
         if (!keyword("diagnose") || diagnostic_declared) fail("expected diagnose declaration");
         need('(');
@@ -341,10 +407,11 @@ static void function(void) {
         return;
     }
     bool local = keyword("static");
-    enum type result = keyword("unsigned") ? UINT : LONG;
+    if (local && keyword("const")) { byte_array(); return; }
+    enum type result = keyword("unsigned") ? UINT : wide_type && keyword("uint64_t") ? U64 : LONG;
     if (result == LONG && !keyword("long")) { fail("expected long or unsigned function"); return; }
     struct name name = ident();
-    if (nfunc == 32 || lookup(name, funcs, nfunc) >= 0) {
+    if (nfunc == 32 || lookup(name, &array, 1) >= 0 || lookup(name, funcs, nfunc) >= 0) {
         fail("duplicate function or function limit"); return;
     }
     need('(');
@@ -473,7 +540,7 @@ uint64_t program_main(const struct launch *record, size_t length) {
     end = used;
     if (!error) check_lines();
     emit(".text\n");
-    while (peek()) function();
+    while (peek()) declaration();
     if (stream_entry) runtime();
     else if (imports || !ordinary_entry) fail("missing entry or stream_main required");
     if (!error && !write_bytes(s.output, arena + end, used - end)) fail("output full");

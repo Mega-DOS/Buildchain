@@ -23,7 +23,7 @@ struct symbol {
     unsigned section, value, index;
     bool global, external, addressed;
 };
-struct fixup { unsigned section, offset, symbol, at; };
+struct fixup { unsigned section, offset, symbol, at; bool address; };
 static struct symbol symbols[SYMBOLS];
 static struct fixup fixups[FIXUPS];
 static unsigned symbol_count, fixup_count;
@@ -123,14 +123,13 @@ static void emit(uint64_t value, unsigned width) {
 
 // Calls and branches use near displacements. Every pointer in initialized data
 // needs a linker symbol, even if its target has local linkage.
-static void reference(void) {
-    struct token name = word();
+static void reference(struct token name, bool address) {
     if (error) return;
     if (!writing) {
         if (fixup_count == FIXUPS) { fail(name.at, "fixup limit"); return; }
         unsigned id = intern(name);
-        fixups[fixup_count++] = (struct fixup){current, sections[current].cursor, id, name.at};
-        if (current != TEXT) symbols[id].addressed = true;
+        fixups[fixup_count++] = (struct fixup){current, sections[current].cursor, id, name.at, address};
+        if (address) symbols[id].addressed = true;
     }
     if (current == TEXT) emit(0, 4);
     else {
@@ -203,25 +202,57 @@ static void instruction(struct token op) {
     if (branch || is(op, "call") || is(op, "callq") || is(op, "jmp")) {
         if (branch) emit(branch, 2);
         else emit(is(op, "jmp") ? 0xe9 : 0xe8, 1);
-        reference();
+        reference(word(), false);
+        return;
+    }
+    if (is(op, "leaq")) {
+        // RIP points just past the four-byte displacement. LD already
+        // computes this REL32 distance once it has placed .rdata.
+        struct token name = word();
+        if (!take('(') || !take('%') || !is(word(), "rip") || !take(')') ||
+            !take(',') || !take('%')) { fail(pos, "expected name(%rip), register"); return; }
+        unsigned dst = reg64(word());
+        emit(0x8d48, 2);
+        emit(5 | (dst << 3), 1);
+        reference(name, true);
+        return;
+    }
+    if (is(op, "shlq")) {
+        if (!take('$')) { fail(pos, "expected shift count"); return; }
+        unsigned count = number(63, 0);
+        if (!take(',') || !take('%')) { fail(pos, "expected register"); return; }
+        unsigned dst = reg64(word());
+        emit(0xc148, 2);
+        emit(0xe0 | dst, 1);
+        emit(count, 1);
+        return;
+    }
+    if (is(op, "movzbq") && take('(')) {
+        if (!take('%')) { fail(pos, "expected register"); return; }
+        unsigned base = reg64(word());
+        if (!take(')') || !take(',') || !take('%')) { fail(pos, "expected ), register"); return; }
+        unsigned dst = reg64(word());
+        emit(0xb60f48, 3);
+        modrm(dst, (struct operand){SLOT, base, 0});
         return;
     }
     if (is(op, "movl") && peek() == '%') {
         unsigned src = reg32();
         if (!take(',')) fail(pos, "expected ','");
-        unsigned dst = reg32();
+        struct operand dst = peek() == '%' ? (struct operand){REG, reg32(), 0} : operand();
+        if (dst.kind != REG && (dst.kind != SLOT || dst.reg != 5)) fail(op.at, "invalid operands");
         emit(0x89, 1);
-        modrm(src, (struct operand){REG, dst, 0});
+        modrm(src, dst);
         return;
     }
-    if (is(op, "notq") || is(op, "andq")) {
+    if (is(op, "notq") || is(op, "andq") || is(op, "orq")) {
         struct operand a = operand();
         if (a.kind != REG) { fail(op.at, "expected register"); return; }
         if (is(op, "notq")) { emit(0xf748, 2); modrm(2, a); return; }
         if (!take(',')) { fail(pos, "expected ','"); return; }
         struct operand b = operand();
         if (b.kind != REG) { fail(op.at, "expected register"); return; }
-        emit(0x2148, 2);
+        emit(is(op, "andq") ? 0x2148 : 0x0948, 2);
         modrm(a.reg, b);
         return;
     }
@@ -244,6 +275,12 @@ static void instruction(struct token op) {
     struct operand src = operand();
     if (!take(',')) { fail(pos, "expected ','"); return; }
     if (field) {
+        if (src.kind == SLOT && src.reg == 5) {
+            unsigned dst = reg32();
+            emit(0x8b, 1);
+            modrm(dst, src);
+            return;
+        }
         // The 32-bit load clears the high half and reads only one record field.
         if (!take('%')) { fail(op.at, "invalid operands"); return; }
         struct token dst = word();
@@ -325,8 +362,10 @@ static void statement(void) {
     } else if (is(op, ".zero") && current >= RDATA && current <= BSS) {
         unsigned n = (unsigned)number(section_limit(), 0);
         emit(0, n);
+    } else if (is(op, ".byte") && current == RDATA) {
+        emit(number(255, 0), 1);
     } else if (is(op, ".quad") && (current == RDATA || current == DATA)) {
-        if (letter(peek())) reference();
+        if (letter(peek())) reference(word(), true);
         else emit(number(UINT64_MAX, UINT64_C(1) << 63), 8);
     } else if (source[op.at] == '.') fail(op.at, "unknown or misplaced directive");
     else instruction(op);
@@ -351,7 +390,7 @@ static bool needs_coff_symbol(const struct symbol *s) {
 // Size and emit the same set of relocations. A branch to a local
 // text label is the only fixup the assembler resolves on its own.
 static bool needs_relocation(unsigned section, const struct symbol *target) {
-    return section != TEXT || target->external || target->global;
+    return section != TEXT || target->section != TEXT || target->global;
 }
 
 static unsigned layout(void) {
@@ -379,7 +418,9 @@ static unsigned layout(void) {
     for (unsigned i = 0; i < fixup_count; ++i) {
         struct fixup *p = &fixups[i];
         struct symbol *s = &symbols[p->symbol];
-        if (p->section == TEXT && !s->external && s->section != TEXT)
+        if (p->section == TEXT && p->address && s->section != RDATA)
+            fail(p->at, "expected .rdata address");
+        if (!p->address && !s->external && s->section != TEXT)
             fail(p->at, "branch target outside .text");
         if (needs_relocation(p->section, s)) {
             ++sections[p->section].relocations;

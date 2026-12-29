@@ -99,6 +99,28 @@ class CompilerTests(unittest.TestCase):
                     b"long f(long x, long y, long z)"]:
             self.assertEqual(self.invoke("cc", bad + b"{return 1;}", 1)[0], b"")
 
+    def test_little_endian_reads(self):
+        lines = (builder.HERE.parent / "ld/ld.c").read_bytes().splitlines(keepends=True)
+        readers = b"".join(line for line in lines if line.startswith(
+            (b"static unsigned u16(", b"static unsigned u32(", b"static uint64_t u64(")))
+        types = b"typedef unsigned char uint8_t; typedef unsigned long uint64_t;\n"
+        data = b"static const uint8_t obj[] = {16,50,84,118,152,186,220,254};\n"
+        main = b"long program_main(void) { return u64(0); }\n"
+        source = types + data + readers + main
+        asm, obj, exe = self.translate(source)
+        self.assertIn(b" leaq obj(%rip)", asm)
+        self.assertIn(b" shlq $32,", asm)
+        self.assertIn(bytes.fromhex("1032547698badcfe"), obj)
+        self.assertNotEqual(exe, self.translate(source.replace(b"254", b"126"))[2])
+        for bad in (data + readers + main, types + data + data + readers + main,
+                    source.replace(b"254", b"256"), source.replace(b"{16,", b"{,"),
+                    source.replace(b"char", b"char long"), source.replace(b"obj[i]", b"other[i]"),
+                    source.replace(b" << 16", b" << 32"), source.replace(b"<< 32", b"<< 64"),
+                    source.replace(b"<< 8", b"<< i"), source.replace(b"<< 8", b"<< 8+1"),
+                    source.replace(b"|", b"||"), source.replace(b"u64(0)", b"u64(0) < 1")):
+            with self.subTest(source=bad):
+                self.assertEqual(self.invoke("cc", bad, 1)[0], b"")
+
     def test_grants_and_record_bounds(self):
         asm = self.translate()[0]
         self.assertEqual(run(asm, record=launch((GRANTS[0], GRANTS[2]))),
