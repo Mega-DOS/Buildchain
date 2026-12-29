@@ -74,7 +74,7 @@ On success LD exits 0 and writes `linked` followed by CRLF. Then `run PROGRAM` s
 
 ## Limits and checks
 
-One invocation has a 128 KiB object buffer, a 132 KiB image buffer and a 256 KiB stack. Code and initialized sections each have a 128 KiB limit. The independent 512 KiB limit on .bss bounds the virtual extent before page rounding. The object can have at most 256 symbols, 127 bytes per name and 1,024 relocations in all. LD validates the stack reservation. Measuring actual usage and choosing a sufficient budget remain the author’s responsibility. Multiple objects, libraries, restricted builds, a [permanent ABI](https://github.com/Mega-DOS/Design/issues/23) and native rebuilding of the tools remain future work.
+One invocation has a 128 KiB object buffer, a 132 KiB image buffer and a 256 KiB stack. Code and initialized sections each have a 128 KiB limit. The independent 768 KiB limit on .bss bounds the virtual extent before page rounding. The object can have at most 1,024 symbols, 127 bytes per name and 4,096 relocations in all. LD validates the stack reservation. Measuring actual usage and choosing a sufficient budget remain the author’s responsibility. Multiple objects, libraries, restricted builds, a [permanent ABI](https://github.com/Mega-DOS/Design/issues/23) and native rebuilding of the tools remain future work.
 
 [Host tests](test_ld.py) compare complete images with Core's writer using independently packed objects, precomputed patches and real AS output. The [stream harness](../as/host_streams.c) splits reads and limits each output independently. The low fixed image base makes the ADDR64 upper endpoint unreachable in an ordinary link. A [direct test](test_limits.c) exercises that endpoint and one beyond it.
 

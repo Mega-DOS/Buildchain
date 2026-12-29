@@ -214,7 +214,7 @@ input sizes and final publication remain outside the staged program.
 
 ### Storage and exit status
 
-CC accepts 64 function names including the integer stream routines.
+CC accepts 128 function names including the integer stream routines.
 Each function can have up to 32 locals including parameters. While emitting
 a function, CC tracks the most slots needed at once for locals, pending
 arguments and expression temporaries. It then patches the prologue with
@@ -222,7 +222,7 @@ that many eight-byte slots rounded up to 16 bytes. A function needing no
 slots keeps just its saved frame pointer and return address. Adding a
 small literal to an integer uses an immediate instruction. CC allows 64
 nested statement and expression levels. Source and assembly share
-256 KiB. CC reserves a 256 KiB stack and samples it during parsing.
+496 KiB. CC reserves a 256 KiB stack and samples it during parsing.
 A generated program gets the [default stack](../ld/README.md#input-and-output).
 A sample does not establish maximum use.
 
@@ -234,6 +234,25 @@ A sample does not establish maximum use.
 
 CC stages the translation before writing. A short write can leave a
 prefix. Discard incomplete assembly and retry with fresh destinations.
+
+## Bootstrap replacement
+
+[`bootstrap.c`](bootstrap.c) is the complete preprocessing-free replacement
+compiler. Seed CC translates it, seed AS assembles it and seed LD links it.
+The resulting compiler can rebuild that same source, the complete AS and LD
+sources, and an independent C program without a host include, helper object or
+source splice.
+
+```sh
+make test-bootstrap-compiler MD_CORE=../Core-cc65
+```
+
+The native reference test exercises both the seed chain and the replacement
+compiler. It assembles and links every generated translation unit, checks the
+496 KiB arena and artifact bounds, verifies failed publication and retries,
+and compiles a separate program returning 29. This is reference evidence;
+[Core #85](https://github.com/Mega-DOS/Core/issues/85) drops all three seeds,
+uses the rebuilt CC, AS and LD together, and runs that second program.
 
 ### Checks
 

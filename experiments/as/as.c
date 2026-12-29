@@ -2,9 +2,9 @@
 // Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 #include "streams.h"
 
-enum { SOURCE_SPACE = 256 * 1024, OBJECT_SPACE = 128 * 1024,
-       BSS_LIMIT = 512 * 1024, STACK_LIMIT = 256 * 1024,
-       SYMBOLS = 1024, FIXUPS = 1536 };
+enum { SOURCE_SPACE = 448 * 1024, OBJECT_SPACE = 128 * 1024,
+       BSS_LIMIT = 768 * 1024, STACK_LIMIT = 256 * 1024,
+       SYMBOLS = 2048, FIXUPS = 4096 };
 enum section_id { NONE, TEXT, RDATA, DATA, BSS, STACK, ABI };
 struct section {
     char name[9]; // Eight COFF bytes plus a local terminator.

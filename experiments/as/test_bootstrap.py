@@ -111,10 +111,10 @@ class BootstrapAssemblerTests(unittest.TestCase):
         output, log = self.invoke("bootstrap", SECOND, 16*1024, 4096, 1, 1)
         self.assertEqual(output, b"")
         self.assertEqual(log, b"line 1, column 2: read failed\r\n")
-        output, log = self.invoke("bootstrap", b"x" * (256*1024+1),
+        output, log = self.invoke("bootstrap", b"x" * (448*1024+1),
                                   16*1024, status=1)
         self.assertEqual(output, b"")
-        self.assertEqual(log, b"line 1, column 262145: input limit\r\n")
+        self.assertEqual(log, b"line 1, column 458753: input limit\r\n")
 
         malformed = SECOND.replace(b"retq", b"nope")
         self.assertEqual(self.invoke("bootstrap", malformed, 16*1024, status=1),

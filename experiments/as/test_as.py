@@ -18,7 +18,7 @@ from build_as import seed
 from tools.build.linkage import _symbols
 
 SPACE = 128 * 1024
-SOURCE_SPACE = 256 * 1024
+SOURCE_SPACE = 448 * 1024
 HAND = b".text\n.globl program_main\nprogram_main:\n movq $42, %rax\n retq\n"
 CALLER = b"""\
 .text
@@ -383,15 +383,15 @@ done:
         full = HAND + b"#" + b"x" * (SOURCE_SPACE - len(HAND) - 1)
         self.assertEqual(self.assemble(full), self.assemble(HAND))
         self.reject(full + b"x", b"input limit")
-        names = b"".join(f"s{i}:\n".encode() for i in range(1023))
+        names = b"".join(f"s{i}:\n".encode() for i in range(2047))
         self.assemble(HAND + names + b"retq")
         self.reject(HAND + names + b"x:\nretq", b"symbol limit")
         self.reject(HAND + b"x"*128 + b":\nretq", b"name too long")
-        calls = HAND + b"call program_main\n" * 1536
+        calls = HAND + b"call program_main\n" * 4096
         self.assemble(calls)
         self.reject(calls + b"call program_main", b"fixup limit")
-        self.reject(HAND + b".bss\n.zero 524288\n.zero 1", b"section limit")
-        self.reject(HAND + b".bss\n.zero 524289", b"integer out of range")
+        self.reject(HAND + b".bss\n.zero 786432\n.zero 1", b"section limit")
+        self.reject(HAND + b".bss\n.zero 786433", b"integer out of range")
         self.reject(HAND + b".bss\n.zero 4294967296", b"integer out of range")
         for section in (b".data", b".rdata"):
             self.reject(HAND + section + b"\n.zero 131072\n.zero 1", b"section limit")
@@ -399,7 +399,7 @@ done:
         self.assertEqual(len(self.assemble(b".data\n.globl x\nx:\n.zero 130934")), SPACE)
         self.reject(b".data\n.globl x\nx:\n.zero 130935", b"object limit")
         # The stack request costs one 40-byte row and eight bytes of data.
-        prelude = b".stack 4096\n.bss\n.zero 524288\n.data\n.globl x\nx:\n.zero "
+        prelude = b".stack 4096\n.bss\n.zero 786432\n.data\n.globl x\nx:\n.zero "
         self.assertEqual(len(self.assemble(prelude + b"130846")), SPACE)
         self.reject(prelude + b"130847", b"object limit")
 
