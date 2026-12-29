@@ -174,6 +174,35 @@ class CompilerTests(unittest.TestCase):
         self.assertIn(b" movslq %eax, %rax", asm)
         self.assertEqual(run(asm)[0], 29)
 
+    def test_byte_promotions_and_wide_logical_operators(self):
+        cases = (
+            (b"typedef unsigned char uint8_t;long program_main(void){"
+             b"uint8_t a=1;uint8_t b=2;return a-b;}", -1),
+            (b"typedef unsigned char uint8_t;long program_main(void){"
+             b"uint8_t a=255;uint8_t b=1;return a+b;}", 256),
+            (b"typedef unsigned char uint8_t;long program_main(void){"
+             b"uint8_t a=255;return a+1;}", 256),
+            (b"typedef unsigned char uint8_t;long program_main(void){"
+             b"uint8_t a=255;return a<<1;}", 510),
+            (b"typedef unsigned char uint8_t;long program_main(void){"
+             b"uint8_t a=0;return ~a;}", -1),
+            (b"typedef unsigned long uint64_t;long program_main(void){"
+             b"uint64_t flags=(uint64_t)1<<63;return flags&&1;}", 1),
+            (b"typedef unsigned long uint64_t;long program_main(void){"
+             b"uint64_t flags=(uint64_t)1<<63;return flags||0;}", 1),
+        )
+        compiler = seed.PORT.cpu.compiler()[0]
+        for index, (source, expected) in enumerate(cases):
+            with self.subTest(expected=expected, source=source):
+                reference = self.work / f"integer-reference-{index}"
+                check = f"int main(void){{return program_main()=={expected}?0:1;}}".encode()
+                subprocess.run([compiler, "-std=c23", "-Wall", "-Wextra", "-Werror",
+                                "-O2", "-x", "c", "-", "-o", reference],
+                               input=source + check, check=True)
+                subprocess.run([reference], check=True)
+                assembly, _, _ = self.translate(source)
+                self.assertEqual(run(assembly)[0], expected)
+
     def test_explicit_void_return(self):
         source = (b"static void stop(bool early){if(early)return;}"
                   b"long program_main(void){stop(true);return 7;}")

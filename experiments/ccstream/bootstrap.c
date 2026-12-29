@@ -347,7 +347,7 @@ static void signature_define(unsigned function) {
 static void convert(unsigned type) {
     if (type == BYTE) emit(" movzbq %al, %rax\n");
     else if (type == INT) emit(" movslq %eax, %rax\n");
-    else if (type == UINT || type == BOOL) emit(" movl %eax, %eax\n");
+    else if (type == UINT) emit(" movl %eax, %eax\n");
     if (type == BOOL) emit(" testq %rax, %rax\n setne %al\n movzbq %al, %rax\n");
 }
 static void assign(unsigned dst, unsigned src) {
@@ -799,7 +799,7 @@ static unsigned primary(void) {
     if (take('-') || take('~')) {
         unsigned type = expr(11);
         if (type >= BYTES) fail("unsupported unary pointer operation");
-        if (type == BOOL) type = INT;
+        if (type <= BYTE) type = INT;
         emit(c == '-' ? " negq %rax\n" : " notq %rax\n");
         convert(type);
         return type;
@@ -936,7 +936,7 @@ static unsigned binary(unsigned c, unsigned left, unsigned right) {
           (left == right || left == NIL || right == NIL)))
         fail("unsupported pointer operation");
     unsigned result = left > right ? left : right;
-    if (result == BOOL) result = INT;
+    if (result <= BYTE) result = INT;
     if (result == UINT && right != UINT) convert(UINT);
     emit(" movq %rax, %rcx\n"); restore("%rax");
     if (c == '+' && left == U64PTR && right < BYTES) emit(" shlq $3, %rcx\n");
@@ -989,6 +989,7 @@ static unsigned expr(unsigned min) {
                     if (left < BYTES && right < BYTES) left = left > right ? left : right;
                     else fail("incompatible conditional arms");
                 }
+                if (left <= BYTE) left = INT;
             }
             depth = depth - 1;
             return left;
@@ -1008,6 +1009,7 @@ static unsigned expr(unsigned min) {
         } else if (priority == 8) {
             pos += 1;
             if (left >= BYTES) fail("shift of pointer");
+            if (left <= BYTE) left = INT;
             if (digit(peek())) {
                 unsigned count = term();
                 bool ignored = keyword("u");
@@ -1031,6 +1033,7 @@ static unsigned expr(unsigned min) {
         } else if (c == '%' && left < BYTES && digit(peek())) {
             unsigned divisor = term();
             if (!divisor || (divisor & (divisor-1))) fail("expected power-of-two remainder");
+            if (left <= BYTE) left = INT;
             emit(" movq $"); number(divisor-1, false); emit(", %rcx\n andq %rcx, %rax\n");
             convert(left);
         } else if ((c == '+' || c == '-') && left < BYTES && digit(peek())) {
@@ -1039,7 +1042,7 @@ static unsigned expr(unsigned min) {
             unsigned value = decimal();
             if (peek() != '*' && peek() != '/') {
                 emit(c == '+' ? " addq $" : " subq $"); number(value, false); emit(", %rax\n");
-                if (left == BOOL) left = INT;
+                if (left <= BYTE) left = INT;
                 convert(left);
             } else {
                 pos = start;

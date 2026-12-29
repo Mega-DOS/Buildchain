@@ -142,6 +142,9 @@ decimal count below the promoted left operand’s width. It binds more
 tightly than bitwise OR. LD casts the upper half of an eight-byte value
 to `uint64_t` **before** shifting by 32. CC supports this cast and
 `uint64_t` results. The narrower reader still returns `unsigned`.
+Local `uint8_t` and `bool` operands likewise promote to `int` before unary,
+binary, shift and conditional arithmetic. Logical conversion tests the full
+64-bit value before producing zero or one.
 
 ### Compare section names
 
@@ -255,6 +258,9 @@ compiler. It assembles and links every generated translation unit, checks the
 and compiles a separate program returning 29. This is reference evidence;
 [Core #85](https://github.com/Mega-DOS/Core/issues/85) drops all three seeds,
 uses the rebuilt CC, AS and LD together, and runs that second program.
+The self-build checks reserve at least 16 KiB after the seed translation and
+24 KiB after the replacement translation so source growth cannot silently
+consume the arena boundary.
 
 ### Checks
 

@@ -634,7 +634,7 @@ static enum type primary(void) {
     if (take('-') || take('~')) {
         enum type type = expr(11);
         if (type >= BYTES) fail("unsupported unary pointer operation");
-        if (type == BOOL) type = INT;
+        if (type <= BYTE) type = INT;
         emit(c == '-' ? " negq %rax\n" : " notq %rax\n");
         convert(type);
         return type;
@@ -752,7 +752,7 @@ static enum type binary(char c, bool inclusive, enum type left, enum type right)
           (left == right || left == NIL || right == NIL)))
         fail("unsupported pointer operation");
     enum type result = left > right ? left : right;
-    if (result == BOOL) result = INT;
+    if (result <= BYTE) result = INT;
     // Mixed int/unsigned uses the low 32 bits of both operands. Once
     // zero-extended, even UINT_MAX fits a signed 64-bit comparison.
     if (result == UINT && right != UINT) convert(UINT);
@@ -805,6 +805,7 @@ static enum type expr(unsigned min) {
         if (priority == 8) {
             ++pos;
             if (left >= BYTES) fail("shift of pointer");
+            if (left <= BYTE) left = INT;
             if (digit(peek())) {
                 unsigned count = term();
                 keyword("u");
@@ -829,6 +830,7 @@ static enum type expr(unsigned min) {
         if (c == '%' && left < BYTES && digit(peek())) {
             unsigned divisor = term();
             if (!divisor || (divisor & (divisor-1))) fail("expected power-of-two remainder");
+            if (left <= BYTE) left = INT;
             emit(" movq $"); number(divisor-1, false);
             emit(", %rcx\n andq %rcx, %rax\n");
             convert(left);
@@ -840,7 +842,7 @@ static enum type expr(unsigned min) {
             unsigned start = pos, saved_line = line, value = decimal();
             if (peek() != '*' && peek() != '/') {
                 emit(c == '+' ? " addq $" : " subq $"); number(value, false); emit(", %rax\n");
-                if (left == BOOL) left = INT;
+                if (left <= BYTE) left = INT;
                 convert(left);
                 continue;
             }
@@ -865,6 +867,7 @@ static enum type expr(unsigned min) {
             if (left < BYTES && right < BYTES) left = left > right ? left : right;
             else fail("incompatible conditional arms");
         }
+        if (left <= BYTE) left = INT;
     }
     --depth;
     return left;
