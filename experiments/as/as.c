@@ -178,6 +178,17 @@ static void modrm(unsigned field, struct operand rm) {
     if (mode == 1 || mode == 2) emit(rm.value, mode == 1 ? 1 : 4);
 }
 
+// A 32-bit register write zeroes the upper half. Keep these operands
+// separate so movq and the launch-record loads retain their old grammar.
+static unsigned reg32(void) {
+    static const char names[][4] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"};
+    if (!take('%')) fail(pos, "expected 32-bit register");
+    struct token t = word();
+    for (unsigned i = 0; i < 8; ++i) if (is(t, names[i])) return i;
+    fail(t.at, "expected 32-bit register");
+    return 0;
+}
+
 static void instruction(struct token op) {
     if (current != TEXT) { fail(op.at, "instruction outside .text"); return; }
     if (is(op, "retq") || is(op, "ret")) { emit(0xc3, 1); return; }
@@ -193,6 +204,25 @@ static void instruction(struct token op) {
         if (branch) emit(branch, 2);
         else emit(is(op, "jmp") ? 0xe9 : 0xe8, 1);
         reference();
+        return;
+    }
+    if (is(op, "movl") && peek() == '%') {
+        unsigned src = reg32();
+        if (!take(',')) fail(pos, "expected ','");
+        unsigned dst = reg32();
+        emit(0x89, 1);
+        modrm(src, (struct operand){REG, dst, 0});
+        return;
+    }
+    if (is(op, "notq") || is(op, "andq")) {
+        struct operand a = operand();
+        if (a.kind != REG) { fail(op.at, "expected register"); return; }
+        if (is(op, "notq")) { emit(0xf748, 2); modrm(2, a); return; }
+        if (!take(',')) { fail(pos, "expected ','"); return; }
+        struct operand b = operand();
+        if (b.kind != REG) { fail(op.at, "expected register"); return; }
+        emit(0x2148, 2);
+        modrm(a.reg, b);
         return;
     }
     bool mov = is(op, "movq"), add = is(op, "addq"), sub = is(op, "subq");

@@ -50,6 +50,8 @@ In the table, a register means one of `%rax`, `%rcx`, `%rdx`, `%rbx`, `%rsp`, `%
 | --- | --- |
 | `movq` | Register to register, immediate to register, or a register and a stack slot in either order |
 | `movq` for streams | Load `disp(%rbx)` into a register, move an immediate into `%r8` or move `%r8` into a register |
+| `notq`, `andq` | Complement one register or AND two registers |
+| `movl` | Copy between the 32-bit forms of the eight registers, clearing the destination’s high half |
 | `movl` | Load `disp(%rdi)` into `%eax` or `%ecx`, clearing the upper 32 bits |
 | `int` | Only `$129`, the Stage 0 stream interrupt |
 | `addq`, `subq`, `cmpq` | Register or immediate to register |
