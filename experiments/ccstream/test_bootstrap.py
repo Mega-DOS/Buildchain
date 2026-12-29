@@ -14,12 +14,16 @@ import unittest
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import build_cc as builder
+from model import run
 
 SOURCE = HERE / "bootstrap.c"
 HOST = HERE.parent / "ld/bootstrap_host.c"
 ASSEMBLER_SOURCE = HERE.parent / "as/bootstrap.c"
 LINKER_SOURCE = HERE.parent / "ld/bootstrap.c"
 SECOND = b"long program_main(void) { return 29; }\n"
+SPACE = 496 * 1024
+SEED_HEADROOM = 16 * 1024
+REPLACEMENT_HEADROOM = 24 * 1024
 
 
 class BootstrapCompilerTests(unittest.TestCase):
@@ -66,7 +70,7 @@ class BootstrapCompilerTests(unittest.TestCase):
         self.assertEqual(
             diagnostic,
             b"error at line 4, byte 230 - expected long or unsigned function\r\n"
-            b"arena=61060 stack_sample=0\r\n",
+            b"arena=61182 stack_sample=0\r\n",
         )
 
     def replacement_build(self, source):
@@ -88,6 +92,8 @@ class BootstrapCompilerTests(unittest.TestCase):
         self.assertLessEqual(len(image), 96*1024)
         self.assertIn(b"write_log_byte:", assembly)
         self.assertIn(b"MD0-SYSV-LP64-NR", obj)
+        self.assertGreaterEqual(SPACE - len(SOURCE.read_bytes()) - len(assembly),
+                                SEED_HEADROOM)
 
     def test_native_replacement_rebuilds_itself_as_and_ld(self):
         self.seed_build()
@@ -99,6 +105,9 @@ class BootstrapCompilerTests(unittest.TestCase):
                 self.assertTrue(assembly)
                 self.assertTrue(obj)
                 self.assertTrue(image)
+                if name == "cc":
+                    self.assertGreaterEqual(SPACE - len(source) - len(assembly),
+                                            REPLACEMENT_HEADROOM)
 
     def test_second_program_is_independent_and_bounded(self):
         assembly, obj, image = self.replacement_build(SECOND)
@@ -106,6 +115,28 @@ class BootstrapCompilerTests(unittest.TestCase):
         self.assertLessEqual(len(obj), 4096)
         self.assertLessEqual(len(image), 4096)
         self.assertIn(b"movq $29, %rax", assembly)
+
+    def test_byte_promotions_and_wide_logical_operators(self):
+        cases = (
+            (b"typedef unsigned char uint8_t;long program_main(void){"
+             b"uint8_t a=1;uint8_t b=2;return a-b;}", -1),
+            (b"typedef unsigned char uint8_t;long program_main(void){"
+             b"uint8_t a=255;uint8_t b=1;return a+b;}", 256),
+            (b"typedef unsigned char uint8_t;long program_main(void){"
+             b"uint8_t a=255;return a+1;}", 256),
+            (b"typedef unsigned char uint8_t;long program_main(void){"
+             b"uint8_t a=255;return a<<1;}", 510),
+            (b"typedef unsigned char uint8_t;long program_main(void){"
+             b"uint8_t a=0;return ~a;}", -1),
+            (b"typedef unsigned long uint64_t;long program_main(void){"
+             b"uint64_t flags=(uint64_t)1<<63;return flags&&1;}", 1),
+            (b"typedef unsigned long uint64_t;long program_main(void){"
+             b"uint64_t flags=(uint64_t)1<<63;return flags||0;}", 1),
+        )
+        for source, expected in cases:
+            with self.subTest(expected=expected, source=source):
+                assembly, _ = self.invoke("bootstrap", source, 4096)
+                self.assertEqual(run(assembly)[0], expected)
 
     def test_failures_leave_prefixes_and_fresh_retry_succeeds(self):
         expected, _ = self.invoke("bootstrap", LINKER_SOURCE.read_bytes(), 448*1024)

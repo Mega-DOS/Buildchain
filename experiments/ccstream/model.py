@@ -102,14 +102,22 @@ def run(assembly, source=b"", record=launch(), capacity=65536, log_capacity=512,
         elif op in ("addq", "subq", "imulq"):
             a, b = map(read, args)
             r[args[1]] = {"addq": b+a, "subq": b-a, "imulq": b*a}[op]
+        elif op in ("shlq", "shrq"):
+            count = int(args[0][1:]) if args[0].startswith("$") else r["%rcx"] & 0xff
+            value = read(args[1]) & mask
+            r[args[1]] = ((value << count) & mask) if op == "shlq" else value >> count
         elif op == "negq":
             r[args[0]] = -read(args[0])
+        elif op == "notq":
+            r[args[0]] = mask ^ (read(args[0]) & mask)
         elif op in ("setl", "setle", "setg", "sete", "setne"):
-            r["%al"] = int({"setl": left < right, "setle": left <= right,
-                             "setg": left > right, "sete": left == right,
-                             "setne": left != right}[op])
+            value = int({"setl": left < right, "setle": left <= right,
+                         "setg": left > right, "sete": left == right,
+                         "setne": left != right}[op])
+            r["%rax"] = (r["%rax"] & ~0xff) | value
         elif op == "movzbq":
-            r[args[1]] = r["%al"]
+            assert args[0] == "%al"
+            r[args[1]] = r["%rax"] & 0xff
         elif op == "movslq":
             value = r["%rax"] & 0xffffffff
             r[args[1]] = value - (1 << 32) if value & 0x80000000 else value
