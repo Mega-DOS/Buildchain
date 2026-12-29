@@ -1281,8 +1281,9 @@ static void declaration(void) {
         } while (take(','));
     }
     need(')');
-    bool write = named(name, "write_byte");
-    if (write || named(name, "read_byte") || named(name, "have_input") || named(name, "have_output")) {
+    bool write = named(name, "write_byte") || named(name, "write_log_byte");
+    if (write || named(name, "read_byte") || named(name, "have_input") ||
+        named(name, "have_output") || named(name, "have_log")) {
         if (local || result != LONG || fn->count != (unsigned)write ||
             (write && fn->args[0] != LONG)) fail("wrong stream prototype");
         need(';');
@@ -1360,7 +1361,8 @@ static void runtime(void) {
          ".Lbad:\n movq $1, %rax\n"
          ".Ldone:\n addq $32, %rsp\n popq %rbx\n retq\n"
          "have_input:\n movq (%rbx), %rax\n retq\n"
-         "have_output:\n movq 8(%rbx), %rax\n retq\n");
+         "have_output:\n movq 8(%rbx), %rax\n retq\n"
+         "have_log:\n movq 16(%rbx), %rax\n retq\n");
 
     // Request one byte per trap. Core returns the actual count in R8 and
     // status in RAX. An EOF is distinct from every possible byte in RDX.
@@ -1375,6 +1377,7 @@ static void runtime(void) {
     // Output and diagnostics share a primitive, always with separate handles.
     // For a one-byte write the only valid short count is zero.
     emit("write_byte:\n movq 8(%rbx), %rcx\n jmp .Lwrite\n"
+         "write_log_byte:\n"
          ".Ldiagnose:\n movq 16(%rbx), %rcx\n"
          ".Lwrite:\n testq %rcx, %rcx\n je .Lwrite_error\n"
          " cmpq $255, %rdi\n ja .Lwrite_error\n"

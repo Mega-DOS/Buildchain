@@ -90,6 +90,17 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(run(assembly, record=launch(GRANTS[2:])), (0, b"ABCDEFGH", b""))
         self.assertEqual(run(assembly, capacity=1), (4, b"A", b""))
 
+        diagnostic = b"""long have_log(void);
+                            long write_log_byte(long byte);
+                            long stream_main(void) {
+                                if (have_log()) return write_log_byte(90);
+                                return 5;
+                            }"""
+        assembly, _, _ = self.translate(diagnostic)
+        self.assertIn(b"write_log_byte:", assembly)
+        self.assertEqual(run(assembly), (0, b"", b"Z"))
+        self.assertEqual(run(assembly, record=launch(GRANTS[1:])), (5, b"", b""))
+
     def test_linker_arithmetic(self):
         lines = (builder.HERE.parent / "ld/ld.c").read_bytes().splitlines(keepends=True)
         align, = (line for line in lines if line.startswith(b"static unsigned align("))
@@ -252,6 +263,7 @@ class CompilerTests(unittest.TestCase):
 
     def test_invalid_source_is_never_published(self):
         invalid = [b"", b"\0", b"/*", b"long read_byte(long x);", b"long write_byte(void);",
+                   b"long have_log(long x);", b"long write_log_byte(void);",
                    b"long read_byte(void) { return 7; }", b"long stream_main(long i) {return i;}",
                    b"long stream_main(void) {long while = 2; return while;}",
                    b"long stream_main(void) {return 1--2;}", b"x" * (128*1024+1),

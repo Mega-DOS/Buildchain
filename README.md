@@ -9,6 +9,7 @@ The next test is whether they can build their own linker.
 | --- | --- |
 | [Print TinyCC assembly on the host](experiments/ld-trial/README.md#reproduce-on-arm64-macos) | Inspect the call to a function from LD without booting a guest. |
 | [Compare both compilers on Q35](https://github.com/Mega-DOS/Core/blob/main/docs/test/ld-trial.md#run-the-trial) | Run both programs and compare their 64-bit results with Clang. |
+| [Rebuild LD from source](experiments/ld/README.md#rebuild-ld) | Drive the complete replacement source through seed CC, AS and LD. |
 | [Build the first compiler](#build-the-first-experiment) | Cross-build the original arithmetic experiment and run its host tests. |
 
 ## How a guest build works
@@ -72,6 +73,11 @@ make linker test-linker MD_CORE=../Core-cc65
 ```
 
 The [linker guide](experiments/ld/README.md) describes the accepted objects, limits, entry sequence and stack budget.
+
+The same guide also describes the first replacement step: seed CC compiles a
+self-contained LD source, seed AS encodes it and seed LD links the resulting
+replacement. The separate bootstrap check includes a second, unrelated
+program object.
 
 ## Build COPY from C
 

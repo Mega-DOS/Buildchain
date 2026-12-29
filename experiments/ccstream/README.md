@@ -89,16 +89,18 @@ Declare only the functions needed, using the forms in [copy.c](copy.c).
 
 | Call | Result |
 | --- | --- |
-| `have_input()`, `have_output()` | Zero if absent, otherwise the positive local handle |
+| `have_input()`, `have_output()`, `have_log()` | Zero if absent, otherwise the positive local handle |
 | `read_byte()` | 0 through 255, −1 on EOF or −2 on error |
 | `write_byte(byte)` | 0 on success, 2 on full output or 1 on another error including a value outside 0 through 255 |
+| `write_log_byte(byte)` | The same result contract as `write_byte`, using the separate log stream |
 | `diagnose("text")` | Best-effort diagnostic statement. CC expands the literal to byte calls that stop on the first loss. |
 
 Each read or write requests one byte, tests the status in RAX and checks
 the count in R8. There is no partial byte to retry. COPY returns 1 on a
 missing input or output, 2 on a transfer failure and 0 on success.
-Diagnostics use the separate optional log. The tools themselves require
-all three grants.
+`write_log_byte` lets a complete bootstrap tool preserve dynamic diagnostics;
+`diagnose` remains the compact literal-only form. Both use the separate
+optional log. The tools themselves require all three grants.
 
 ## Limits and verification
 
