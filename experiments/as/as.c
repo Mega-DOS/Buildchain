@@ -151,7 +151,9 @@ static struct operand operand(void) {
     if (take('$')) return (struct operand){IMM, 0, signed32()};
     if (take('%')) {
         struct token t = word();
-        if (is(t, "al")) return (struct operand){BYTE, 0, 0};
+        static const char bytes[][4] = {"al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil"};
+        for (unsigned i = 0; i < 8; ++i)
+            if (is(t, bytes[i])) return (struct operand){BYTE, i, 0};
         if (is(t, "r8")) return (struct operand){R8, 0, 0};
         return (struct operand){REG, reg64(t), 0};
     }
@@ -219,14 +221,23 @@ static void instruction(struct token op) {
         reference(name, true);
         return;
     }
-    if (is(op, "shlq")) {
-        if (!take('$')) { fail(pos, "expected shift count"); return; }
-        unsigned count = number(63, 0);
-        if (!take(',') || !take('%')) { fail(pos, "expected register"); return; }
-        unsigned dst = reg64(word());
-        emit(0xc148, 2);
-        emit(0xe0 | dst, 1);
-        emit(count, 1);
+    if (is(op, "shlq") || is(op, "shrq")) {
+        bool right = is(op, "shrq");
+        if (take('$')) {
+            unsigned count = number(63, 0);
+            if (!take(',') || !take('%')) { fail(pos, "expected register"); return; }
+            unsigned dst = reg64(word());
+            emit(0xc148, 2);
+            emit((right ? 0xe8 : 0xe0) | dst, 1);
+            emit(count, 1);
+        } else {
+            if (!take('%') || !is(word(), "cl") || !take(',') || !take('%')) {
+                fail(pos, "expected %cl, register"); return;
+            }
+            unsigned dst = reg64(word());
+            emit(0xd348, 2);
+            emit((right ? 0xe8 : 0xe0) | dst, 1);
+        }
         return;
     }
     if (is(op, "movzbq") && take('(')) {
@@ -251,6 +262,18 @@ static void instruction(struct token op) {
     if (is(op, "divl")) {
         if (reg32() != 1) fail(op.at, "expected %ecx");
         emit(0xf1f7, 2);
+        return;
+    }
+    if (is(op, "movb")) {
+        struct operand src = operand();
+        if (!take(',')) fail(pos, "expected ','");
+        struct operand dst = operand();
+        if (src.kind != BYTE || dst.kind != INDIRECT) fail(op.at, "invalid byte store");
+        else {
+            if (src.reg >= 4) emit(0x40, 1);
+            emit(0x88, 1);
+            modrm(src.reg, dst);
+        }
         return;
     }
     if (is(op, "movl") && peek() == '%') {
@@ -296,7 +319,8 @@ static void instruction(struct token op) {
     struct operand src = operand();
     if (!take(',')) { fail(pos, "expected ','"); return; }
     if (field) {
-        if (src.kind == INDIRECT || (src.kind == SLOT && src.reg == 5)) {
+        if (src.kind == INDIRECT || (src.kind == SLOT && src.reg == 5) ||
+            (src.kind == FIELD && !src.value)) {
             unsigned dst = reg32();
             emit(0x8b, 1);
             modrm(dst, src);

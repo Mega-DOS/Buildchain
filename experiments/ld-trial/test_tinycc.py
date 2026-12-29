@@ -5,11 +5,13 @@ Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 """
 from pathlib import Path
 import os
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
 from build_tinycc import build, HERE
+from layout_case import SOURCE as LAYOUT_SOURCE
 
 
 class TinyCCTests(unittest.TestCase):
@@ -68,6 +70,8 @@ class TinyCCTests(unittest.TestCase):
         for line in asm.splitlines():
             if line.startswith(b" j"):
                 self.assertEqual(asm.splitlines().count(line.split()[1] + b":"), 1)
+        for target in re.findall(rb"leaq (\.Lstr\d+)\(%rip\)", asm):
+            self.assertEqual(asm.splitlines().count(target + b":"), 1)
         for bad in (source + b" garbage", source.replace(b"i < n", b"i <="),
                     source.replace(b"++i", b"i = i % 3"), source + b"static int more = 1;"):
             p = subprocess.run([self.compiler], input=bad, capture_output=True)
@@ -90,6 +94,12 @@ class TinyCCTests(unittest.TestCase):
         for line in asm.splitlines():
             if line.startswith(b" j"):
                 self.assertEqual(asm.splitlines().count(line.split()[1] + b":"), 1)
+
+    def test_layout_assembly(self):
+        asm = subprocess.check_output([self.compiler], input=LAYOUT_SOURCE)
+        for text in (b" call layout", b"image:", b"output:", b" movb ",
+                     b"dos:", b"message:"):
+            self.assertIn(text, asm)
 
     def test_no_word_load_from_byte_sized_bool(self):
         for index in (b"i", b"0"):
