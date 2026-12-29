@@ -142,6 +142,12 @@ program_main:
             ("movzbq (%rbp), %rdx", "480fb65500"),
             ("shlq $32, %rdx", "48c1e220"),
             ("orq %rdx, %rcx", "4809d1"),
+            ("movq (%rax), %rcx", "488b08"),
+            ("movl (%rcx), %edx", "8b11"),
+            ("movslq %edx, %rcx", "4863ca"),
+            ("setne %al", "0f95c0"),
+            ("jae here", "0f8300000000"),
+            ("here:", ""),
             ("notq %rcx", "48f7d1"),
             ("andq %rcx, %rax", "4821c8"),
             ("jne local", "0f8500000000"),
@@ -162,9 +168,9 @@ program_main:
         self.assertEqual(unpack_from("<IIH", obj, fixup), (11, 1, 4))
         self.assertEqual(unpack_from("<8sIhHBB", obj, table+18), (b"bytes\0\0\0", 0, 2, 0, 3, 0))
         for tail, reason in (
-                (b"leaq program_main(%rip), %rcx", b".rdata address"),
+                (b"leaq program_main(%rip), %rcx", b"data address"),
                 (b"leaq x(%rax), %rcx", b"name(%rip)"),
-                (b"leaq x(%rip), %rax\n.data\nx:\n.quad 0", b".rdata address"),
+                (b"leaq x(%rip), %rax\n.extern x", b"data address"),
                 (b"shlq $64, %rax", b"out of range"),
                 (b"movl %edx, (%rsp)", b"invalid operands"),
                 (b"movl %edx, (%rdi)", b"invalid operands"),
@@ -332,7 +338,7 @@ done:
                 (HAND + b"movl %eax, %rax", b"32-bit register"),
                 (HAND + b"addq %eax, %rax", b"64-bit register"),
                 (HAND + b"movq (%rbp), (%rsp)", b"invalid operands"),
-                (HAND + b"movq (%rax), %rdi", b"expected %rsp or %rbp"),
+                (HAND + b"movq %rdi, (%rax)", b"invalid operands"),
                 (HAND + b"movq %rax %rcx", b"expected ','"),
                 (HAND + b"setl %rax", b"invalid operand"),
                 (HAND + b".data\n.quad 18446744073709551616", b"integer out of range"),

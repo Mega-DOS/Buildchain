@@ -114,14 +114,15 @@ handle preprocessing, general pointers, writable arrays, general strings or `els
 
 The [LD trial](../ld-trial/README.md#what-each-path-does) needs to round
 a 32-bit offset on a 64-bit CPU. CC accepts `static` functions, `long` or
-`unsigned` results and up to two parameters of either type. Entry points
+`unsigned` results and up to three parameters of either type. Entry points
 and stream declarations keep their original types. Locals require `long`.
 
 Arithmetic on `unsigned int` wraps at 32 bits. A [32-bit register write](../as/README.md#accepted-text)
 clears the high half before the caller uses the result as a `long`.
 The operators `~` and `&` form bit masks. A signed `long` can represent
-every `unsigned` value on this target. CC rejects `<` when the common
-operand type is unsigned. Avoid signed overflow and unbounded recursion.
+every `unsigned` value on this target. Two unsigned 32-bit operands also compare
+correctly with signed 64-bit `<` after zero extension. Mixed comparisons
+with an unsigned common type remain unsupported. Avoid signed overflow and unbounded recursion.
 
 ### Read a byte array
 
@@ -138,10 +139,32 @@ tightly than bitwise OR. LD casts the upper half of an eight-byte value
 to `uint64_t` **before** shifting by 32. CC supports this cast and
 `uint64_t` results. The narrower reader still returns `unsigned`.
 
+### Compare section names
+
+The [section trial](../ld-trial/README.md#compare-section-names) adds
+`bool` results, `true`, `false`, `!=`, read-only byte and void pointers,
+and a counted `for` loop with an unsigned index and a prefix increment.
+The body may be a braced block or an `if` with a single return. CC passes
+the first three arguments in RDI, RSI and RDX. The byte count matters even
+when a section name contains a NUL.
+
+File-scope enums allow nonnegative decimal and lowercase hexadecimal
+constants, earlier enumerators, products and sums. One structure can
+contain a fixed character array followed by unsigned fields. CC accepts
+an initialized table of those records and a zero-filled array of pointers
+to them. Each initializer names the first member, then supplies the first
+unsigned value. Indices into those two tables must be constants. There is
+no general structure assignment, pointer dereference or string support.
+
 ### Storage and exit status
 
 CC accepts 32 function names including the integer stream routines.
-Each function has 32 local slots including parameters. CC allows 64
+Each function can have up to 32 locals including parameters. While emitting
+a function, CC tracks the most slots needed at once for locals, pending
+arguments and expression temporaries. It then patches the prologue with
+that many eight-byte slots rounded up to 16 bytes. A function needing no
+slots keeps just its saved frame pointer and return address. Adding a
+small literal to an integer uses an immediate instruction. CC allows 64
 nested statement and expression levels. Source and assembly share
 128 KiB. CC reserves a 256 KiB stack and samples it during parsing.
 A generated program gets the [default stack](../ld/README.md#input-and-output).
@@ -163,6 +186,6 @@ A [small model](model.py) interprets the COPY assembly to vary record
 lengths, grant order, handles and trap responses on an Arm host.
 [Core #75](https://github.com/Mega-DOS/Core/issues/75) runs COPY on Q35.
 [Core #76](https://github.com/Mega-DOS/Core/issues/76) checks the integer
-operations on alignment and the three little-endian readers from LD.
+operations on alignment, the three little-endian readers and section names from LD.
 
 *Co-authored by Mega-DOS contributors and OpenAI Codex.*

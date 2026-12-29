@@ -64,6 +64,23 @@ the guest. Both paths use a staged read-only array. LD normally fills
 writable storage from its input stream. The section parser and the
 complete linker still need more language and runtime support.
 
+## Compare section names
+
+LD calls `equal` with an object address, a section name and a byte count.
+A name occupies eight COFF bytes. The local table adds a ninth byte for
+a terminator. On this target three padding bytes precede the attributes at
+offset 12. Each record occupies 40 bytes. The [guest comparison](https://github.com/Mega-DOS/Core/blob/main/docs/test/sections.md)
+checks all six records and the seven zero-filled pointer slots, then runs
+the comparison across exact matches, mismatches and shorter counts.
+
+CC handles the needed [C subset](../ccstream/README.md#compare-section-names)
+in the guest. On the host the adapter supplies `bool`, `true` and `false`
+as preprocessor definitions for `_Bool`, `1` and `0`. TinyCC still parses
+the original function and lays out the declarations. Its upstream backend
+usually records branch lists in encoded displacements. The adapter instead
+tracks jump destinations as positions in the assembly listing and inserts
+labels before writing the result. AS chooses the encodings.
+
 ## What each path does
 
 ### From C to assembly
@@ -144,12 +161,12 @@ the standard include paths. Use a fresh destination and discard it on error.
 
 The adapter accepts at most 128 KiB of source without embedded NULs.
 Its separate 128 KiB text buffer reserves one byte for the terminator.
-The tested subset uses straight-line integer functions, direct calls,
-a `long program_main(void)` entry and a fixed 16-byte frame shared by
-parameters and spills. The adapter can emit one static read-only byte
-array from TinyCC’s initialized data and index it through a register.
-Writable globals, general pointers, larger frames and branches remain
-outside the trial.
+The tested subset uses direct calls, up to three integer or pointer
+arguments, conditional jumps and a `long program_main(void)` entry.
+Frames range from 16 to 96 bytes in 16-byte steps. The adapter limits the
+translation to 1,024 jump sites. It accepts one read-only byte array,
+one initialized record array and one zero-filled array of pointers.
+General global stores and arbitrary aggregate layouts remain unsupported.
 It still depends on the host C library, filesystem and generated headers.
 
 ## Source and credits

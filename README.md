@@ -80,7 +80,7 @@ The [linker guide](experiments/ld/README.md) describes the accepted objects, lim
 ## Compare the compilers on LD
 
 The [linker tests](experiments/ld-trial/README.md) start with alignment
-and continue with the three functions that read integers from COFF. [Follow the two paths](experiments/ld-trial/README.md#what-each-path-does)
+and continue with the COFF integer readers and section names. [Follow the two paths](experiments/ld-trial/README.md#what-each-path-does)
 to see which steps run in Mega-DOS.
 
 Keep separate Buildchain directories for these Core tests. Even a documentation
@@ -92,6 +92,7 @@ commit changes the revision recorded in the manifest.
 | Build a binary copy command | [COPY](https://github.com/Mega-DOS/Core/blob/main/docs/test/native-copy.md#repeat-the-four-boots) |
 | Compare CC and TinyCC on LD’s alignment function | [LD trial](https://github.com/Mega-DOS/Core/blob/main/docs/test/ld-trial.md#run-the-trial) |
 | Read COFF fields with both compilers | [COFF reader](https://github.com/Mega-DOS/Core/blob/main/docs/test/coff-reader.md) |
+| Compare section names and measure reader stacks | [Section declarations](https://github.com/Mega-DOS/Core/blob/main/docs/test/sections.md) |
 
 ## Build a tool-sized program
 

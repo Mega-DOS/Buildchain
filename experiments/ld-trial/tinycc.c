@@ -9,7 +9,11 @@
 static char assembly[128 * 1024];
 static size_t used;
 static int entries;
-static unsigned array_size;
+static unsigned array_size, table_size, zero_size;
+static size_t frame_at;
+enum { FRAME_LIMIT = 96, EDGES = 1024 };
+static struct edge { int next, target; } jumps[EDGES + 1];
+static int edges;
 
 static void emit_text(const char *fmt, ...) {
     if (nocode_wanted) return;
@@ -19,6 +23,44 @@ static void emit_text(const char *fmt, ...) {
     va_end(args);
     if (n < 0 || (size_t)n >= sizeof assembly - used) tcc_error("text limit");
     used += n;
+    ind = used; // A position in the listing, never a machine-code offset.
+}
+
+// The parser links forward edges and saves the position of backward
+// targets. Zero terminates a list. Resolve both kinds before publishing.
+ST_FUNC void gsym_addr(int t, int at) {
+    while (t) {
+        if (t < 1 || t > edges || jumps[t].target >= 0 || at < 0 || (size_t)at > used)
+            tcc_error("bad symbolic jump");
+        jumps[t].target = at;
+        t = jumps[t].next;
+    }
+}
+
+ST_FUNC int gjmp_append(int n, int t) {
+    if (!n) return t;
+    int last = n;
+    while (jumps[last].next) last = jumps[last].next;
+    jumps[last].next = t;
+    return n;
+}
+
+static int branch_text(const char *op, int next) {
+    if (nocode_wanted) return next;
+    if (edges == EDGES) tcc_error("jump limit");
+    jumps[++edges] = (struct edge){next, -1};
+    emit_text(" %s .L%d\n", op, edges);
+    return edges;
+}
+
+int gjmp(int t) { return branch_text("jmp", t); }
+void gjmp_addr(int at) { gsym_addr(gjmp(0), at); }
+
+ST_FUNC int gjmp_cond(int op, int t) {
+    const char *name = op == TOK_EQ ? "je" : op == TOK_NE ? "jne" :
+                       op == TOK_ULT ? "jb" : op == TOK_UGE ? "jae" : NULL;
+    if (!name) tcc_error("unsupported condition");
+    return branch_text(name, t);
 }
 
 static const char *reg_name(int r, int low) {
@@ -36,8 +78,8 @@ static void narrow(int r) {
 }
 
 static int word_type(int t) {
-    if ((t & VT_BTYPE) == VT_INT) return 1;
-    if ((t & VT_BTYPE) == VT_LLONG) return 0;
+    if ((t & VT_BTYPE) == VT_INT || (t & VT_BTYPE) == VT_BOOL) return 1;
+    if ((t & VT_BTYPE) == VT_LLONG || (t & VT_BTYPE) == VT_PTR) return 0;
     tcc_error("unsupported scalar type");
     return 0;
 }
@@ -55,11 +97,12 @@ void gfunc_prolog(Sym *fn) {
     }
     if (!(fn->type.t & VT_STATIC)) emit_text(".globl %s\n", funcname);
     emit_text("%s:\n pushq %%rbp\n movq %%rsp, %%rbp\n subq $16, %%rsp\n", funcname);
+    frame_at = used - strlen("16, %rsp\n");
     for (Sym *p = fn->type.ref->next; p; p = p->next) {
-        if (i == 2) tcc_error("at most two parameters");
+        if (i == 3) tcc_error("at most three parameters");
         word_type(p->type.t);
         // TinyCC owns the symbols and register allocator. Map its first
-        // two SysV integer registers to distinct eight-byte home slots.
+        // three SysV integer registers to distinct eight-byte home slots.
         loc -= 8;
         gfunc_set_param(p, loc, 0);
         emit_text(" movq %s, %d(%%rbp)\n", reg_name(arg_regs[i++], 0), loc);
@@ -67,9 +110,14 @@ void gfunc_prolog(Sym *fn) {
 }
 
 void gfunc_epilog(void) {
-    if (loc < -16) tcc_error("trial frame exhausted");
+    if (loc < -FRAME_LIMIT) tcc_error("trial frame exhausted");
+    // Two decimal digits keep every saved label position stable.
+    int frame = loc ? (15 - loc) & ~15 : 16;
+    assembly[frame_at] = '0' + frame / 10;
+    assembly[frame_at+1] = '0' + frame % 10;
     if (word_type(func_vt.t)) narrow(TREG_RAX);
     emit_text(" leave\n retq\n");
+    ind = 0; // Keep the upstream binary text section empty.
 }
 
 // TinyCC can park a live unsigned result directly below an argument
@@ -78,30 +126,49 @@ void gfunc_epilog(void) {
 static int frame_slot(SValue *v, int word) {
     int size = word ? 4 : 8;
     if ((v->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != (VT_LOCAL | VT_LVAL) ||
-        v->c.i < -16 || v->c.i > -size || v->c.i % size)
+        (v->type.t & VT_BTYPE) == VT_BOOL || v->c.i < -FRAME_LIMIT || v->c.i > -size || v->c.i % size)
         tcc_error("unsupported frame slot");
     return (int)v->c.i;
 }
 
-// Accept one complete static const byte array. Its symbol must cover
-// all of .rodata, without pointers or an unrepresented second object.
-static void array_address(SValue *v, const char *dst) {
+// Each supported section has one named, relocation-free array.
+// TinyCC owns the layout and zero padding of the aggregate initializer.
+static void array_address(SValue *v, int r) {
     Sym *s = v->sym;
     ElfSym *e = s ? elfsym(s) : NULL;
-    if (!e || e->st_shndx != rodata_section->sh_num || e->st_value ||
-        !e->st_size || e->st_size != rodata_section->data_offset || rodata_section->reloc ||
+    if (!e || e->st_value || !e->st_size || e->st_size > sizeof assembly ||
         (s->type.t & (VT_BTYPE | VT_ARRAY | VT_STATIC)) != (VT_PTR | VT_ARRAY | VT_STATIC) ||
-        s->type.ref->type.t != (VT_BYTE | VT_CONSTANT | VT_UNSIGNED | VT_DEFSIGN) ||
-        v->c.i || (v->r & (VT_VALMASK | VT_LVAL)) != VT_CONST)
-        tcc_error("expected static const byte array");
-    if (!array_size) {
-        array_size = e->st_size;
-        emit_text(".rdata\n%s:\n", get_tok_str(s->v, NULL));
-        for (unsigned i = 0; i < array_size; ++i)
-            emit_text(" .byte %u\n", (unsigned)rodata_section->data[i]);
+        (v->r & VT_VALMASK) != VT_CONST || (uint64_t)v->c.i > e->st_size)
+        tcc_error("expected static array");
+    int elem = s->type.ref->type.t;
+    Section *sec = NULL;
+    unsigned *size = NULL;
+    const char *directive = NULL;
+    if (e->st_shndx == rodata_section->sh_num &&
+        elem == (VT_BYTE | VT_CONSTANT | VT_UNSIGNED | VT_DEFSIGN)) {
+        sec = rodata_section; size = &array_size; directive = ".rdata";
+    } else if (e->st_shndx == data_section->sh_num && (elem & VT_BTYPE) == VT_STRUCT) {
+        sec = data_section; size = &table_size; directive = ".data";
+    } else if (e->st_shndx == bss_section->sh_num && (elem & VT_BTYPE) == VT_PTR) {
+        sec = bss_section; size = &zero_size; directive = ".bss";
+    } else tcc_error("unsupported static array");
+    if (sec->data_offset != e->st_size || sec->reloc) tcc_error("unsupported array layout");
+    if (!*size) {
+        *size = e->st_size;
+        emit_text("%s\n%s:\n", directive, get_tok_str(s->v, NULL));
+        if (sec == bss_section) emit_text(" .zero %u\n", *size);
+        else for (unsigned i = 0; i < *size; ++i)
+            emit_text(" .byte %u\n", (unsigned)sec->data[i]);
         emit_text(".text\n");
     }
+    const char *dst = reg_name(r, 0);
     emit_text(" leaq %s(%%rip), %s\n", get_tok_str(s->v, NULL), dst);
+    if (v->c.i) emit_text(" addq $%u, %s\n", (unsigned)v->c.i, dst);
+    if (v->r & VT_LVAL) {
+        int word = word_type(v->type.t);
+        if ((unsigned)v->c.i + (word ? 4 : 8) > *size) tcc_error("load past array");
+        emit_text(" mov%s (%s), %s\n", word ? "l" : "q", dst, reg_name(r, word));
+    }
 }
 
 void load(int r, SValue *v) {
@@ -109,11 +176,13 @@ void load(int r, SValue *v) {
     const char *dst = reg_name(r, 0);
     int src = v->r & VT_VALMASK;
     if (v->r & VT_SYM) {
-        array_address(v, dst);
+        array_address(v, r);
         return;
     }
+    // For a register lvalue, TinyCC already added the index. The old
+    // parameter offset in the value union is no longer a displacement.
     if ((v->type.t & (VT_BTYPE | VT_UNSIGNED)) == (VT_BYTE | VT_UNSIGNED) &&
-        (v->r & VT_LVAL) && src < VT_CONST && !v->c.i) {
+        (v->r & VT_LVAL) && src < VT_CONST) {
         emit_text(" movzbq (%s), %s\n", reg_name(src, 0), dst);
         return;
     }
@@ -135,9 +204,27 @@ void store(int r, SValue *v) {
     emit_text(" mov%s %s, %d(%%rbp)\n", word ? "l" : "q", reg_name(r, word), frame_slot(v, word));
 }
 
+ST_FUNC void gen_cvt_csti(int t) {
+    int r = gv(RC_INT);
+    if ((t & (VT_BTYPE | VT_UNSIGNED)) != (VT_BYTE | VT_UNSIGNED) || r != TREG_RAX)
+        tcc_error("unsupported byte cast %x", t);
+    emit_text(" movzbq %%al, %%rax\n");
+}
+
+ST_FUNC void gen_cvt_sxtw(void) {
+    int r = gv(RC_INT);
+    emit_text(" movslq %s, %s\n", reg_name(r, 1), reg_name(r, 0));
+}
+
 void gen_opi(int op) {
-    int address = op == '+' && (vtop[-1].type.t & VT_BTYPE) == VT_PTR;
-    int word = address ? 0 : word_type(vtop[-1].type.t);
+    int word = word_type(vtop[-1].type.t);
+    if (op == TOK_NE || op == TOK_EQ || op == TOK_ULT || op == TOK_UGE) {
+        gv2(RC_INT, RC_INT);
+        emit_text(" cmpq %s, %s\n", reg_name(vtop->r, 0), reg_name(vtop[-1].r, 0));
+        --vtop;
+        vset_VT_CMP(op);
+        return;
+    }
     if (op == TOK_SHL) {
         if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST ||
             (uint64_t)vtop->c.i >= (word ? 32u : 64u)) tcc_error("expected constant shift");
@@ -153,6 +240,7 @@ void gen_opi(int op) {
     } else {
         const char *mnemonic = op == '+' ? "addq" : op == '-' ? "subq" : op == '&' ? "andq" :
                                op == '|' ? "orq" : NULL;
+        if (op == '*') tcc_error("integer multiplication unsupported");
         if (!mnemonic) tcc_error("unsupported integer operation %d", op);
         gv2(RC_INT, RC_INT);
         emit_text(" %s %s, %s\n", mnemonic, reg_name(vtop->r, 0), reg_name(vtop[-1].r, 0));
@@ -162,9 +250,10 @@ void gen_opi(int op) {
 }
 
 void gfunc_call(int count) {
-    if (count > 2) tcc_error("at most two arguments");
+    if (count > 3) tcc_error("at most three arguments");
     save_regs(count);
-    if (count == 2) { gv(RC_RSI); --vtop; }
+    if (count == 3) { gv(RC_RDX); --vtop; }
+    if (count >= 2) { gv(RC_RSI); --vtop; }
     if (count) { gv(RC_RDI); --vtop; }
     if ((vtop->r & (VT_VALMASK | VT_SYM | VT_LVAL)) != (VT_CONST | VT_SYM) ||
         vtop->c.i || !vtop->sym) tcc_error("direct calls only");
@@ -182,11 +271,15 @@ int main(int argc, char **argv) {
     TCCState *s1 = tcc_new();
     if (!s1) return 2;
     for (int i = 1; i < argc; ++i) tcc_add_include_path(s1, argv[i]);
+    // The pinned front end predates these C23 spellings.
+    tcc_define_symbol(s1, "bool", "_Bool");
+    tcc_define_symbol(s1, "true", "1");
+    tcc_define_symbol(s1, "false", "0");
     int failed = tcc_set_options(s1, "-nostdlib -nostdinc -Werror") < 0 ||
                  tcc_set_output_type(s1, TCC_OUTPUT_OBJ) < 0 ||
                  tcc_compile_string(s1, source) < 0;
-    if (!failed && (text_section->data_offset || data_section->data_offset ||
-                    bss_section->data_offset || rodata_section->reloc ||
+    if (!failed && (text_section->data_offset || data_section->data_offset != table_size ||
+                    bss_section->data_offset != zero_size || rodata_section->reloc ||
                     rodata_section->data_offset != array_size)) {
         fprintf(stderr, "unsupported binary or data section\n");
         failed = 1;
@@ -196,6 +289,22 @@ int main(int argc, char **argv) {
     if (entries != 1 || !used) {
         fprintf(stderr, "missing entry\n");
         return 1;
+    }
+    // Insert labels from right to left without shifting earlier targets.
+    // A label can be shared by several jumps. Each edge gets its own name.
+    for (int n = 0; n < edges; ++n) {
+        int id = 0;
+        for (int i = 1; i <= edges; ++i)
+            if (jumps[i].target >= 0 && (!id || jumps[i].target > jumps[id].target)) id = i;
+        if (!id) { fprintf(stderr, "unresolved jump\n"); return 1; }
+        char label[24];
+        size_t len = snprintf(label, sizeof label, ".L%d:\n", id);
+        if (used + len >= sizeof assembly) { fprintf(stderr, "text limit\n"); return 1; }
+        size_t at = jumps[id].target;
+        memmove(assembly + at + len, assembly + at, used - at);
+        memcpy(assembly + at, label, len);
+        used += len;
+        jumps[id].target = -1;
     }
     if (fputs(".text\n", stdout) == EOF || fwrite(assembly, 1, used, stdout) != used ||
         fflush(stdout)) return 2;

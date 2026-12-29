@@ -139,7 +139,7 @@ static void reference(struct token name, bool address) {
     }
 }
 
-enum kind { REG, SLOT, IMM, BYTE, R8, FIELD, HANDLE };
+enum kind { REG, SLOT, IMM, BYTE, R8, FIELD, HANDLE, INDIRECT };
 struct operand { enum kind kind; unsigned reg, value; };
 static unsigned reg64(struct token t) {
     static const char names[][4] = {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi"};
@@ -162,13 +162,14 @@ static struct operand operand(void) {
     // Keep stream loads distinct from the writable frame and stack slots.
     if (base == 7) return (struct operand){FIELD, base, displacement};
     if (base == 3) return (struct operand){HANDLE, base, displacement};
+    if (!displacement && (base <= 2 || base == 6)) return (struct operand){INDIRECT, base, 0};
     if (base != 4 && base != 5) fail(pos, "expected %rsp or %rbp for stack, %rdi or %rbx for streams");
     return (struct operand){SLOT, base, displacement};
 }
 
 static void modrm(unsigned field, struct operand rm) {
     unsigned mode = 3;
-    if (rm.kind == SLOT || rm.kind == FIELD || rm.kind == HANDLE) {
+    if (rm.kind == INDIRECT || rm.kind == SLOT || rm.kind == FIELD || rm.kind == HANDLE) {
         // %rbp needs a displacement even for zero. %rsp needs the SIB byte.
         mode = !rm.value && rm.reg != 5 ? 0 : fits_byte(rm.value) ? 1 : 2;
     }
@@ -198,7 +199,8 @@ static void instruction(struct token op) {
         return;
     }
     unsigned branch = is(op, "je") ? 0x840f : is(op, "jne") ? 0x850f :
-                      is(op, "jb") ? 0x820f : is(op, "ja") ? 0x870f : 0;
+                      is(op, "jb") ? 0x820f : is(op, "ja") ? 0x870f :
+                      is(op, "jae") ? 0x830f : 0;
     if (branch || is(op, "call") || is(op, "callq") || is(op, "jmp")) {
         if (branch) emit(branch, 2);
         else emit(is(op, "jmp") ? 0xe9 : 0xe8, 1);
@@ -207,7 +209,7 @@ static void instruction(struct token op) {
     }
     if (is(op, "leaq")) {
         // RIP points just past the four-byte displacement. LD already
-        // computes this REL32 distance once it has placed .rdata.
+        // computes this REL32 distance once it has placed the data sections.
         struct token name = word();
         if (!take('(') || !take('%') || !is(word(), "rip") || !take(')') ||
             !take(',') || !take('%')) { fail(pos, "expected name(%rip), register"); return; }
@@ -236,6 +238,14 @@ static void instruction(struct token op) {
         modrm(dst, (struct operand){SLOT, base, 0});
         return;
     }
+    if (is(op, "movslq")) {
+        unsigned src = reg32();
+        if (!take(',') || !take('%')) { fail(pos, "expected register"); return; }
+        unsigned dst = reg64(word());
+        emit(0x6348, 2);
+        modrm(dst, (struct operand){REG, src, 0});
+        return;
+    }
     if (is(op, "movl") && peek() == '%') {
         unsigned src = reg32();
         if (!take(',')) fail(pos, "expected ','");
@@ -259,10 +269,11 @@ static void instruction(struct token op) {
     bool mov = is(op, "movq"), add = is(op, "addq"), sub = is(op, "subq");
     bool cmp = is(op, "cmpq"), test = is(op, "testq"), mul = is(op, "imulq");
     bool extend = is(op, "movzbq");
-    if (is(op, "pushq") || is(op, "popq") || is(op, "negq") || is(op, "setl")) {
+    bool set = is(op, "setl") || is(op, "setne");
+    if (is(op, "pushq") || is(op, "popq") || is(op, "negq") || set) {
         struct operand a = operand();
-        if (is(op, "setl") && a.kind == BYTE) emit(0xc09c0f, 3);
-        else if (a.kind != REG || is(op, "setl")) fail(op.at, "invalid operand");
+        if (set && a.kind == BYTE) emit(is(op, "setl") ? 0xc09c0f : 0xc0950f, 3);
+        else if (a.kind != REG || set) fail(op.at, "invalid operand");
         else if (is(op, "negq")) { emit(0xf748, 2); modrm(3, a); }
         else emit((is(op, "pushq") ? 0x50 : 0x58) + a.reg, 1);
         return;
@@ -275,7 +286,7 @@ static void instruction(struct token op) {
     struct operand src = operand();
     if (!take(',')) { fail(pos, "expected ','"); return; }
     if (field) {
-        if (src.kind == SLOT && src.reg == 5) {
+        if (src.kind == INDIRECT || (src.kind == SLOT && src.reg == 5)) {
             unsigned dst = reg32();
             emit(0x8b, 1);
             modrm(dst, src);
@@ -313,7 +324,7 @@ static void instruction(struct token op) {
         emit(mov ? 0xc7 : small ? 0x83 : 0x81, 1);
         modrm(sub ? 5 : cmp ? 7 : 0, dst);
         emit(src.value, small ? 1 : 4);
-    } else if (mov && (src.kind == SLOT || src.kind == HANDLE) && dst.kind == REG) {
+    } else if (mov && (src.kind == SLOT || src.kind == HANDLE || src.kind == INDIRECT) && dst.kind == REG) {
         emit(0x8b, 1);
         modrm(dst.reg, src);
     } else if (src.kind == REG && ((dst.kind == REG && !extend && !mul)
@@ -362,7 +373,7 @@ static void statement(void) {
     } else if (is(op, ".zero") && current >= RDATA && current <= BSS) {
         unsigned n = (unsigned)number(section_limit(), 0);
         emit(0, n);
-    } else if (is(op, ".byte") && current == RDATA) {
+    } else if (is(op, ".byte") && (current == RDATA || current == DATA)) {
         emit(number(255, 0), 1);
     } else if (is(op, ".quad") && (current == RDATA || current == DATA)) {
         if (letter(peek())) reference(word(), true);
@@ -418,8 +429,8 @@ static unsigned layout(void) {
     for (unsigned i = 0; i < fixup_count; ++i) {
         struct fixup *p = &fixups[i];
         struct symbol *s = &symbols[p->symbol];
-        if (p->section == TEXT && p->address && s->section != RDATA)
-            fail(p->at, "expected .rdata address");
+        if (p->section == TEXT && p->address && (s->section < RDATA || s->section > BSS))
+            fail(p->at, "expected data address");
         if (!p->address && !s->external && s->section != TEXT)
             fail(p->at, "branch target outside .text");
         if (needs_relocation(p->section, s)) {

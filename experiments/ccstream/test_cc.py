@@ -69,7 +69,9 @@ class CompilerTests(unittest.TestCase):
         assembly, obj, image = self.translate(LINEAR)
         self.assertNotIn(b"int $129", assembly)
         self.assertEqual(run(assembly), (29, b"", b""))
-        self.assertEqual((len(obj), len(image)), (431, 1024))
+        self.assertEqual((len(obj), len(image)), (351, 1024))
+        self.assertIn(b" subq $16, %rsp", assembly)
+        self.assertIn(b" subq $32, %rsp", assembly)
         source = b"""long write_byte(long x);
                      long stream_main(void) {
                          long n = 0; /* no input required */
@@ -96,7 +98,7 @@ class CompilerTests(unittest.TestCase):
             source = align + b"long program_main(void) {return " + bad + b";}"
             self.assertEqual(self.invoke("cc", source, 1)[0], b"")
         for bad in [b"static long program_main(void)", b"unsigned program_main(void)",
-                    b"long f(long x, long y, long z)"]:
+                    b"long f(long x, long y, long z, long w)"]:
             self.assertEqual(self.invoke("cc", bad + b"{return 1;}", 1)[0], b"")
 
     def test_little_endian_reads(self):
@@ -120,6 +122,43 @@ class CompilerTests(unittest.TestCase):
                     source.replace(b"|", b"||"), source.replace(b"u64(0)", b"u64(0) < 1")):
             with self.subTest(source=bad):
                 self.assertEqual(self.invoke("cc", bad, 1)[0], b"")
+
+    def test_reusable_frame_slots(self):
+        simple = b"long program_main(void) {return 3 + 2 * 4 - 1;}"
+        assembly, _, _ = self.translate(simple)
+        self.assertEqual(run(assembly)[0], 10)
+        self.assertNotIn(b"subq", self.translate(b"long program_main(void){return 3;}")[0])
+        # First two arguments must survive calls while computing the third.
+        nested = (b"long id(long n){return n;} long sum(long x,long y,long z){return x-y+z;}"
+                  b"long program_main(void){return sum(id(20),id(6),sum(id(8),id(2),id(4)));}")
+        asm, _, _ = self.translate(nested)
+        self.assertEqual(run(asm)[0], 24)
+        self.assertIn(b" subq $32, %rsp", asm)
+        locals32 = b"".join(f"long v{i} = {i};".encode() for i in range(32))
+        asm, _, _ = self.translate(b"long program_main(void){" + locals32 + b"return v0+v31;}")
+        self.assertIn(b" subq $272, %rsp", asm)
+        self.assertEqual(run(asm)[0], 31)
+
+    def test_equal_and_section_layout(self):
+        ld = (builder.HERE.parent / "ld/ld.c").read_bytes()
+        source = (b"typedef unsigned char uint8_t;static const uint8_t obj[]={46,116,101,120,116,0,0,0};"
+                  + ld[ld.index(b"enum { LIMIT"):ld.index(b"static uint8_t obj")]
+                  + ld[ld.index(b"enum kind"):ld.index(b"struct symbol")]
+                  + ld[ld.index(b"static bool equal"):ld.index(b"static unsigned u16")]
+                  + b"long program_main(void){if(by_index[ABI+1]){return 7;}"
+                    b"return equal(obj,sections[CODE].name,8)+sections[DATA].attributes;}")
+        asm, obj, _ = self.translate(source)
+        self.assertIn(b" call equal", asm)
+        self.assertIn(b" subq $48, %rsp", asm)
+        self.assertIn(b".bss\nby_index:\n .zero 56", asm)
+        self.assertIn(b".text" + bytes(7) + bytes.fromhex("20003060") + bytes(24) + b".rdata", obj)
+        for before, after in [(b"[ABI+1]", b"[ABI+2]"), (b"[CODE]", b"[6]"),
+                              (b"++i", b"++n"), (b"p[i]", b"b[i]"), (b"name[9]", b"name[8]"),
+                              (b"CODE,", b"ABI,"), (b"raw,", b"size,"), (b".name =", b".raw ="),
+                              (b"0x60300020", b"0x100000000"), (b"128*1024", b"65536*65536"),
+                              (b"obj,sections", b"1,sections"), (b"!= p", b"!= missing")]:
+            with self.subTest(before=before, after=after):
+                self.assertEqual(self.invoke("cc", source.replace(before, after), 1)[0], b"")
 
     def test_grants_and_record_bounds(self):
         asm = self.translate()[0]

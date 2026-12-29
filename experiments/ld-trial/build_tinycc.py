@@ -39,6 +39,16 @@ def build(source, output):
             if old not in code:
                 raise ValueError(f"Missing TinyCC hook {name}")
             code = code.replace(old, f"\nvoid unused_{name}(")
+        # TinyCC normally stores pending jump lists in machine-code
+        # displacements. Our hooks keep symbolic edges in a separate table.
+        for signature in ("int gjmp", "void gjmp_addr", "ST_FUNC int gjmp_cond",
+                          "ST_FUNC int gjmp_append", "ST_FUNC void gsym_addr",
+                          "ST_FUNC void gen_cvt_csti", "ST_FUNC void gen_cvt_sxtw"):
+            result, name = signature.rsplit(" ", 1)
+            old = f"\n{signature}("
+            if code.count(old) != 1:
+                raise ValueError(f"Missing TinyCC jump hook {name}")
+            code = code.replace(old, f"\n{result} unused_{name}(")
         write_byte = "ST_FUNC void g(int c)\n{"
         if code.count(write_byte) != 1:
             raise ValueError("Missing TinyCC byte writer")

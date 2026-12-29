@@ -53,6 +53,27 @@ class TinyCCTests(unittest.TestCase):
                 self.assertEqual(p.returncode, 1, p.stderr)
                 self.assertEqual(p.stdout, b"")
 
+    def test_symbolic_loop_and_data(self):
+        ld = (HERE.parent / "ld/ld.c").read_bytes()
+        source = (b"typedef unsigned char uint8_t;static const uint8_t obj[]={46,116,101,120,116,0,0,0};"
+                  + ld[ld.index(b"enum { LIMIT"):ld.index(b"static uint8_t obj")]
+                  + ld[ld.index(b"enum kind"):ld.index(b"struct symbol")]
+                  + ld[ld.index(b"static bool equal"):ld.index(b"static unsigned u16")]
+                  + b"long program_main(void){if(by_index[ABI+1]){return 7;}"
+                    b"return equal(obj,sections[CODE].name,8)+sections[DATA].attributes;}")
+        asm = subprocess.check_output([self.compiler], input=source)
+        for text in (b" call equal", b" subq $48, %rsp", b".bss\nby_index:\n .zero 56",
+                     b".data\nsections:", b" jae ", b" je ", b" jmp ", b" movq %rdx, -24(%rbp)"):
+            self.assertIn(text, asm)
+        for line in asm.splitlines():
+            if line.startswith(b" j"):
+                self.assertEqual(asm.splitlines().count(line.split()[1] + b":"), 1)
+        for bad in (source + b" garbage", source.replace(b"i < n", b"i <="),
+                    source.replace(b"++i", b"i = i / 3"), source + b"static int more = 1;"):
+            p = subprocess.run([self.compiler], input=bad, capture_output=True)
+            self.assertEqual(p.returncode, 1, p.stderr)
+            self.assertEqual(p.stdout, b"")
+
     def test_no_partial_output(self):
         for source in (b"long program_main(void) { return 1; } garbage",
                        b"int unused; long program_main(void) { return 1; }",
@@ -60,7 +81,7 @@ class TinyCCTests(unittest.TestCase):
                        b"long program_main(void) { return 1; }" + b" " * 131072,
                        b"long f(long x) {return x * x;} long program_main(void){return f(2);}",
                        b"long f(long x) {return x;}",
-                       b"long f(long x) {if (x) return 1; return 2;} long program_main(void){return f(0);}"):
+                       b"long f(long x) {if (x) return 1; return x / 3;} long program_main(void){return f(0);}"):
             with self.subTest(prefix=source[:32]):
                 p = subprocess.run([self.compiler], input=source, capture_output=True)
                 self.assertIn(p.returncode, (1, 2), p.stderr)

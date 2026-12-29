@@ -48,7 +48,7 @@ Write one label, directive or instruction per line. Use LF or CRLF, optional fin
 | `.globl name`, `.extern name` | Export a definition or declare an undefined reference. Use at most one declaration per name. Undeclared names must resolve locally. |
 | `.zero n` | Reserve zeroed bytes in any data section. In `.bss` these occupy no file space. |
 | `.stack n` | Request an initial stack in bytes once per object. Use a multiple of 4,096 from 4,096 through 262,144. The declaration leaves the current section unchanged. Omit it for the 16 KiB default. |
-| `.byte n` | Emit one byte from 0 through 255 in `.rdata`. |
+| `.byte n` | Emit one byte from 0 through 255 in `.rdata` or `.data`. |
 | `.quad n`, `.quad name`, `.quad name+8`, `.quad name-4` | Emit one little-endian value in `.rdata` or `.data`. Constants range from −2⁶³ to 2⁶⁴−1. Symbol addends are signed 64-bit. |
 
 In the table, a register means one of `%rax`, `%rcx`, `%rdx`, `%rbx`, `%rsp`, `%rbp`, `%rsi` and `%rdi`. Additional forms name their registers explicitly. Use signed 32-bit immediates and displacements. Stack slots such as `-8(%rbp)` and `(%rsp)` allow either stack base and an optional displacement. The assembler checks encoding widths. The author owns stack allocation, alignment, calling convention and register preservation.
@@ -60,8 +60,10 @@ In the table, a register means one of `%rax`, `%rcx`, `%rdx`, `%rbx`, `%rsp`, `%
 | `notq` | Complement all 64 bits of one register |
 | `andq`, `orq` | AND or OR the source register into the destination register |
 | `shlq` | Shift a register left by an immediate count from `$0` through `$63` |
-| `leaq` | Load the address of a defined `.rdata` label with `name(%rip), register` |
+| `leaq` | Load the address of a defined `.rdata`, `.data` or `.bss` label with `name(%rip), register` |
 | `movzbq` | Read one byte at `(register)` into a register, clearing all higher bits |
+| `movq`, `movl` | Read eight or four bytes using `(%rax)`, `(%rcx)`, `(%rdx)` or `(%rsi)` into a register of the same width |
+| `movslq` | Sign-extend a 32-bit register into a 64-bit register |
 | `movl` | Copy four bytes between a 32-bit register and `disp(%rbp)` in either direction |
 | `movl` | Copy between the 32-bit forms of the eight registers, clearing the destination’s high half |
 | `movl` | Load `disp(%rdi)` into `%eax` or `%ecx`, clearing the upper 32 bits |
@@ -69,8 +71,8 @@ In the table, a register means one of `%rax`, `%rcx`, `%rdx`, `%rbx`, `%rsp`, `%
 | `addq`, `subq`, `cmpq` | Register or immediate to register |
 | `imulq`, `testq` | Two registers |
 | `negq`, `pushq`, `popq` | One register |
-| `setl`, `movzbq` | `setl %al` or `movzbq %al, register` |
-| `call`, `callq`, `je`, `jne`, `jb`, `ja`, `jmp` | One symbol, local or global in `.text` or explicitly external |
+| `setl`, `setne`, `movzbq` | `setl %al`, `setne %al` or `movzbq %al, register` |
+| `call`, `callq`, `je`, `jne`, `jb`, `ja`, `jae`, `jmp` | One symbol, local or global in `.text` or explicitly external |
 | `leave`, `retq`, `ret` | No operands |
 
 The [linker experiment](../ld-trial/README.md#what-each-path-does) uses
@@ -85,7 +87,7 @@ The first pass sizes sections and collects symbols and fixups. The second encode
 
 An explicit `.stack` adds a removable `.mdstack` section immediately before `.mdabi`. Its eight name bytes occupy the entire COFF name field. Use characteristics `0x00100800`, one unsigned little-endian 64-bit byte count and no symbols or relocations in that section. The record costs 40 header bytes and eight payload bytes. [LD consumes it](../ld/README.md#input-and-output) when writing the program header. Without a declaration the earlier object layout is unchanged.
 
-Local branches and calls use fixed near displacements resolved in the assembler. RIP-relative addresses of read-only data, global calls and external control transfers leave a zero field and a `REL32` relocation. Pointers retain their signed addend and an `ADDR64` relocation. Symbols appear in order of first mention. Only globals, externals and locals needed by relocations enter the symbol table. Names longer than eight bytes use the string table. The [relocation contract](https://github.com/Mega-DOS/Design/blob/main/docs/specs/09-native-tools.md#amd64-link-time-relocations) assigns final address and range checks to the linker.
+Local branches and calls use fixed near displacements resolved in the assembler. RIP-relative data addresses and global or external control transfers leave a zero field and a `REL32` relocation. Pointers retain their signed addend and an `ADDR64` relocation. Symbols appear in order of first mention. Only globals, externals and locals needed by relocations enter the symbol table. Names longer than eight bytes use the string table. The [relocation contract](https://github.com/Mega-DOS/Design/blob/main/docs/specs/09-native-tools.md#amd64-link-time-relocations) assigns final address and range checks to the linker.
 
 Anonymous snippets can assemble with no symbols. Core's checked link rejects such inputs. The ordinary program proof needs an exported `program_main` and the exact symbol inventory accepted by that proof. Unresolved externals require a provider and are tested separately with two objects on the host.
 
