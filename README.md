@@ -1,14 +1,17 @@
 # Buildchain
 
-Buildchain provides the C compiler (CC), assembler (AS) and linker (LD)
-for [Mega-DOS](https://mega-dos.dev/). They can build a working
-[COPY command](#build-copy-from-c) inside the Stage 0 monitor.
-They can also [rebuild all three tools](https://github.com/Mega-DOS/Core/blob/main/docs/test/self-host-cc.md)
-from self-contained replacement sources inside the guest.
+[Mega-DOS](https://mega-dos.dev/) has two C compilers. The Stage 0
+compiler (CC), assembler (AS) and linker (LD) can build [COPY](#build-copy-from-c)
+and replacements for all three tools from self-contained C sources.
+
+Stage 0 also builds the [new compiler](compiler/README.md) on Q35.
+Once we remove CC, the new compiler works with the same AS and LD.
+It handles a small part of C23. It cannot yet compile its own source.
 
 | Start here | What you can check |
 | --- | --- |
 | [Build the new C23 compiler on Q35](compiler/README.md) | Remove Stage 0 CC and run 83 programs with the new compiler, AS and LD. |
+| [Rebuild the Stage 0 tools on three fresh boots](https://github.com/Mega-DOS/Core/blob/eb324e30039bfddfb7d7194b389435084feb5703/docs/test/toolchain.md) | Compare two generations of replacements and check their answers independently. |
 | [Print TinyCC assembly on the host](experiments/ld-trial/README.md#reproduce-on-arm64-macos) | Inspect the call to a function from LD without booting a guest. |
 | [Compare both compilers on Q35](https://github.com/Mega-DOS/Core/blob/main/docs/test/ld-trial.md#run-the-trial) | Run both programs and compare their 64-bit results with Clang. |
 | [Rebuild LD from source](experiments/ld/README.md#rebuild-ld) | Drive the complete replacement source through seed CC, AS and LD. |
@@ -23,10 +26,9 @@ turns the object into a program the monitor can run immediately.
 The assembly and object stay in guest memory between commands. Core exports
 copies for inspection. The next tool reads the original guest buffer.
 
-Core checks the exact revision and bytes of each seed. Choose the
-[guest test](#compare-the-compilers-on-ld) first. Its guide gives the
-matching checkouts. Keep the older Core checkout that writes the seed
-images separate from the Core checkout that runs Q35.
+Core checks the exact revision and bytes of each seed. Start with the
+guide for your test. The [new compiler](compiler/README.md#reproduce-the-checks)
+and the [LD comparison](#compare-the-compilers-on-ld) use different revisions.
 
 ## Build the first experiment
 
@@ -56,6 +58,11 @@ building [guest seeds](#how-a-guest-build-works). The default is `../Core`.
 The [builder](experiments/cc65/build.py) stops if the revision differs or
 the checked build inputs have local edits.
 
+For `make compiler-q35`, `CORE` selects the newer checkout that runs the
+monitor. `STAGE0` selects a separate Buildchain checkout containing the
+reviewed seeds. Run the target from the checkout containing the new compiler.
+The [setup commands](compiler/README.md#reproduce-the-checks) pin all four.
+
 ## Build the assembler
 
 Use the same pinned Core checkout. These targets leave the compiler sources and its `.build/cc65` directory untouched.
@@ -77,11 +84,12 @@ make linker test-linker MD_CORE=../Core-cc65
 
 The [linker guide](experiments/ld/README.md) describes the accepted objects, limits, entry sequence and stack budget.
 
-The tool guides also describe the full replacement chain. Seed CC builds the
-self-contained replacement compiler, which rebuilds itself plus AS and LD;
-the rebuilt trio then compiles, assembles, links and runs a second, unrelated
-C program. Run `make test-bootstrap-compiler`, `test-bootstrap-assembler` and
-`test-bootstrap-linker` with the same pinned Core writer before the guest proof.
+Check the self-contained replacements with the same writer before the
+[guest rebuild](https://github.com/Mega-DOS/Core/blob/main/docs/test/self-host-cc.md).
+
+```sh
+make test-bootstrap-compiler test-bootstrap-assembler test-bootstrap-linker MD_CORE=../Core-cc65
+```
 
 ## Build COPY from C
 
@@ -137,7 +145,7 @@ run LD OBJECT PROGRAM LDLOG
 run PROGRAM
 ```
 
-Expect a 247-byte object, a 1,536-byte executable and exit 42. The loader supplies the zero-filled pages. This example exercises capacity. The compiler still needs more C language support to rebuild the tools from source.
+Expect a 247-byte object, a 1,536-byte executable and exit 42. The loader supplies the zero-filled pages. This example checks image capacity. The original arithmetic compiler used here accepts a much smaller language than the [Stage 0 compiler that rebuilds the tools](experiments/ccstream/README.md).
 
 ### Check the combination on Q35
 

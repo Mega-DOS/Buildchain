@@ -284,6 +284,11 @@ The self-build checks reserve at least 16 KiB after the seed translation and
 24 KiB after the replacement translation so source growth cannot silently
 consume the arena boundary.
 
+The [three-boot test](https://github.com/Mega-DOS/Core/blob/eb324e30039bfddfb7d7194b389435084feb5703/docs/test/toolchain.md)
+checks that the replacements can build themselves again and give the right
+answers. In a separate test the seed CC builds [the new C23 compiler](../../compiler/README.md)
+from a different source. That compiler still needs Stage 0 to build it.
+
 ### Checks
 
 The [host tests](test_cc.py) run CC, AS and LD with counted streams.

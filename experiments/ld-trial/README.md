@@ -63,7 +63,9 @@ the argument at `-8(%rbp)`.
 uses a whole object and checks the same value, `0xfedcba9876543210`, in
 the guest. Both paths use a staged read-only array. LD normally fills
 writable storage from its input stream. The [section parser](#parse-a-table) works with staged input.
-The complete linker still needs stream and header support.
+Both trial compilers stop at the headers in [the original LD](../ld/ld.c).
+The [guest rebuild](../ld/README.md#rebuild-ld) uses a separate,
+self-contained [linker source](../ld/bootstrap.c).
 
 ## Compare section names
 
