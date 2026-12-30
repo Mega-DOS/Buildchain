@@ -301,6 +301,15 @@ arena. The test checks CC's reported use against their combined length. It
 requires at least 16 KiB free after seed CC and 24 KiB after replacement CC
 for each tool. A long comment can fit where a shorter expression fails.
 
+For the [Design #45](https://github.com/Mega-DOS/Design/issues/45#issuecomment-8208652611)
+comparison, the test adds a function with 69 copies of `x=x*3+6;` to
+`bootstrap.c` in memory. Padding to the same length leaves stock assembly
+unchanged. At this revision the function takes the source to 65,515 bytes
+and assembly to 417,896. The 24,493 bytes left exceed the seed reserve by
+8,109 and miss the replacement reserve by 83. Translation succeeds. The
+replacement **reserve check** rejects this variant. The test recomputes
+both margins so a change to code generation can improve them.
+
 Each row below is a complete tool build. Both chains must also fit these
 [output buffers](bootstrap_test.py), in KiB.
 

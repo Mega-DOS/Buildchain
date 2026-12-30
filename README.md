@@ -51,6 +51,22 @@ The build uses `clang` and `lld-link` on your path. Set `CLANG` and `LLD_LINK` t
 - [Host checks](experiments/cc65/test_build.py) build twice, check the ordinary program header, reject incompatible link layouts and verify that a failed link preserves both existing files.
 - The reference compiler is 9,216 bytes. Its SHA-256 is `7aead0722db02570e227bb5e2512e013b69e21b3864ecf0f70beeb61eeb871f5`. Other host tool versions may produce different bytes.
 
+### Check the host tools
+
+With the same writer checkout, run the full host suite with one command.
+
+```sh
+make test-host MD_CORE=../Core-cc65
+```
+
+This builds and tests the original compiler, stream tools, all three
+bootstrap tools and the [new compiler](compiler/README.md). Make shares
+the [capacity checks](experiments/ccstream/README.md#capacity-checks)
+across the bootstrap targets. The [Host tools workflow](.github/workflows/host-tools.yml)
+runs this command on Linux. Common checks cover repository hygiene separately.
+Neither workflow boots Q35. Run the [three-boot test](experiments/ccstream/README.md)
+and [compiler qualification](compiler/README.md#reproduce-the-checks) separately.
+
 ### MD_CORE
 
 Set `MD_CORE` to the [writer checkout](#build-the-first-experiment) when

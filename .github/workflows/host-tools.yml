@@ -1,0 +1,36 @@
+# Build both host chains with the same Core writer as the local tests.
+# Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE and README.md.
+name: Host tools
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  toolchain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out Buildchain
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: Buildchain
+          persist-credentials: false
+      - name: Check out the pinned Core writer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Mega-DOS/Core
+          ref: ac82d547e7a8ab3bd1ab0c38ef29e6761cb0c3ab
+          path: Core-cc65
+          persist-credentials: false
+      - name: Prepare Clang and LLD
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18
+          clang-18 --version
+          lld-link-18 --version
+      - name: Check host tools, capacity and compiler semantics
+        working-directory: Buildchain
+        env:
+          CLANG: clang-18
+          LLD_LINK: lld-link-18
+        run: make test-host MD_CORE=../Core-cc65

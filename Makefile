@@ -11,6 +11,12 @@ build:
 test:
 	$(PYTHON) -B experiments/cc65/test_build.py
 
+# One invocation shares test-bootstrap-capacity across all three tools.
+# The two Q35 qualifications use separate pinned checkouts and real guests.
+.PHONY: test-host
+test-host: test test-stream-compiler test-assembler test-linker \
+           test-bootstrap-compiler test-bootstrap-assembler test-bootstrap-linker test-compiler
+
 .PHONY: assembler test-assembler test-bootstrap-assembler
 assembler:
 	$(PYTHON) -B experiments/as/build_as.py

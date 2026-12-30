@@ -102,6 +102,35 @@ class Capacity(BootstrapTools):
                     self.assertEqual(self.measure(chain, tool, padded, report=False),
                                      self.measure(chain, tool, PROGRAM, report=False))
 
+    def test_dense_function_and_padding_cost_different_amounts(self):
+        # Use the #45 function with external linkage so the host compiler
+        # can also build the variant without an unused-static diagnostic.
+        original = (HERE / "bootstrap.c").read_bytes()
+        function = b"\n       long trial(long x){" + b"x=x*3+6;" * 69 + b"return x;}\n"
+        dense = original + function
+        padded = original.ljust(len(dense))
+        for chain, reserve in RESERVES.items():
+            with self.subTest(chain=chain):
+                def translate(source):
+                    asm, log = self.invoke(chain + "-cc", source, DESTINATIONS["cc"][0])
+                    return asm, log.split(b"capacity ")[0]
+
+                plain, _ = translate(original)
+                blank, _ = translate(padded)
+                self.assertEqual(plain, blank)
+                code, diagnostic = translate(dense)
+                self.assertGreater(len(code), len(blank))
+                free = ARENA - len(dense) - len(code)
+                print(f"{chain} dense CC source={len(dense)} assembly={len(code)} "
+                      f"free={free} margin={free-reserve}")
+                # Compare the guard with independent byte accounting. Future
+                # code generation can change the margin in either direction.
+                if free < reserve:
+                    with self.assertRaisesRegex(AssertionError, f"{free} bytes free, needs {reserve}"):
+                        check_arena(dense, code, diagnostic, chain)
+                else:
+                    self.assertEqual(check_arena(dense, code, diagnostic, chain), free)
+
     def test_table_boundaries(self):
         functions = PROGRAM + b"".join(f"long f{i}(void){{return 1;}}\n".encode()
                                        for i in range(127))
