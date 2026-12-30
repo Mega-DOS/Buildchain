@@ -335,9 +335,12 @@ source length, then the space **left**. Arena, assembly, object, image and
 The [counters](counters.c) and [reporting code](capacity_main.c) run only
 in the host harness. Host `stack_sample=0` supplies no stack measurement.
 The tests cross the former source limits with padding, fill the arena to
-each reserve and check the next byte. Separate inputs exercise the function,
-symbol, fixup and `.bss` limits. Use the three-boot test above to check
-execution and reproducibility in the guest.
+each reserve and check the next byte. Both chains also fill the physical
+CC arena, AS source and object workspaces, LD input and each table listed
+above. Each extra byte or entry must fail. A stream one byte short may
+contain a prefix. The test discards it and requires a complete retry in
+the exact space needed. The three-boot test above checks execution and
+reproducibility in the guest.
 
 ### Checks
 

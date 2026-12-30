@@ -131,6 +131,115 @@ class Capacity(BootstrapTools):
                 else:
                     self.assertEqual(check_arena(dense, code, diagnostic, chain), free)
 
+    def test_cc_declaration_tables(self):
+        def names(n):
+            return b",".join(f"x{i}".encode() for i in range(n))
+
+        def declarations(key, count):
+            if key == "constants":
+                return b"enum {" + names(count) + b"};\n"
+            if key == "fields":
+                return b"struct a {char s[4]; unsigned " + names(count-1) + b";};\n"
+            if key == "fields2":
+                return declarations("fields", 2) + b"struct b {unsigned " + names(count) + b";};\n"
+            header, decl = {
+                "byte_objects": (b"typedef unsigned char uint8_t;\n", "static uint8_t x{}[1];\n"),
+                "wide_objects": (b"typedef unsigned long uint64_t;\n", "static uint64_t x{}[1];\n"),
+                "globals": (b"", "static unsigned x{};\n"),
+            }[key]
+            return header + b"".join(decl.format(i).encode() for i in range(count))
+
+        for chain in RESERVES:
+            for key, error in (("constants", b"excess constant"), ("fields", b"excess field"),
+                               ("fields2", b"excess field"), ("globals", b"excess scalar"),
+                               ("byte_objects", b"byte object limit"), ("wide_objects", b"wide array limit")):
+                with self.subTest(chain=chain, table=key):
+                    limit = LIMITS["cc"][key]
+                    full = declarations(key, limit) + PROGRAM
+                    product, log = self.invoke(chain + "-cc", full, 16384)
+                    self.assertTrue(product)
+                    self.assertEqual(self.counts("cc", log.split(b"capacity ")[1])[key], limit)
+                    extra = declarations(key, limit+1) + PROGRAM
+                    out, log = self.invoke(chain + "-cc", extra, 16384, status=1)
+                    self.assertEqual(out, b"")
+                    self.assertIn(error, log)
+
+    def test_output_boundaries(self):
+        for chain in RESERVES:
+            data = PROGRAM
+            for stage, limit in zip(("cc", "as", "ld"), DESTINATIONS["cc"]):
+                with self.subTest(chain=chain, stage=stage):
+                    tool = chain + "-" + stage
+                    full, log = self.invoke(tool, data, limit)
+                    self.assertTrue(full)
+                    prefix, failure = self.invoke(tool, data, len(full)-1, status=1)
+                    self.assertEqual(prefix, full[:-1])
+                    self.assertNotIn(b"capacity ", failure)
+                    # Discard the failed prefix. Only advance after an exact-fit retry.
+                    self.assertEqual(self.invoke(tool, data, len(full)), (full, log))
+                    data = full
+
+    def test_as_and_ld_workspaces(self):
+        prelude = ENTRY + b"retq\n.data\n.zero "
+        limit = 128 * 1024
+        for chain in RESERVES:
+            with self.subTest(chain=chain):
+                assembler, linker = chain + "-as", chain + "-ld"
+                small, _ = self.invoke(assembler, prelude + b"1\n", limit)
+                fill = limit - len(small) + 1
+                exact = (prelude + str(fill).encode() + b"\n").ljust(448 * 1024)
+                obj, _ = self.invoke(assembler, exact, limit)
+                self.assertEqual(len(obj), limit)
+                image, _ = self.invoke(linker, obj, 132 * 1024)
+                self.assertTrue(image)
+                for tool, data, error in (
+                    (assembler, exact + b" ", b"input limit"),
+                    (assembler, prelude + str(fill+1).encode() + b"\n", b"object limit"),
+                    (linker, obj + b"x", b"object limit"),
+                ):
+                    out, log = self.invoke(tool, data, 132 * 1024, status=1)
+                    self.assertEqual(out, b"")
+                    self.assertIn(error, log)
+
+    def test_cc_workspace(self):
+        # The stream runtime is emitted last, after temporary frame space
+        # has been reclaimed. Thus the final byte is also the high-water mark.
+        source = b"long stream_main(void) { return 29; }\n"
+        for chain in RESERVES:
+            with self.subTest(chain=chain):
+                tool = chain + "-cc"
+                assembly, _ = self.invoke(tool, source, 16384)
+                full = source.rjust(ARENA - len(assembly))
+                out, log = self.invoke(tool, full, 16384)
+                self.assertEqual(out, assembly)
+                self.assertIn(f"arena={ARENA} ".encode(), log)
+                out, log = self.invoke(tool, b" " + full, 16384, status=1)
+                self.assertEqual(out, b"")
+                self.assertIn(b"arena exhausted", log)
+
+    def test_linker_relocation_limit(self):
+        # AS cannot emit 4,097 fixups. Reserve five instruction bytes for
+        # another call, then append a complete relocation before the symbols.
+        source = ENTRY + b"call program_main\n" * 4096 + b"retq\n" * 5
+        for chain in RESERVES:
+            with self.subTest(chain=chain):
+                full, _ = self.invoke(chain + "-as", source, 128*1024)
+                _, log = self.invoke(chain + "-ld", full, 132*1024)
+                self.assertIn(b"relocations=4096/4096", log)
+                table, = unpack_from("<I", full, 8)
+                size, raw, fixups = unpack_from("<III", full, 20 + 16)
+                self.assertEqual(size, 5 * 4097)
+                self.assertEqual(table, fixups + 4096 * 10)
+                extra = bytearray(full)
+                extra[raw+size-5:raw+size] = full[raw:raw+5]
+                extra[table:table] = full[fixups:fixups+10]
+                pack_into("<I", extra, table, size-4)
+                pack_into("<H", extra, 20+32, 4097)
+                pack_into("<I", extra, 8, table+10)
+                out, log = self.invoke(chain + "-ld", extra, 132*1024, status=1)
+                self.assertEqual(out, b"")
+                self.assertIn(b"relocation extent", log)
+
     def test_table_boundaries(self):
         functions = PROGRAM + b"".join(f"long f{i}(void){{return 1;}}\n".encode()
                                        for i in range(127))
@@ -147,9 +256,7 @@ class Capacity(BootstrapTools):
                     product, log = self.invoke(tool, full, 128*1024)
                     counts = self.counts(stage, log.split(b"capacity ")[1])
                     self.assertEqual(counts[key], LIMITS[stage][key])
-                    if key == "fixups":
-                        _, log = self.invoke(chain + "-ld", product, 132*1024)
-                        self.assertIn(b"relocations=4096/4096", log)
+                    self.assertTrue(product)
                     out, log = self.invoke(tool, full + extra, 128*1024, status=1)
                     self.assertEqual(out, b"")
                     self.assertIn(error, log)
