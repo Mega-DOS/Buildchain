@@ -91,6 +91,10 @@ Check the self-contained replacements with the same writer before the
 make test-bootstrap-compiler test-bootstrap-assembler test-bootstrap-linker MD_CORE=../Core-cc65
 ```
 
+These targets include the [capacity checks](experiments/ccstream/README.md#capacity-checks).
+Run `make test-bootstrap-capacity MD_CORE=../Core-cc65` on its own to see
+how much space remains when each chain rebuilds CC, AS and LD.
+
 ## Build COPY from C
 
 [Buildchain #5](https://github.com/Mega-DOS/Buildchain/issues/5) uses a [separate stream compiler](experiments/ccstream/README.md), the extended assembler and the ordinary linker. [COPY](experiments/ccstream/copy.c) runs its loop and handles errors in C. The compiler emits the launch and stream routines in the same assembly unit. Follow the [guest walkthrough](experiments/ccstream/README.md#try-the-guest-build) to test a short write and change every output byte with one source edit.

@@ -29,7 +29,9 @@ The [LD-only trial](https://github.com/Mega-DOS/Core/blob/main/docs/test/self-ho
 recorded the following sizes at [Buildchain `2ca943d`](https://github.com/Mega-DOS/Buildchain/tree/2ca943dfaa8cac21e0f83c3fe814b934739af28c).
 The [later replacement source](https://github.com/Mega-DOS/Buildchain/blob/3c238e348bfd9e9027391e9fc46f0d7d08839b63/experiments/ld/bootstrap.c)
 is 15,674 bytes. Use each trial’s pinned source and seeds to reproduce its
-measurements.
+measurements. The 16 KiB source reservation belongs to that first trial.
+The [current checks](../ccstream/README.md#capacity-checks) measure the
+combined cost of the C source and its assembly.
 
 | Artifact | Bytes | Guest reservation |
 | --- | ---: | ---: |

@@ -14,9 +14,10 @@ import unittest
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "ccstream"))
 import build_cc as builder
-from bootstrap_test import BootstrapTools
+from bootstrap_test import BootstrapTools, DESTINATIONS, check_arena
 
 SOURCE = HERE / "bootstrap.c"
+ASSEMBLY_LIMIT, OBJECT_LIMIT, IMAGE_LIMIT = DESTINATIONS["as"]
 ORDINARY = HERE / "as.c"
 LINKER_SOURCE = HERE.parent / "ld/bootstrap.c"
 SECOND = b".text\n.globl program_main\nprogram_main:\n movq $29, %rax\n retq\n"
@@ -26,17 +27,16 @@ class BootstrapAssemblerTests(BootstrapTools):
     source = SOURCE
 
     def translate(self, source):
-        assembly, cc_log = self.invoke("cc", source, 256*1024)
-        self.assertEqual(cc_log,
-                         f"arena={len(source)+len(assembly)} stack_sample=0\r\n".encode())
+        assembly, cc_log = self.invoke("cc", source, ASSEMBLY_LIMIT)
+        check_arena(source, assembly, cc_log, "seed")
         return assembly
 
     def build_replacement(self):
         source = SOURCE.read_bytes()
         assembly = self.translate(source)
-        obj, as_log = self.invoke("as", assembly, 128*1024)
+        obj, as_log = self.invoke("as", assembly, OBJECT_LIMIT)
         self.assertEqual(as_log, b"assembled\r\n")
-        image, ld_log = self.invoke("ld", obj, 64*1024)
+        image, ld_log = self.invoke("ld", obj, IMAGE_LIMIT)
         self.assertEqual(ld_log, b"linked\r\n")
         builder.seed.check_program(image, builder.seed.PORT.cpu, SOURCE)
         return assembly, obj, image
@@ -55,10 +55,9 @@ class BootstrapAssemblerTests(BootstrapTools):
 
     def test_seed_chain_builds_a_bounded_replacement(self):
         assembly, obj, image = self.build_replacement()
-        self.assertLessEqual(len(SOURCE.read_bytes()), 32*1024)
-        self.assertLessEqual(len(assembly), 256*1024)
-        self.assertLessEqual(len(obj), 128*1024)
-        self.assertLessEqual(len(image), 64*1024)
+        self.assertLessEqual(len(assembly), ASSEMBLY_LIMIT)
+        self.assertLessEqual(len(obj), OBJECT_LIMIT)
+        self.assertLessEqual(len(image), IMAGE_LIMIT)
         self.assertIn(b"write_log_byte:", assembly)
         self.assertIn(b"MD0-SYSV-LP64-NR", obj)
 

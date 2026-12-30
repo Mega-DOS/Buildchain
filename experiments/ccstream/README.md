@@ -280,14 +280,55 @@ compiler. It assembles and links every generated translation unit, checks the
 and compiles a separate program returning 29. This is reference evidence;
 [Core #85](https://github.com/Mega-DOS/Core/issues/85) drops all three seeds,
 uses the rebuilt CC, AS and LD together, and runs that second program.
-The self-build checks reserve at least 16 KiB after the seed translation and
-24 KiB after the replacement translation so source growth cannot silently
-consume the arena boundary.
 
 The [three-boot test](https://github.com/Mega-DOS/Core/blob/eb324e30039bfddfb7d7194b389435084feb5703/docs/test/toolchain.md)
 checks that the replacements can build themselves again and give the right
 answers. In a separate test the seed CC builds [the new C23 compiler](../../compiler/README.md)
 from a different source. That compiler still needs Stage 0 to build it.
+
+### Capacity checks
+
+All three `test-bootstrap-*` tool targets run the [capacity tests](test_capacity.py)
+once per Make invocation. To see just the measurements and boundary tests, run
+
+```sh
+make test-bootstrap-capacity MD_CORE=../Core-cc65
+```
+
+The old 64, 32 and 16 KiB checks counted only the C source of CC, AS and LD.
+Stage 0 keeps that source **and** its generated assembly in the same 496 KiB
+arena. The test checks CC's reported use against their combined length. It
+requires at least 16 KiB free after seed CC and 24 KiB after replacement CC
+for each tool. A long comment can fit where a shorter expression fails.
+
+Each row below is a complete tool build. Both chains must also fit these
+[output buffers](bootstrap_test.py), in KiB.
+
+| Building | Assembly | COFF object | PE image |
+| --- | ---: | ---: | ---: |
+| CC | 448 | 128 | 96 |
+| AS | 256 | 128 | 64 |
+| LD | 128 | 32 | 32 |
+
+The tests run two complete chains on the host, one built from the seed
+sources and one from the three `bootstrap.c` files. Each line gives the
+source length, then the space **left**. Arena, assembly, object, image and
+`.bss` values are bytes. Other values count free table entries.
+
+- CC tracks function names, constants, fields and global objects. The 128
+  function names include declarations.
+- AS can use 2,048 symbols and 4,096 fixups. Local references can use both
+  tables without appearing in the object.
+- LD accepts 1,024 COFF symbols, 4,096 relocations and 768 KiB of uninitialized
+  data before page rounding. The tests check LD's counts against the COFF
+  header and section records. A small image on disk can still fill `.bss`.
+
+The [counters](counters.c) and [reporting code](capacity_main.c) run only
+in the host harness. Host `stack_sample=0` supplies no stack measurement.
+The tests cross the former source limits with padding, fill the arena to
+each reserve and check the next byte. Separate inputs exercise the function,
+symbol, fixup and `.bss` limits. Use the three-boot test above to check
+execution and reproducibility in the guest.
 
 ### Checks
 

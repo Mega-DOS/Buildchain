@@ -115,7 +115,9 @@ replacement's own compiler output, the replacement-LD compiler output and a
 second program. It checks both encoders against the bytes for `sete %al`
 and `movzbq (%rbx), %rax`, and verifies that other byte destinations for
 `sete` leave the object empty. It also checks short object and log writes,
-malformed input, the source ceiling, failed reads and a clean retry.
+malformed input, the 448 KiB assembly input limit, failed reads and a clean
+retry. The [capacity checks](../ccstream/README.md#capacity-checks) measure
+the space needed to build AS from C.
 
 [Core’s AS trial](https://github.com/Mega-DOS/Core/blob/main/docs/test/self-host-as.md)
 runs the rebuilt AS in the guest and uses it to assemble LD. After discarding

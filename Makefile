@@ -18,7 +18,7 @@ assembler:
 test-assembler:
 	$(PYTHON) -B experiments/as/test_as.py
 
-test-bootstrap-assembler:
+test-bootstrap-assembler: test-bootstrap-capacity
 	$(PYTHON) -B experiments/as/test_bootstrap.py
 
 .PHONY: linker test-linker
@@ -29,7 +29,7 @@ test-linker:
 	$(PYTHON) -B experiments/ld/test_ld.py
 
 .PHONY: test-bootstrap-linker
-test-bootstrap-linker:
+test-bootstrap-linker: test-bootstrap-capacity
 	$(PYTHON) -B experiments/ld/test_bootstrap.py
 
 .PHONY: stream-compiler test-stream-compiler test-bootstrap-compiler
@@ -39,7 +39,11 @@ stream-compiler:
 test-stream-compiler:
 	$(PYTHON) -B experiments/ccstream/test_cc.py
 
-test-bootstrap-compiler:
+.PHONY: test-bootstrap-capacity
+test-bootstrap-capacity:
+	$(PYTHON) -B experiments/ccstream/test_capacity.py
+
+test-bootstrap-compiler: test-bootstrap-capacity
 	$(PYTHON) -B experiments/ccstream/test_bootstrap.py
 
 .PHONY: tinycc-trial test-tinycc-trial

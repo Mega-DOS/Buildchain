@@ -13,6 +13,26 @@ import unittest
 import build_cc as builder
 
 
+ARENA = 496 * 1024
+RESERVES = {"seed": 16 * 1024, "replacement": 24 * 1024}
+# Maximum assembly, object and executable bytes for each complete tool.
+DESTINATIONS = {
+    "cc": (448*1024, 128*1024, 96*1024),
+    "as": (256*1024, 128*1024, 64*1024),
+    "ld": (128*1024, 32*1024, 32*1024),
+}
+
+
+def check_arena(source, assembly, log, chain):
+    used = len(source) + len(assembly)
+    if log != f"arena={used} stack_sample=0\r\n".encode():
+        raise AssertionError(f"{chain} expected {used} arena bytes, got {log!r}")
+    free = ARENA - used
+    if free < RESERVES[chain]:
+        raise AssertionError(f"{chain} CC has {free} bytes free, needs {RESERVES[chain]} in reserve")
+    return free
+
+
 class BootstrapTools(unittest.TestCase):
     source: Path
 
@@ -21,10 +41,14 @@ class BootstrapTools(unittest.TestCase):
         folder = TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
         cls.work = Path(folder.name)
-        root = builder.HERE.parent
-        host = root / "as/host_streams.c"
         flags = [builder.seed.PORT.cpu.compiler()[0], "-std=c23", "-Wall", "-Wextra",
                  "-Werror", "-O2", "-iquote", builder.seed.CORE / builder.seed.ENTRY.parent]
+        cls.build_tools(flags)
+
+    @classmethod
+    def build_tools(cls, flags):
+        root = builder.HERE.parent
+        host = root / "as/host_streams.c"
         for name, source, runtime in (
             ("cc", builder.SOURCE, host),
             ("as", root / "as/as.c", host),
