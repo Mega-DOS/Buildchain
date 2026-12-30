@@ -33,7 +33,7 @@ $RECYCLE.BIN/
 .Trash-*/
 .nfs*
 
-# Keep skills-lock.json tracked and install skills locally.
+# Keep locally installed skills out of the repository.
 /.agents/skills/
 
 # Cross-built images and local verification output

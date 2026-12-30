@@ -5,4 +5,4 @@ permissions:
   contents: read
 jobs:
   common:
-    uses: Mega-DOS/.github/.github/workflows/shared-checks.yml@670218ec62664e08bc2e80e16cd52c7988dcc6ff
+    uses: Mega-DOS/.github/.github/workflows/shared-checks.yml@bb055fb9111ccc9229c883d33717fb1172c5206d
