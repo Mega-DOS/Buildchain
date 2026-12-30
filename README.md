@@ -8,6 +8,7 @@ from self-contained replacement sources inside the guest.
 
 | Start here | What you can check |
 | --- | --- |
+| [Build the new C23 compiler on Q35](compiler/README.md) | Remove Stage 0 CC and run 83 programs with the new compiler, AS and LD. |
 | [Print TinyCC assembly on the host](experiments/ld-trial/README.md#reproduce-on-arm64-macos) | Inspect the call to a function from LD without booting a guest. |
 | [Compare both compilers on Q35](https://github.com/Mega-DOS/Core/blob/main/docs/test/ld-trial.md#run-the-trial) | Run both programs and compare their 64-bit results with Clang. |
 | [Rebuild LD from source](experiments/ld/README.md#rebuild-ld) | Drive the complete replacement source through seed CC, AS and LD. |

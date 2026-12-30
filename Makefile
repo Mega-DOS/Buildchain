@@ -48,3 +48,13 @@ tinycc-trial:
 
 test-tinycc-trial:
 	TINYCC="$(TINYCC)" $(PYTHON) -B experiments/ld-trial/test_tinycc.py
+
+.PHONY: test-compiler
+test-compiler:
+	$(PYTHON) -B compiler/test_compiler.py
+
+CORE ?= ../Core
+STAGE0 ?= ../Buildchain-reviewed
+.PHONY: compiler-q35
+compiler-q35:
+	PYTHONPATH="$(abspath $(CORE))" $(PYTHON) -Bu compiler/q35.py --buildchain "$(STAGE0)" $(COMPILER_ARGS)
