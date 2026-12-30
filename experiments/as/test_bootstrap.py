@@ -7,45 +7,23 @@ Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 """
 
 from pathlib import Path
-import subprocess
+from struct import unpack_from
 import sys
-from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "ccstream"))
 import build_cc as builder
+from bootstrap_test import BootstrapTools
 
 SOURCE = HERE / "bootstrap.c"
-HOST = HERE.parent / "ld/bootstrap_host.c"
 ORDINARY = HERE / "as.c"
 LINKER_SOURCE = HERE.parent / "ld/bootstrap.c"
 SECOND = b".text\n.globl program_main\nprogram_main:\n movq $29, %rax\n retq\n"
 
 
-class BootstrapAssemblerTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        folder = TemporaryDirectory()
-        cls.addClassCleanup(folder.cleanup)
-        cls.work = Path(folder.name)
-        compiler = builder.seed.PORT.cpu.compiler()[0]
-        flags = [compiler, "-std=c23", "-Wall", "-Wextra", "-Werror", "-O2"]
-        include = ["-iquote", builder.seed.CORE / builder.seed.ENTRY.parent]
-        sources = {
-            "cc": [builder.SOURCE, HERE / "host_streams.c"],
-            "as": [ORDINARY, HERE / "host_streams.c"],
-            "ld": [HERE.parent / "ld/ld.c", HERE / "host_streams.c"],
-            "bootstrap": [SOURCE, HOST],
-        }
-        for name, units in sources.items():
-            subprocess.run([*flags, *include, *units, "-o", cls.work / name], check=True)
-
-    def invoke(self, tool, source, capacity, log=4096, status=0, *extra):
-        proc = subprocess.run([self.work / tool, str(capacity), str(log), *map(str, extra)],
-                              input=source, capture_output=True, timeout=30)
-        self.assertEqual(proc.returncode, status, proc.stderr)
-        return proc.stdout, proc.stderr
+class BootstrapAssemblerTests(BootstrapTools):
+    source = SOURCE
 
     def translate(self, source):
         assembly, cc_log = self.invoke("cc", source, 256*1024)
@@ -64,12 +42,15 @@ class BootstrapAssemblerTests(unittest.TestCase):
         return assembly, obj, image
 
     def test_source_boundary_and_first_ordinary_diagnostic(self):
-        assembly, diagnostic = self.invoke("cc", ORDINARY.read_bytes(), 256*1024, status=1)
+        source = ORDINARY.read_bytes()
+        assembly, diagnostic = self.invoke("cc", source, 256*1024, status=1)
         self.assertEqual(assembly, b"")
+        # Seed CC reserves the source and opens .text before parsing fails.
+        used = len(source) + len(b".text\n")
         self.assertEqual(
             diagnostic,
             b"error at line 3, byte 142 - expected long or unsigned function\r\n"
-            b"arena=24499 stack_sample=0\r\n",
+            + f"arena={used} stack_sample=0\r\n".encode(),
         )
 
     def test_seed_chain_builds_a_bounded_replacement(self):
@@ -93,6 +74,22 @@ class BootstrapAssemblerTests(unittest.TestCase):
                 expected = self.invoke("as", assembly, 128*1024)
                 actual = self.invoke("bootstrap", assembly, 128*1024)
                 self.assertEqual(actual, expected)
+
+    def test_byte_operands(self):
+        for tool in ("as", "bootstrap"):
+            for reg in (b"cl", b"dl", b"bl", b"spl", b"bpl", b"sil", b"dil"):
+                with self.subTest(tool=tool, reg=reg):
+                    unit = b".text\nretq\nsete %" + reg + b"\n"
+                    self.assertEqual(self.invoke(tool, unit, 512, status=1),
+                                     (b"", b"line 3, column 1: invalid operand\r\n"))
+            for instruction, encoding in ((b"sete %al", "0f94c0"),
+                                          (b"movzbq (%rbx), %rax", "480fb603")):
+                with self.subTest(tool=tool, instruction=instruction):
+                    obj, log = self.invoke(tool, b".text\n" + instruction, 512)
+                    self.assertEqual(log, b"assembled\r\n")
+                    # Raw size and pointer in the first COFF section (.text).
+                    size, raw = unpack_from("<II", obj, 20 + 16)
+                    self.assertEqual(obj[raw:raw+size], bytes.fromhex(encoding))
 
     def test_failures_leave_prefixes_and_fresh_retry_succeeds(self):
         expected, _ = self.invoke("bootstrap", SECOND, 16*1024)

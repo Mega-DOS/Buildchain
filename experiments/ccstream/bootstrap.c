@@ -7,6 +7,7 @@ typedef int int32_t;
 typedef long int64_t;
 
 enum { SPACE = 496 * 1024, STACK = 256 * 1024 };
+enum { TAG, TAG2, TABLE, TABLE2, POINTERS, SPECIAL_COUNT };
 enum type { BOOL, BYTE, INT, UINT, LONG, U64, BYTES, U64PTR,
             OPAQUE, CHARS, RECORD, RECORD2, NIL };
 static uint8_t arena[SPACE];
@@ -25,7 +26,7 @@ static uint64_t global_names[64];
 static uint64_t global_types[64];
 static uint64_t signatures[128];
 static uint64_t types[32];
-static uint64_t special_names[5];
+static uint64_t special_names[SPECIAL_COUNT];
 static unsigned end;
 static unsigned pos;
 static unsigned used;
@@ -275,21 +276,14 @@ static void slot(int32_t i) {
     emit("(%rbp)");
 }
 static bool global_name(uint64_t id) {
-    for (unsigned i = 0; i < nbyte_object; ++i)
-        if (lookup(id, byte_names+i, 1) >= 0) return true;
-    for (unsigned i = 0; i < nwide_object; ++i)
-        if (lookup(id, wide_names+i, 1) >= 0) return true;
-    for (unsigned i = 0; i < nglobal_object; ++i)
-        if (lookup(id, global_names+i, 1) >= 0) return true;
-    return lookup(id, special_names+2, 1) >= 0 ||
-           lookup(id, special_names+3, 1) >= 0 ||
-           lookup(id, special_names+4, 1) >= 0 ||
+    return lookup(id, byte_names, nbyte_object) >= 0 ||
+           lookup(id, wide_names, nwide_object) >= 0 ||
+           lookup(id, global_names, nglobal_object) >= 0 ||
+           lookup(id, special_names+TABLE, SPECIAL_COUNT-TABLE) >= 0 ||
            lookup(id, constants, nconstant) >= 0;
 }
 static int32_t global_object(uint64_t id) {
-    for (unsigned i = 0; i < nglobal_object; ++i)
-        if (lookup(id, global_names+i, 1) >= 0) return i;
-    return -1;
+    return lookup(id, global_names, nglobal_object);
 }
 static void define_global(uint64_t id, unsigned type) {
     if (nglobal_object == 64 || global_name(id)) {
@@ -303,14 +297,10 @@ static void define_global(uint64_t id, unsigned type) {
     number(type <= UINT ? 4 : 8, false); emit("\n.text\n");
 }
 static int32_t byte_object(uint64_t id) {
-    for (unsigned i = 0; i < nbyte_object; ++i)
-        if (lookup(id, byte_names+i, 1) >= 0) return i;
-    return -1;
+    return lookup(id, byte_names, nbyte_object);
 }
 static int32_t wide_object(uint64_t id) {
-    for (unsigned i = 0; i < nwide_object; ++i)
-        if (lookup(id, wide_names+i, 1) >= 0) return i;
-    return -1;
+    return lookup(id, wide_names, nwide_object);
 }
 static void define(uint64_t id, unsigned type) {
     if (nlocal == 32 || lookup(id, locals, nlocal) >= 0 || global_name(id)) {
@@ -355,15 +345,17 @@ static void assign(unsigned dst, unsigned src) {
     if (dst != src && (src >= BYTES || dst >= BYTES) &&
         !(dst == OPAQUE && src >= BYTES) && !(src == OPAQUE && dst == BYTES))
         fail("incompatible pointer");
-    convert(dst);
+    if (dst != src) convert(dst);
 }
+// Fixed slots leave the 16-byte-aligned stack unchanged across nested calls.
 static void save_value(void) {
-    emit(" pushq %rax\n");
+    emit(" movq %rax, "); slot(nlocal + live); emit("\n");
     live += 1;
+    if (nlocal + live > slots) slots = nlocal + live;
 }
 static void restore(const char *reg) {
-    emit(" popq "); emit(reg); emit("\n");
     live = live - 1;
+    emit(" movq "); slot(nlocal + live); emit(", "); emit(reg); emit("\n");
 }
 static unsigned expr(unsigned min);
 static unsigned call(uint64_t id) {
@@ -375,15 +367,18 @@ static unsigned call(uint64_t id) {
     unsigned function = found;
     unsigned count = signature_count(function);
     for (unsigned i = 0; i < count; ++i) {
-        if (i) need(',');
+        if (i) { save_value(); need(','); }
         assign(signature_arg(function, i), expr(1));
-        save_value();
     }
     need(')');
     if (take('(')) fail("called result");
-    if (count > 0) restore(count == 1 ? "%rdi" : count == 2 ? "%rsi" : "%rdx");
-    if (count > 1) restore(count == 2 ? "%rdi" : "%rsi");
-    if (count > 2) restore("%rdi");
+    if (count == 3) {
+        emit(" movq %rax, %rdx\n");
+        restore("%rsi"); restore("%rdi");
+    } else if (count == 2) {
+        emit(" movq %rax, %rsi\n");
+        restore("%rdi");
+    } else if (count) emit(" movq %rax, %rdi\n");
     emit(" call "); symbol(id); emit("\n");
     unsigned result = signature_result(function);
     convert(result);
@@ -486,14 +481,14 @@ static void enumeration(void) {
     need('}'); need(';');
 }
 static void record_type(void) {
-    bool second = token_len(special_names[0]);
-    if (token_len(special_names[1])) {
+    bool second = token_len(special_names[TAG]);
+    if (token_len(special_names[TAG2])) {
         fail("two record types");
         return;
     }
     uint64_t name = ident();
-    if (second) special_names[1] = name;
-    else special_names[0] = name;
+    if (second) special_names[TAG2] = name;
+    else special_names[TAG] = name;
     need('{');
     unsigned count = second ? nfield2 : nfield;
     if (!second) {
@@ -535,23 +530,23 @@ static void data_byte(unsigned n) {
 }
 static void record_array(void) {
     uint64_t type_name = ident();
-    bool second = lookup(type_name, special_names+1, 1) >= 0;
-    if (lookup(type_name, special_names, 1) < 0 && !second) {
+    bool second = lookup(type_name, special_names+TAG2, 1) >= 0;
+    if (lookup(type_name, special_names+TAG, 1) < 0 && !second) {
         fail("unknown record type");
         return;
     }
     bool pointer = take('*');
     uint64_t id = ident();
     if (global_name(id) ||
-        (pointer ? token_len(special_names[4]) :
-         second ? token_len(special_names[3]) : token_len(special_names[2]))) {
+        (pointer ? token_len(special_names[POINTERS]) :
+         second ? token_len(special_names[TABLE2]) : token_len(special_names[TABLE]))) {
         fail("duplicate array");
         return;
     }
     need('[');
     if (pointer) {
         if (second) fail("second record pointer array unsupported");
-        special_names[4] = id;
+        special_names[POINTERS] = id;
         npointers = constant();
         if (!npointers || npointers > 65536) fail("pointer array extent");
         need(']'); need(';');
@@ -560,7 +555,7 @@ static void record_array(void) {
         return;
     }
     if (second) {
-        special_names[3] = id;
+        special_names[TABLE2] = id;
         rows2 = constant();
         if (!rows2 || rows2 > 65536) fail("record array extent");
         need(']'); need(';');
@@ -568,7 +563,7 @@ static void record_array(void) {
         number(stride2*rows2, false); emit("\n.text\n");
         return;
     }
-    special_names[2] = id;
+    special_names[TABLE] = id;
     need(']'); need('='); need('{');
     emit(".data\n"); symbol(id); emit(":\n");
     bool more = true;
@@ -632,7 +627,7 @@ static void indexed_object_address(uint64_t id, unsigned width, unsigned extent)
     need(']');
 }
 static void indexed_address(bool pointer) {
-    indexed_object_address(pointer ? special_names[4] : special_names[2],
+    indexed_object_address(pointer ? special_names[POINTERS] : special_names[TABLE],
                            pointer ? 8 : stride, pointer ? npointers : rows);
 }
 static unsigned member(bool second, bool store) {
@@ -718,6 +713,12 @@ static unsigned literal(void) {
     emit(".text\n leaq "); label(id); emit("(%rip), %rax\n");
     return CHARS;
 }
+// The immediate is signed, but a high word denotes either unsigned or long.
+static unsigned literal_type(unsigned start, unsigned value) {
+    if (keyword("u")) return UINT;
+    if (value <= 2147483647) return INT;
+    return arena[start] == '0' ? UINT : LONG;
+}
 static unsigned primary(void) {
     if (take('(')) {
         unsigned cast = NIL;
@@ -778,12 +779,12 @@ static unsigned primary(void) {
             emit(", %rax\n");
             return U64PTR;
         }
-        if (lookup(id, special_names+2, 1) >= 0) {
-            indexed_object_address(special_names[2], stride, rows);
+        if (lookup(id, special_names+TABLE, 1) >= 0) {
+            indexed_object_address(special_names[TABLE], stride, rows);
             return RECORD;
         }
-        if (lookup(id, special_names+3, 1) >= 0) {
-            indexed_object_address(special_names[3], stride2, rows2);
+        if (lookup(id, special_names+TABLE2, 1) >= 0) {
+            indexed_object_address(special_names[TABLE2], stride2, rows2);
             return RECORD2;
         }
         fail("expected record array");
@@ -805,13 +806,12 @@ static unsigned primary(void) {
         return type;
     }
     if (digit(peek())) {
+        unsigned start = pos;
         unsigned value = term();
-        bool wide = keyword("u");
-        emit(" movq $");
-        if (wide && value > 2147483647) signed_number((int32_t)value);
-        else number(value, false);
-        emit(", %rax\n");
-        return wide ? UINT : INT;
+        unsigned type = literal_type(start, value);
+        emit(" movq $"); signed_number((int32_t)value); emit(", %rax\n");
+        if (value > 2147483647) convert(UINT);
+        return type;
     }
     if (keyword("false")) {
         emit(" movq $0, %rax\n");
@@ -824,7 +824,7 @@ static unsigned primary(void) {
     if (letter(peek())) {
         uint64_t id = ident();
         if (take('(')) return call(id);
-        if (lookup(id, special_names+2, 1) >= 0) {
+        if (lookup(id, special_names+TABLE, 1) >= 0) {
             if (peek() == '[') {
                 indexed_address(false);
                 if (take('.')) return member(false, false);
@@ -833,16 +833,16 @@ static unsigned primary(void) {
             address(id, 0);
             return RECORD;
         }
-        if (lookup(id, special_names+3, 1) >= 0) {
+        if (lookup(id, special_names+TABLE2, 1) >= 0) {
             if (peek() == '[') {
-                indexed_object_address(special_names[3], stride2, rows2);
+                indexed_object_address(special_names[TABLE2], stride2, rows2);
                 if (take('.')) return member(true, false);
                 return RECORD2;
             }
             address(id, 0);
             return RECORD2;
         }
-        if (lookup(id, special_names+4, 1) >= 0) {
+        if (lookup(id, special_names+POINTERS, 1) >= 0) {
             indexed_address(true);
             emit(" movq (%rax), %rax\n");
             if (take('-')) {
@@ -953,9 +953,11 @@ static unsigned binary(unsigned c, unsigned left, unsigned right) {
         emit(" %al\n movzbq %al, %rax\n");
         return INT;
     }
-    if (c == '/') {
-        if (result != UINT) fail("expected unsigned division");
+    if (c == '/' || c == '%') {
+        if (result != UINT)
+            fail(c == '/' ? "expected unsigned division" : "expected unsigned remainder");
         emit(" movq $0, %rdx\n divl %ecx\n");
+        if (c == '%') emit(" movl %edx, %eax\n");
     } else {
         if (c == '+') emit(" addq %rcx, %rax\n");
         else if (c == '-') emit(" subq %rcx, %rax\n");
@@ -990,6 +992,7 @@ static unsigned expr(unsigned min) {
                     else fail("incompatible conditional arms");
                 }
                 if (left <= BYTE) left = INT;
+                if (left == UINT) convert(UINT);
             }
             depth = depth - 1;
             return left;
@@ -998,13 +1001,13 @@ static unsigned expr(unsigned min) {
         if (priority <= 3) {
             pos += 1;
             unsigned done = labels; labels += 1;
-            convert(BOOL);
+            // Only the operand that decides the result needs normalization.
             emit(" testq %rax, %rax\n");
             jump(c == '|' ? " jne " : " je ", done);
             unsigned ignored = expr(priority+1);
             if (ignored == NIL && error) return INT;
-            convert(BOOL);
             place(done);
+            convert(BOOL);
             left = INT;
         } else if (priority == 8) {
             pos += 1;
@@ -1015,8 +1018,8 @@ static unsigned expr(unsigned min) {
                 bool ignored = keyword("u");
                 unsigned following = peek();
                 if (ignored && error) return INT;
-                if (following == '+' || following == '-' || following == '*' ||
-                    following == '/' || count >= ((left == LONG || left == U64) ? 64u : 32u))
+                if (precedence(following, 0) > priority ||
+                    count >= ((left == LONG || left == U64) ? 64u : 32u))
                     fail("expected in-range literal shift");
                 emit(c == '<' ? " shlq $" : " shrq $");
                 number(count, false); emit(", %rax\n");
@@ -1031,16 +1034,23 @@ static unsigned expr(unsigned min) {
                 convert(left);
             }
         } else if (c == '%' && left < BYTES && digit(peek())) {
+            unsigned start = pos;
             unsigned divisor = term();
             if (!divisor || (divisor & (divisor-1))) fail("expected power-of-two remainder");
-            if (left <= BYTE) left = INT;
-            emit(" movq $"); number(divisor-1, false); emit(", %rcx\n andq %rcx, %rax\n");
+            unsigned type = literal_type(start, divisor);
+            if (left < type) left = type;
+            emit(" movq $"); number(divisor-1, false); emit(", %rcx\n");
+            // Add mask before rounding negative dividends, then undo the bias.
+            if (left == INT || left == LONG)
+                emit(" movq %rax, %rdx\n shrq $63, %rdx\n imulq %rcx, %rdx\n"
+                     " addq %rdx, %rax\n andq %rcx, %rax\n subq %rdx, %rax\n");
+            else emit(" andq %rcx, %rax\n");
             convert(left);
         } else if ((c == '+' || c == '-') && left < BYTES && digit(peek())) {
             unsigned start = pos;
             unsigned saved_line = line;
-            unsigned value = decimal();
-            if (peek() != '*' && peek() != '/') {
+            unsigned value = term();
+            if (value <= 2147483647 && peek() != 'u' && precedence(peek(), 0) <= priority) {
                 emit(c == '+' ? " addq $" : " subq $"); number(value, false); emit(", %rax\n");
                 if (left <= BYTE) left = INT;
                 convert(left);
@@ -1205,7 +1215,7 @@ static void while_loop(void) {
     place(done);
 }
 static unsigned record_initializer(void) {
-    if (!token_len(special_names[4]) || !letter(peek())) return expr(1);
+    if (!token_len(special_names[POINTERS]) || !letter(peek())) return expr(1);
     if (keyword("nullptr")) {
         emit(" movq $0, %rax\n");
         return NIL;
@@ -1213,7 +1223,7 @@ static unsigned record_initializer(void) {
     unsigned start = pos;
     unsigned saved_line = line;
     uint64_t id = ident();
-    if (lookup(id, special_names+4, 1) >= 0) {
+    if (lookup(id, special_names+POINTERS, 1) >= 0) {
         indexed_address(true);
         if (!take('=')) {
             emit(" movq (%rax), %rax\n");
@@ -1256,8 +1266,8 @@ static void local_or_store(void) {
     else if (keyword("const")) type = pointer_type();
     else if (keyword("struct")) {
         uint64_t record = ident();
-        if (lookup(record, special_names, 1) >= 0) type = RECORD;
-        else if (lookup(record, special_names+1, 1) >= 0) type = RECORD2;
+        if (lookup(record, special_names+TAG, 1) >= 0) type = RECORD;
+        else if (lookup(record, special_names+TAG2, 1) >= 0) type = RECORD2;
         else fail("unknown record type");
         need('*');
     }
@@ -1514,8 +1524,8 @@ static void declaration(void) {
         if (keyword("const")) {
             if (keyword("struct")) {
                 uint64_t record = ident();
-                if (lookup(record, special_names, 1) >= 0) global_type = RECORD;
-                else if (lookup(record, special_names+1, 1) >= 0) global_type = RECORD2;
+                if (lookup(record, special_names+TAG, 1) >= 0) global_type = RECORD;
+                else if (lookup(record, special_names+TAG2, 1) >= 0) global_type = RECORD2;
                 else fail("unknown global record pointer");
                 need('*');
             } else if (keyword("char")) {
@@ -1619,8 +1629,8 @@ static void declaration(void) {
         else if (keyword("const")) {
             if (keyword("struct")) {
                 uint64_t record = ident();
-                if (lookup(record, special_names, 1) >= 0) type = RECORD;
-                else if (lookup(record, special_names+1, 1) >= 0) type = RECORD2;
+                if (lookup(record, special_names+TAG, 1) >= 0) type = RECORD;
+                else if (lookup(record, special_names+TAG2, 1) >= 0) type = RECORD2;
                 else {
                     fail("unknown record parameter");
                     type = RECORD;

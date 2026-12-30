@@ -128,6 +128,18 @@ unsigned word, CC converts both operands to 32 bits first. Avoid signed overflow
 An explicit `int32_t` cast sign-extends bit 31 before the value participates
 in a signed comparison or is passed to a wider signed parameter.
 
+For runtime expressions CC accepts decimal and lowercase hexadecimal literals
+through 4,294,967,295. A lowercase `u` selects unsigned int. Above the signed
+int range, an unsuffixed decimal literal has type long and a hexadecimal
+literal has type unsigned int. CC clears the upper 32 bits after loading
+a high value as a signed immediate. Thus `4294967295u > 1` gives 1 and returning
+`4294967295u` from a long function gives 4,294,967,295.
+
+The two integer arms of `?:` determine the common type even though only one
+runs. With `unsigned a = 0;`, the selected −1 in `1 ? -1 : a` converts to
+unsigned int at the join. It widens to 4,294,967,295 on return from a long
+function.
+
 ### Read a byte array
 
 The [COFF trial](../ld-trial/README.md#read-a-coff-field) supplies two
@@ -173,9 +185,10 @@ A chained initializer can put the same address into both. A store through
 
 `&&` and `||` skip the right operand when the left decides the result.
 This matters at the end of the name search, where `next` can be one past
-the array. CC also handles `!`, `==`, `>`, `<=`, braced `else`, matching
-conditional arms (including a null pointer), unsigned division, block
-locals, unsigned `+=`, prefix increments and a conditional `continue`.
+the array. CC also handles `!`, `==`, `>`, `<=`, braced `else`, conditional
+expressions with compatible pointers (including a null pointer), unsigned
+division, block locals, unsigned `+=`, prefix increments and a conditional
+`continue`.
 The caller must supply valid indices and a nonzero divisor. General
 structure assignment, arbitrary pointer dereference and preprocessing
 remain outside this experiment.
@@ -200,22 +213,29 @@ The [`link_object` fixture](../ld-trial/link_object_case.py) keeps every
 function from `align` through `link_object` byte-for-byte from LD. Its
 canonical AMD64 COFF input contains text, read-only data, writable data,
 zero-filled storage, a long symbol name and all three relocations consumed by
-the linker. The caller checks section addresses, copied bytes, the resolved
-entry point, one `REL32` displacement and two `ADDR64` values.
+the linker. The caller checks section addresses and compares all 2,560 bytes
+of the linked image with an independently packed answer. This includes the
+entry stub, one `REL32` displacement, two `ADDR64` values and all padding.
 
 This extract adds signed 32- and 64-bit typedefs and constants, character
 literals, a second record shape, typed scalar and pointer globals, byte
 locals, direct pointer loads and stores, and record access through global and
 indexed pointers. CC also emits signed and unsigned 64-bit comparisons,
 prefix decrement, a direct record-field increment, unconditional `continue`
-and power-of-two remainder. Address-written integer locals start at zero so
-the callee can fill them safely.
+and remainder. Address-written integer locals start at zero so the callee
+can fill them safely.
 
-The additions remain bounded by this fixture. Remainder requires a positive
-power-of-two constant divisor, globals use the recognized scalar, pointer,
-record and array forms, and arbitrary pointer arithmetic and aggregate
-assignment are still unsupported. Stream ingestion, allocation of arbitrary
-input sizes and final publication remain outside the staged program.
+A literal divisor for `%` must be a positive power of two. In signed
+arithmetic a nonzero remainder keeps the dividend’s sign, so `-3 % 2` gives −1.
+Remainder binds as tightly as multiplication, so `6 + 5 % 4` gives 7.
+For a variable divisor, the common arithmetic type must be unsigned int.
+With unsigned `a = 7` and `b = 4`, both `a % b` and `a % 4` give 3.
+The caller must keep variable divisors nonzero.
+
+Globals use the recognized scalar, pointer, record and array forms.
+Arbitrary pointer arithmetic and aggregate assignment remain unsupported.
+Stream ingestion, allocation of arbitrary input sizes and final publication
+remain outside the staged program.
 
 ### Storage and exit status
 
@@ -223,9 +243,11 @@ CC accepts 128 function names including the integer stream routines.
 Each function can have up to 32 locals including parameters. While emitting
 a function, CC tracks the most slots needed at once for locals, pending
 arguments and expression temporaries. It then patches the prologue with
-that many eight-byte slots rounded up to 16 bytes. A function needing no
-slots keeps just its saved frame pointer and return address. Adding a
-small literal to an integer uses an immediate instruction. CC allows 64
+that many eight-byte slots rounded up to 16 bytes. Both compilers keep
+pending values in those slots so RSP stays 16-byte aligned at every call,
+including calls inside later arguments. A function needing no slots keeps
+just its saved frame pointer and return address. Adding a small signed
+literal to an integer uses an immediate instruction. CC allows 64
 nested statement and expression levels. Source and assembly share
 496 KiB. CC reserves a 256 KiB stack and samples it during parsing.
 A generated program gets the [default stack](../ld/README.md#input-and-output).
@@ -267,6 +289,14 @@ consume the arena boundary.
 The [host tests](test_cc.py) run CC, AS and LD with counted streams.
 A [small model](model.py) interprets the COPY assembly to vary record
 lengths, grant order, handles and trap responses on an Arm host.
+
+For [Buildchain #22](https://github.com/Mega-DOS/Buildchain/issues/22),
+[bootstrap tests](test_bootstrap.py) send the same short programs through
+both native compilers and seed AS and LD. They compare the modeled assembly
+results with worked LP64 answers and Clang’s optimized x86-64 C23 IR, record
+RSP modulo 16 before each call, and check that unsupported remainders
+publish no assembly.
+
 [Core #75](https://github.com/Mega-DOS/Core/issues/75) runs COPY on Q35.
 [Core #76](https://github.com/Mega-DOS/Core/issues/76) checks the integer
 operations on alignment, the three little-endian readers and the section parser from LD.

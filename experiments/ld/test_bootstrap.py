@@ -8,45 +8,23 @@ Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 from pathlib import Path
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "ccstream"))
 import build_cc as builder
+from bootstrap_test import BootstrapTools
 
 sys.path.insert(0, str(HERE.parent / "ld-trial"))
-from link_object_case import OBJECT as RELOCATION_OBJECT
+import link_object_case
 
 SOURCE = HERE / "bootstrap.c"
-HOST = HERE / "bootstrap_host.c"
 ORDINARY = HERE / "ld.c"
 SECOND = b".text\n.globl program_main\nprogram_main:\n movq $29, %rax\n retq\n"
 
 
-class BootstrapLinkerTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        folder = TemporaryDirectory()
-        cls.addClassCleanup(folder.cleanup)
-        cls.work = Path(folder.name)
-        compiler = builder.seed.PORT.cpu.compiler()[0]
-        flags = [compiler, "-std=c23", "-Wall", "-Wextra", "-Werror", "-O2"]
-        include = ["-iquote", builder.seed.CORE / builder.seed.ENTRY.parent]
-        sources = {
-            "cc": [builder.SOURCE, HERE.parent / "as/host_streams.c"],
-            "as": [HERE.parent / "as/as.c", HERE.parent / "as/host_streams.c"],
-            "ld": [ORDINARY, HERE.parent / "as/host_streams.c"],
-            "bootstrap": [SOURCE, HOST],
-        }
-        for name, units in sources.items():
-            subprocess.run([*flags, *include, *units, "-o", cls.work / name], check=True)
-
-    def invoke(self, tool, source, capacity, log=4096, status=0, *extra):
-        proc = subprocess.run([self.work / tool, str(capacity), str(log), *map(str, extra)],
-                              input=source, capture_output=True, timeout=20)
-        self.assertEqual(proc.returncode, status, proc.stderr)
-        return proc.stdout, proc.stderr
+class BootstrapLinkerTests(BootstrapTools):
+    source = SOURCE
 
     def build_replacement(self):
         source = SOURCE.read_bytes()
@@ -94,12 +72,37 @@ class BootstrapLinkerTests(unittest.TestCase):
         self.assertIn(b" call link_object", assembly)
 
         for name, obj in (("replacement", replacement_object),
-                          ("relocations", RELOCATION_OBJECT),
+                          ("relocations", link_object_case.OBJECT),
                           ("second", second_object)):
             with self.subTest(name=name):
                 expected, expected_log = self.invoke("ld", obj, 32*1024)
                 actual, actual_log = self.invoke("bootstrap", obj, 32*1024)
                 self.assertEqual((actual, actual_log), (expected, expected_log))
+                if name == "relocations":
+                    self.assertEqual(actual, link_object_case.EXPECTED)
+
+    def test_staged_image_detects_each_damaged_byte(self):
+        # Link once, then repeat the caller's original checks on the same
+        # image with one changed byte at a time. Include every padding byte.
+        link = b"const char *why = link_object();"
+        self.assertEqual(link_object_case.SOURCE.count(link), 1)
+        source = link_object_case.SOURCE.replace(
+            link, b"const char *why = output ? nullptr : link_object();")
+        main = b"""
+int main(void) {
+    if (program_main() || output != 2560) return 1;
+    for (unsigned i = 0; i < output; ++i) {
+        image[i] ^= 1;
+        if (program_main() != 3) return 2;
+        image[i] ^= 1;
+    }
+    return 0;
+}
+"""
+        probe = self.work / "check-image"
+        subprocess.run([builder.seed.PORT.cpu.compiler()[0], "-std=c23", "-O2",
+                        "-x", "c", "-", "-o", probe], input=source + main, check=True)
+        subprocess.run([probe], check=True)
 
     def test_failures_leave_prefixes_and_fresh_retry_succeeds(self):
         second_object, _ = self.invoke("as", SECOND, 16*1024)

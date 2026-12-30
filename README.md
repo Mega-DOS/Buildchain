@@ -3,7 +3,8 @@
 Buildchain provides the C compiler (CC), assembler (AS) and linker (LD)
 for [Mega-DOS](https://mega-dos.dev/). They can build a working
 [COPY command](#build-copy-from-c) inside the Stage 0 monitor.
-The next test is whether they can build their own linker.
+They can also [rebuild all three tools](https://github.com/Mega-DOS/Core/blob/main/docs/test/self-host-cc.md)
+from self-contained replacement sources inside the guest.
 
 | Start here | What you can check |
 | --- | --- |
@@ -18,7 +19,8 @@ The host builds three ordinary programs called **seeds**. Upload them to
 the monitor. CC translates C into assembly text. [AS](experiments/as/README.md)
 encodes that text as one AMD64 COFF object. [LD](experiments/ld/README.md)
 turns the object into a program the monitor can run immediately.
-The assembly and object stay in guest memory between commands.
+The assembly and object stay in guest memory between commands. Core exports
+copies for inspection. The next tool reads the original guest buffer.
 
 Core checks the exact revision and bytes of each seed. Choose the
 [guest test](#compare-the-compilers-on-ld) first. Its guide gives the
@@ -102,7 +104,7 @@ commit changes the revision recorded in the manifest.
 | Read COFF fields with both compilers | [COFF reader](https://github.com/Mega-DOS/Core/blob/main/docs/test/coff-reader.md) |
 | Compare section names and measure reader stacks | [Section declarations](https://github.com/Mega-DOS/Core/blob/main/docs/test/sections.md) |
 | Parse the section table and compare diagnostics | [Section parser](https://github.com/Mega-DOS/Core/blob/main/docs/test/read-sections.md) |
-| Lay out a staged PE image | [Image layout](https://github.com/Mega-DOS/Core/blob/main/docs/test/ld-layout.md) |
+| Lay out a staged PE image | [Image layout](https://github.com/Mega-DOS/Core/blob/main/docs/test/layout.md) |
 | Resolve and relocate one staged object | [Link object](https://github.com/Mega-DOS/Core/blob/main/docs/test/link-object.md) |
 
 ## Build a tool-sized program

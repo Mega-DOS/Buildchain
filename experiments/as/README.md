@@ -61,7 +61,7 @@ In the table, a register means one of `%rax`, `%rcx`, `%rdx`, `%rbx`, `%rsp`, `%
 | `andq`, `orq` | AND or OR the source register into the destination register |
 | `shlq`, `shrq` | Shift a register by an immediate count from `$0` through `$63`, or by `%cl` |
 | `leaq` | Load the address of a defined `.rdata`, `.data` or `.bss` label with `name(%rip), register` |
-| `movzbq` | Read one byte at `(register)` into a register, clearing all higher bits |
+| `movzbq` | Zero-extend a byte register or a byte at `(register)` into a register. A displacement is allowed on `%rbp`, `%rsp` and `%rdi`. |
 | `movq`, `movl` | Transfer eight or four bytes between `(%rax)`, `(%rcx)`, `(%rdx)` or `(%rsi)` and a register of the same width |
 | `movb` | Store a byte-register source through `(%rax)`, `(%rcx)`, `(%rdx)` or `(%rsi)` |
 | `movslq` | Sign-extend a 32-bit register into a 64-bit register |
@@ -73,7 +73,7 @@ In the table, a register means one of `%rax`, `%rcx`, `%rdx`, `%rbx`, `%rsp`, `%
 | `imulq`, `testq` | Two registers |
 | `divl %ecx` | Divide unsigned EDX:EAX by ECX. The quotient goes to EAX and the remainder to EDX. Both compilers clear EDX first. |
 | `negq`, `pushq`, `popq` | One register |
-| `setl`, `setle`, `setg`, `sete`, `setne`, `movzbq` | `setcc %al` or `movzbq %al, register` |
+| `setl`, `setle`, `setg`, `setge`, `sete`, `setne`, `setb`, `setbe`, `seta`, `setae` | Only `%al` |
 | `call`, `callq`, `je`, `jne`, `jb`, `ja`, `jae`, `jbe`, `jl`, `jge`, `jle`, `jg`, `jmp` | One symbol, local or global in `.text` or explicitly external |
 | `leave`, `retq`, `ret` | No operands |
 
@@ -112,11 +112,16 @@ make test-bootstrap-assembler MD_CORE=../Core-cc65
 
 The native reference test compares the replacement with ordinary AS on the
 replacement's own compiler output, the replacement-LD compiler output and a
-second program. It also checks short object and log writes, malformed input,
-the source ceiling, failed reads and a clean retry. This is reference evidence;
-[Core #83](https://github.com/Mega-DOS/Core/issues/83) runs the rebuilt AS in
-the guest, uses it to assemble both LD and the second program, discards the
-seed AS and LD, and executes that program through rebuilt LD.
+second program. It checks both encoders against the bytes for `sete %al`
+and `movzbq (%rbx), %rax`, and verifies that other byte destinations for
+`sete` leave the object empty. It also checks short object and log writes,
+malformed input, the source ceiling, failed reads and a clean retry.
+
+[Core’s AS trial](https://github.com/Mega-DOS/Core/blob/main/docs/test/self-host-as.md)
+runs the rebuilt AS in the guest and uses it to assemble LD. After discarding
+seed AS and LD, it builds the second program with the replacements and runs
+it. The observer exports copies of intermediates for inspection. Each tool
+reads its predecessor’s original guest buffer.
 
 ## Verification
 

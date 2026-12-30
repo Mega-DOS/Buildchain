@@ -247,7 +247,8 @@ static void instruction(struct token op) {
         struct operand src = operand();
         if (!take(',') || !take('%')) { fail(pos, "expected byte source, register"); return; }
         unsigned dst = reg64(word());
-        if (src.kind != BYTE && src.kind != INDIRECT && src.kind != SLOT && src.kind != FIELD) {
+        if (src.kind != BYTE && src.kind != INDIRECT && src.kind != SLOT && src.kind != FIELD &&
+            !(src.kind == HANDLE && !src.value)) {
             fail(op.at, "invalid byte load"); return;
         }
         emit(0xb60f48, 3);
@@ -304,7 +305,6 @@ static void instruction(struct token op) {
     }
     bool mov = is(op, "movq"), add = is(op, "addq"), sub = is(op, "subq");
     bool cmp = is(op, "cmpq"), test = is(op, "testq"), mul = is(op, "imulq");
-    bool extend = is(op, "movzbq");
     // SETcc writes one byte. Keep the destination restricted to AL.
     unsigned set = is(op, "setl") ? 0x9c : is(op, "setne") ? 0x95 :
                    is(op, "sete") ? 0x94 : is(op, "setle") ? 0x9e :
@@ -313,14 +313,14 @@ static void instruction(struct token op) {
                    is(op, "setbe") ? 0x96 : is(op, "seta") ? 0x97 : 0;
     if (is(op, "pushq") || is(op, "popq") || is(op, "negq") || set) {
         struct operand a = operand();
-        if (set && a.kind == BYTE) emit(0xc0000f | (set << 8), 3);
+        if (set && a.kind == BYTE && a.reg == 0) emit(0xc0000f | (set << 8), 3);
         else if (a.kind != REG || set) fail(op.at, "invalid operand");
         else if (is(op, "negq")) { emit(0xf748, 2); modrm(3, a); }
         else emit((is(op, "pushq") ? 0x50 : 0x58) + a.reg, 1);
         return;
     }
     bool field = is(op, "movl");
-    if (!(mov || field || add || sub || cmp || test || mul || extend)) {
+    if (!(mov || field || add || sub || cmp || test || mul)) {
         fail(op.at, "unknown instruction");
         return;
     }
@@ -354,10 +354,7 @@ static void instruction(struct token op) {
         return;
     }
     emit(0x48, 1);
-    if (extend && src.kind == BYTE && dst.kind == REG) {
-        emit(0xb60f, 2);
-        modrm(dst.reg, src);
-    } else if (mul && src.kind == REG && dst.kind == REG) {
+    if (mul && src.kind == REG && dst.kind == REG) {
         emit(0xaf0f, 2);
         modrm(dst.reg, src);
     } else if ((mov || add || sub || cmp) && src.kind == IMM && dst.kind == REG) {
@@ -368,7 +365,7 @@ static void instruction(struct token op) {
     } else if (mov && (src.kind == SLOT || src.kind == HANDLE || src.kind == INDIRECT) && dst.kind == REG) {
         emit(0x8b, 1);
         modrm(dst.reg, src);
-    } else if (src.kind == REG && ((dst.kind == REG && !extend && !mul)
+    } else if (src.kind == REG && ((dst.kind == REG && !mul)
                                   || (mov && (dst.kind == SLOT || dst.kind == INDIRECT)))) {
         emit(mov ? 0x89 : add ? 0x01 : sub ? 0x29 : cmp ? 0x39 : 0x85, 1);
         modrm(src.reg, dst);

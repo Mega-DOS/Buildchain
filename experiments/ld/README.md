@@ -25,7 +25,11 @@ independently packed relocation object and a separately assembled program
 that returns 29. The reference build also checks short output, short log, read
 failure, the 128 KiB input limit and a clean retry.
 
-The current deterministic seed path uses these buffer bounds:
+The [LD-only trial](https://github.com/Mega-DOS/Core/blob/main/docs/test/self-host-ld.md)
+recorded the following sizes at [Buildchain `2ca943d`](https://github.com/Mega-DOS/Buildchain/tree/2ca943dfaa8cac21e0f83c3fe814b934739af28c).
+The [later replacement source](https://github.com/Mega-DOS/Buildchain/blob/3c238e348bfd9e9027391e9fc46f0d7d08839b63/experiments/ld/bootstrap.c)
+is 15,674 bytes. Use each trial’s pinned source and seeds to reproduce its
+measurements.
 
 | Artifact | Bytes | Guest reservation |
 | --- | ---: | ---: |
@@ -36,8 +40,10 @@ The current deterministic seed path uses these buffer bounds:
 | second object / program | 159 / 1,024 | 16 KiB / 16 KiB |
 
 The native harness in [`bootstrap_host.c`](bootstrap_host.c) exists only for
-the host oracle. The decisive Core integration runs the rebuilt PE itself and
-then uses that PE—not the seed linker—to link and run the second program.
+the host oracle. Core drops the seed linker and uses the rebuilt LD in the
+guest to link the second program before running it. The observer exports
+copies of assembly and objects for inspection. AS and LD read the original
+guest buffers directly.
 
 ## Try it
 
@@ -49,7 +55,7 @@ make linker test-linker MD_CORE=../Core-cc65
 
 [The builder](build_ld.py) writes `.build/ld/LD.EXE` and `.build/ld/manifest.json`. Verify the byte count and SHA-256 against the manifest before upload. It records both revisions, build tree state, source digest and tool versions. A failed build leaves the prior pair intact. Publication replaces the manifest last and restores the old executable if that replacement fails. The renames are separate, so verify the pair again after interruption.
 
-For the reference build on arm64 macOS, Apple Clang 21.0.0 and LLD 19.1.7 from Zig 0.14.1 produced 8,704 bytes with SHA-256 `62939cb7039081f213eff901d4b29072dc72766c1b90e16790181ac274e93f13`.
+For the [Buildchain `0e117ef` reference build](https://github.com/Mega-DOS/Buildchain/tree/0e117ef5da4486f08b205a871906658f6d2e53fb) on arm64 macOS, Apple Clang 21.0.0 and LLD 19.1.7 from Zig 0.14.1 produced 8,704 bytes with SHA-256 `62939cb7039081f213eff901d4b29072dc72766c1b90e16790181ac274e93f13`.
 
 Upload LD as `LD`. Leave the completed `OBJECT` from AS in place. For the [small C example](../cc65/linear.c), reserve two empty buffers and enter
 
@@ -74,7 +80,7 @@ On success LD exits 0 and writes `linked` followed by CRLF. Then `run PROGRAM` s
 
 ## Limits and checks
 
-One invocation has a 128 KiB object buffer, a 132 KiB image buffer and a 256 KiB stack. Code and initialized sections each have a 128 KiB limit. The independent 768 KiB limit on .bss bounds the virtual extent before page rounding. The object can have at most 1,024 symbols, 127 bytes per name and 4,096 relocations in all. LD validates the stack reservation. Measuring actual usage and choosing a sufficient budget remain the author’s responsibility. Multiple objects, libraries, restricted builds, a [permanent ABI](https://github.com/Mega-DOS/Design/issues/23) and native rebuilding of the tools remain future work.
+One invocation has a 128 KiB object buffer, a 132 KiB image buffer and a 256 KiB stack. Code and initialized sections each have a 128 KiB limit. The independent 768 KiB limit on .bss bounds the virtual extent before page rounding. The object can have at most 1,024 symbols, 127 bytes per name and 4,096 relocations in all. LD validates the stack reservation. Measuring actual usage and choosing a sufficient budget remain the author’s responsibility. Multiple objects, libraries, restricted builds and a [permanent ABI](https://github.com/Mega-DOS/Design/issues/23) remain future work.
 
 [Host tests](test_ld.py) compare complete images with Core's writer using independently packed objects, precomputed patches and real AS output. The [stream harness](../as/host_streams.c) splits reads and limits each output independently. The low fixed image base makes the ADDR64 upper endpoint unreachable in an ordinary link. A [direct test](test_limits.c) exercises that endpoint and one beyond it.
 

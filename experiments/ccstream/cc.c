@@ -273,7 +273,7 @@ static void assign(enum type dst, enum type src) {
     if (dst != src && (src >= BYTES || dst >= BYTES) &&
         !(dst == OPAQUE && src >= BYTES) && !(src == OPAQUE && dst == BYTES))
         fail("incompatible pointer");
-    convert(dst);
+    if (dst != src) convert(dst);
 }
 static enum type call(struct name id) {
     int i = lookup(id, funcs, nfunc);
@@ -563,6 +563,12 @@ static enum type literal(void) {
     emit(".text\n leaq "); label(id); emit("(%rip), %rax\n");
     return CHARS;
 }
+// The immediate is signed, but a high word denotes either unsigned or long.
+static enum type literal_type(unsigned start, unsigned value) {
+    if (keyword("u")) return UINT;
+    if (value <= INT32_MAX) return INT;
+    return arena[start] == '0' ? UINT : LONG;
+}
 static enum type primary(void) {
     if (take('(')) {
         enum type cast = keyword("unsigned") ? UINT :
@@ -640,13 +646,12 @@ static enum type primary(void) {
         return type;
     }
     if (digit(peek())) {
+        unsigned start = pos;
         unsigned value = term();
-        bool wide = keyword("u");
-        emit(" movq $");
-        if (wide && value > INT32_MAX) signed_number((int32_t)value);
-        else number(value, false);
-        emit(", %rax\n");
-        return wide ? UINT : INT;
+        enum type type = literal_type(start, value);
+        emit(" movq $"); signed_number((int32_t)value); emit(", %rax\n");
+        if (value > INT32_MAX) convert(UINT);
+        return type;
     }
     if (keyword("false")) { emit(" movq $0, %rax\n"); return INT; }
     if (keyword("true")) { emit(" movq $1, %rax\n"); return INT; }
@@ -770,9 +775,11 @@ static enum type binary(char c, bool inclusive, enum type left, enum type right)
         emit(" %al\n movzbq %al, %rax\n");
         return INT;
     }
-    if (c == '/') {
-        if (result != UINT) fail("expected unsigned division");
+    if (c == '/' || c == '%') {
+        if (result != UINT)
+            fail(c == '/' ? "expected unsigned division" : "expected unsigned remainder");
         emit(" movq $0, %rdx\n divl %ecx\n");
+        if (c == '%') emit(" movl %edx, %eax\n");
     } else {
         emit(c == '+' ? " addq %rcx, %rax\n" : c == '-' ? " subq %rcx, %rax\n" :
              c == '|' ? " orq %rcx, %rax\n" : c == '&' ? " andq %rcx, %rax\n" :
@@ -793,12 +800,12 @@ static enum type expr(unsigned min) {
         if (priority <= 3) {
             ++pos;
             unsigned done = labels++;
-            convert(BOOL);
+            // Only the operand that decides the result needs normalization.
             emit(" testq %rax, %rax\n");
             jump(c == '|' ? " jne " : " je ", done);
             expr(priority + 1);
-            convert(BOOL);
             place(done);
+            convert(BOOL);
             left = INT;
             continue;
         }
@@ -810,8 +817,8 @@ static enum type expr(unsigned min) {
                 unsigned count = term();
                 keyword("u");
                 char following = peek();
-                if (following == '+' || following == '-' || following == '*' || following == '/' ||
-                    count >= (left == LONG || left == U64 ? 64u : 32u))
+                if (precedence(following, 0) > priority ||
+                    count >= ((left == LONG || left == U64) ? 64u : 32u))
                     fail("expected in-range literal shift");
                 emit(c == '<' ? " shlq $" : " shrq $");
                 number(count, false); emit(", %rax\n");
@@ -828,19 +835,24 @@ static enum type expr(unsigned min) {
             continue;
         }
         if (c == '%' && left < BYTES && digit(peek())) {
+            unsigned start = pos;
             unsigned divisor = term();
             if (!divisor || (divisor & (divisor-1))) fail("expected power-of-two remainder");
-            if (left <= BYTE) left = INT;
-            emit(" movq $"); number(divisor-1, false);
-            emit(", %rcx\n andq %rcx, %rax\n");
+            enum type type = literal_type(start, divisor);
+            if (left < type) left = type;
+            emit(" movq $"); number(divisor-1, false); emit(", %rcx\n");
+            // Add mask before rounding negative dividends, then undo the bias.
+            if (left == INT || left == LONG)
+                emit(" movq %rax, %rdx\n shrq $63, %rdx\n imulq %rcx, %rdx\n"
+                     " addq %rdx, %rax\n andq %rcx, %rax\n subq %rdx, %rax\n");
+            else emit(" andq %rcx, %rax\n");
             convert(left);
             continue;
         }
-        // A small constant displacement needs no temporary. Leave
-        // multiplication to the normal precedence parser (x + 2 * y).
+        // Fold only a signed immediate that is the entire right operand.
         if ((c == '+' || c == '-') && left < BYTES && digit(peek())) {
-            unsigned start = pos, saved_line = line, value = decimal();
-            if (peek() != '*' && peek() != '/') {
+            unsigned start = pos, saved_line = line, value = term();
+            if (value <= INT32_MAX && peek() != 'u' && precedence(peek(), 0) <= priority) {
                 emit(c == '+' ? " addq $" : " subq $"); number(value, false); emit(", %rax\n");
                 if (left <= BYTE) left = INT;
                 convert(left);
@@ -868,6 +880,7 @@ static enum type expr(unsigned min) {
             else fail("incompatible conditional arms");
         }
         if (left <= BYTE) left = INT;
+        if (left == UINT) convert(UINT);
     }
     --depth;
     return left;

@@ -344,7 +344,9 @@ static void instruction(uint64_t op) {
         uint64_t src = operand();
         if (!take(',') || !take('%')) { fail(pos, "expected byte source, register"); return; }
         unsigned dst = reg64(word());
-        if (operand_kind(src) != BYTE && operand_kind(src) != INDIRECT && operand_kind(src) != SLOT && operand_kind(src) != FIELD) {
+        unsigned kind = operand_kind(src);
+        if (kind != BYTE && kind != INDIRECT && kind != SLOT && kind != FIELD &&
+            !(kind == HANDLE && !operand_value(src))) {
             fail(token_at(op), "invalid byte load"); return;
         }
         emit(0xb60f48, 3);
@@ -405,7 +407,6 @@ static void instruction(uint64_t op) {
     bool cmp = is(op, "cmpq");
     bool test = is(op, "testq");
     bool mul = is(op, "imulq");
-    bool extend = is(op, "movzbq");
     // SETcc writes one byte. Keep the destination restricted to AL.
     unsigned set = is(op, "setl") ? 0x9c : is(op, "setne") ? 0x95 :
                    is(op, "sete") ? 0x94 : is(op, "setle") ? 0x9e :
@@ -414,14 +415,14 @@ static void instruction(uint64_t op) {
                    is(op, "setbe") ? 0x96 : is(op, "seta") ? 0x97 : 0;
     if (is(op, "pushq") || is(op, "popq") || is(op, "negq") || set) {
         uint64_t a = operand();
-        if (set && operand_kind(a) == BYTE) emit(0xc0000f | (set << 8), 3);
+        if (set && operand_kind(a) == BYTE && operand_reg(a) == 0) emit(0xc0000f | (set << 8), 3);
         else if (operand_kind(a) != REG || set) fail(token_at(op), "invalid operand");
         else if (is(op, "negq")) { emit(0xf748, 2); modrm(3, a); }
         else emit((is(op, "pushq") ? 0x50 : 0x58) + operand_reg(a), 1);
         return;
     }
     bool field = is(op, "movl");
-    if (!(mov || field || add || sub || cmp || test || mul || extend)) {
+    if (!(mov || field || add || sub || cmp || test || mul)) {
         fail(token_at(op), "unknown instruction");
         return;
     }
@@ -453,10 +454,7 @@ static void instruction(uint64_t op) {
         return;
     }
     emit(0x48, 1);
-    if (extend && operand_kind(src) == BYTE && operand_kind(dst) == REG) {
-        emit(0xb60f, 2);
-        modrm(operand_reg(dst), src);
-    } else if (mul && operand_kind(src) == REG && operand_kind(dst) == REG) {
+    if (mul && operand_kind(src) == REG && operand_kind(dst) == REG) {
         emit(0xaf0f, 2);
         modrm(operand_reg(dst), src);
     } else if ((mov || add || sub || cmp) && operand_kind(src) == IMM && operand_kind(dst) == REG) {
@@ -467,7 +465,7 @@ static void instruction(uint64_t op) {
     } else if (mov && (operand_kind(src) == SLOT || operand_kind(src) == HANDLE || operand_kind(src) == INDIRECT) && operand_kind(dst) == REG) {
         emit(0x8b, 1);
         modrm(operand_reg(dst), src);
-    } else if (operand_kind(src) == REG && ((operand_kind(dst) == REG && !extend && !mul)
+    } else if (operand_kind(src) == REG && ((operand_kind(dst) == REG && !mul)
                                   || (mov && (operand_kind(dst) == SLOT || operand_kind(dst) == INDIRECT)))) {
         emit(mov ? 0x89 : add ? 0x01 : sub ? 0x29 : cmp ? 0x39 : 0x85, 1);
         modrm(operand_reg(src), dst);

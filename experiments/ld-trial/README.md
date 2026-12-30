@@ -117,16 +117,25 @@ the next fixture adds them without adding streams or final publication.
 [`link_object_case.py`](link_object_case.py) extends that byte-identical slice
 through `valid_name`, `resolve`, `addr64`, `patch` and `link_object`. The
 shared caller presents a canonical AMD64 COFF object with `.text`, `.rdata`,
-`.data`, `.bss` and `.mdabi`, including a long `program_main` symbol. It checks
-the 2,560-byte image, section RVAs, resolved entry point, copied bytes, one
-`REL32` relocation and two `ADDR64` relocations. The host Clang reference and
-both compiler paths therefore validate the same input and result.
+`.data`, `.bss` and `.mdabi`, including a long `program_main` symbol. The
+caller checks the length and every byte of the inner 2,560-byte PE against
+an independently packed image, including headers, padding, one `REL32`
+displacement and two `ADDR64` pointers. It also checks the section RVAs
+and diagnostic state. To exercise the caller with Clang, translate it through
+CC, AS and LD, and verify detection of a flipped bit at every byte offset,
+run the following host checks.
 
-CC translates this source in the guest. The TinyCC adapter translates it on
-the host. Both listings pass through the same AS and seed LD before Core runs
-the programs on Q35. This is LD's side-effect-free linking core, not the whole
-tool: input streams, dynamic staging of arbitrary objects, output streams and
-the final `stream_main` publication path remain to be compiled.
+```sh
+make test-stream-compiler test-bootstrap-linker MD_CORE=../Core-cc65
+```
+
+[Core’s comparison](https://github.com/Mega-DOS/Core/blob/main/docs/test/link-object.md)
+retains the [original caller](https://github.com/Mega-DOS/Buildchain/blob/fff82fac3d6d199bb93756ccf0cbd23e651e533d/experiments/ld-trial/link_object_case.py)
+for replay. That version checked 13 image bytes. Use the guide’s pinned
+checkout for the historical case. Guest CC and the host TinyCC adapter
+produce separate listings. Guest AS and seed LD turn each listing into an
+outer program that runs the linking core. The [complete LD replacement](../ld/README.md#rebuild-ld)
+separately exercises stream input and publication.
 
 ## What each path does
 

@@ -4,6 +4,7 @@ The linker functions are copied byte-for-byte from ``ld.c`` at import time.
 The caller stages one independently packed AMD64 COFF object with REL32 and
 ADDR64 relocations, then checks the complete in-memory result before any
 stream handling is introduced.
+Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 """
 from pathlib import Path
 from struct import pack
@@ -40,6 +41,31 @@ OBJECT = (
 )
 
 
+# Fixed answer for this object, laid out independently of LD. The 12-byte
+# entry stub and the input call both target .text+18, hence their signed
+# displacements of 18-5 and 18-17. Both absolute pointers target 0x40001012.
+DOS = (
+    pack("<2s13H", b"MZ", 160, 1, 0, 4, 16, 65535, 6, 256, 0, 0, 0, 64, 0)
+    + bytes(32) + pack("<I", 192)
+    + bytes.fromhex("0e1f ba0e00 b409 cd21 b8014c cd21")
+    + b"This program requires Mega-DOS.\r\nYour DOS is insufficiently Mega.\r\n$"
+).ljust(160, b"\0") + pack("<8s4H4B12x", b"Mega-DOS", 1, 32, 0, 0x8664, 1, 1, 1, 0)
+PE = (
+    pack("<4sHH12xHH", b"PE", 0x8664, 4, 240, 0x22)
+    + pack("<H2x5IQII", 0x20b, 512, 1024, 16, 4096, 4096, 0x40000000, 4096, 512)
+    + pack("<16xII4xH2xQQ", 0x5000, 1024, 0x444d, 16384, 16384)
+).ljust(24 + 240, b"\0")
+HEADERS = (
+    DOS + PE
+    + pack("<8sIIII12xI", b".text", 20, 0x1000, 512, 1024, 0x60000020)
+    + pack("<8sIIII12xI", b".rdata", 8, 0x2000, 512, 1536, 0x40000040)
+    + pack("<8sIIII12xI", b".data", 8, 0x3000, 512, 2048, 0xc0000040)
+    + pack("<8sIIII12xI", b".bss", 16, 0x4000, 0, 0, 0xc0000080)
+).ljust(1024, b"\0")
+TEXT = bytes.fromhex("e8 0d000000 cd80 0f0b cccccc e8 01000000 c3 c3 90")
+EXPECTED = HEADERS + TEXT.ljust(512, b"\0") + pack("<Q504x", 0x40001012) * 2
+
+
 def _bytes(name, data):
     values = b",".join(str(value).encode() for value in data)
     return b"static const uint8_t " + name + b"[] = {" + values + b"};\n"
@@ -61,16 +87,14 @@ SOURCE = (
     + RECORDS
     + CORE
     + _bytes(b"input", OBJECT)
+    + _bytes(b"expected", EXPECTED)
     + b"""long program_main(void) {
     for (unsigned i = 0; i < sizeof input; ++i) obj[i] = input[i];
     length = sizeof input;
     const char *why = link_object();
     if (why) return 1;
-    if (output != 2560 || image[PE+6] != 4) return 2;
-    if (image[1024] != 0xe8 || image[1025] != 13 || image[1029] != 0xcd) return 3;
-    if (image[1036] != 0xe8 || image[1037] != 1 || image[1041] != 0xc3) return 4;
-    if (image[1536] != 0x12 || image[1537] != 0x10 || image[1539] != 0x40) return 5;
-    if (image[2048] != 0x12 || image[2049] != 0x10 || image[2051] != 0x40) return 6;
+    if (output != sizeof expected) return 2;
+    for (unsigned j = 0; j < sizeof expected; ++j) if (image[j] != expected[j]) return 3;
     if (sections[CODE].rva != 0x100c || sections[CONST].rva != 0x2000) return 7;
     if (sections[DATA].rva != 0x3000 || sections[ZERO].rva != 0x4000) return 8;
     if (where || culprit || site || range || value != 1) return 9;

@@ -18,7 +18,8 @@ def launch(grants=GRANTS):
     return header + b"".join(pack("<4I", *grant) for grant in grants)
 
 
-def run(assembly, source=b"", record=launch(), capacity=65536, log_capacity=512, fault=None):
+def run(assembly, source=b"", record=launch(), capacity=65536, log_capacity=512,
+        fault=None, call_trace=None):
     """Interpret the generated AT&T subset, returning exit, output and diagnostics."""
     labels, code = {}, []
     for line in assembly.decode().splitlines():
@@ -102,6 +103,14 @@ def run(assembly, source=b"", record=launch(), capacity=65536, log_capacity=512,
         elif op in ("addq", "subq", "imulq"):
             a, b = map(read, args)
             r[args[1]] = {"addq": b+a, "subq": b-a, "imulq": b*a}[op]
+        elif op == "andq":
+            r[args[1]] &= read(args[0])
+        elif op == "divl":
+            assert args == ["%ecx"]
+            dividend = ((r["%rdx"] & 0xffffffff) << 32) | (r["%rax"] & 0xffffffff)
+            quotient, r["%rdx"] = divmod(dividend, r["%rcx"] & 0xffffffff)
+            assert quotient <= 0xffffffff
+            r["%rax"] = quotient
         elif op in ("shlq", "shrq"):
             count = int(args[0][1:]) if args[0].startswith("$") else r["%rcx"] & 0xff
             value = read(args[1]) & mask
@@ -129,7 +138,9 @@ def run(assembly, source=b"", record=launch(), capacity=65536, log_capacity=512,
             r["%rsp"] = r["%rbp"]
             r["%rbp"] = pop()
         elif op == "call":
-            assert r["%rsp"] % 16 == 0
+            if call_trace is not None:
+                call_trace.append((args[0], r["%rsp"] % 16))
+            assert r["%rsp"] % 16 == 0, (args[0], r["%rsp"])
             push(pc)
             pc = labels[args[0]]
         elif op == "retq":
