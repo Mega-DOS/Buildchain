@@ -33,6 +33,12 @@ static struct section sections[] = {
 static struct section *by_index[ABI+2]; // COFF section indices start at one.
 static unsigned origin;
 static unsigned inputs;
+// Spec 04 A2, schema 1. ABI 0, AMD64, LP64, System V, program only.
+// No flags or additional CPU, runtime or loader requirements.
+static const uint8_t program_abi[] = {
+    77,101,103,97,45,68,79,83, 1,0,32,0, 0,0,100,134,
+    1,1,1,0, 0,0,0,0, 0,0,0,0, 0,0,0,0
+};
 struct symbol { unsigned name, len, address, provider; };
 static struct symbol symbols[SYMBOLS];
 
@@ -81,8 +87,16 @@ static const char *read_sections(unsigned count, unsigned table) {
         ++next;
     }
     struct section *tag = &sections[ABI];
-    if (tag->size != 16 || tag->count || !equal(obj+tag->raw, "MD0-SYSV-LP64-NR", 16))
-        return "ABI marker";
+    // Only raw single-object links support the role-less seed format.
+    // Require the full target record before resolving any direct input.
+    if (inputs == 1 && tag->size != 32) {
+        if (tag->size != 16 || tag->count || !equal(obj+tag->raw, "MD0-SYSV-LP64-NR", 16))
+            return "ABI marker";
+    } else {
+        if (tag->size != 32 || tag->count) return "program ABI";
+        if (obj[tag->raw+18] != 1) return "program role";
+        if (!equal(obj+tag->raw, program_abi, 32)) return "program ABI";
+    }
     struct section *stack = &sections[STACK];
     if (stack->size && (stack->size != 8 || stack->count)) return "stack size";
     unsigned sites = 0;
@@ -109,7 +123,7 @@ static const char *layout(unsigned count, uint64_t stack) {
     image[24] = 64;
     image[60] = PE;
     copy(64, message, sizeof message - 1);
-    copy(PE-32, "Mega-DOS\1\0\x20\0\0\0\x64\x86\1\1\1", 19);
+    copy(PE-32, program_abi, 32);
     copy(PE, "PE\0\0\x64\x86", 6);
     image[PE+6] = count;
     write_le(PE+20, 0x002200f0, 4);

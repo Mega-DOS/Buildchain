@@ -20,7 +20,7 @@ from unittest.mock import patch
 import build_ld as builder
 from build_ld import seed
 from tools.build.program import _image
-from direct import CALLER, HELPER, THIRD, counted, expected as direct_image, failures
+from direct import CALLER, HELPER, THIRD, PROGRAM, RECORD, counted, expected as direct_image, failures
 
 SPACE = 128 * 1024
 ENTRY = b".text\n.globl program_main\nprogram_main:\n"
@@ -30,9 +30,9 @@ MOVE = bytes.fromhex("48 c7 c0 2a000000 c3")
 TAG = b"MD0-SYSV-LP64-NR"
 
 
-def example(code=MOVE, entry=0, addend=None):
+def example(code=MOVE, entry=0, addend=None, tag=TAG):
     """AMD64 COFF with one symbol and an optional call to that symbol at +1."""
-    after_tag = 100 + len(code) + 16
+    after_tag = 100 + len(code) + len(tag)
     reloc = b""
     if addend is not None:
         code = code[:1] + pack("<i", addend) + code[5:]
@@ -40,8 +40,8 @@ def example(code=MOVE, entry=0, addend=None):
     return (pack("<HHIIIHH", 0x8664, 2, 0, after_tag+len(reloc), 1, 0, 0)
             + pack("<8s8xIII4xH2xI", b".text", len(code), 100, after_tag if reloc else 0,
                    bool(reloc), 0x60300020)
-            + pack("<8s8xII12xI", b".mdabi", 16, 100+len(code), 0x100800)
-            + code + TAG + reloc + pack("<IIIhHBB", 0, 4, entry, 1, 0, 2, 0)
+            + pack("<8s8xII12xI", b".mdabi", len(tag), 100+len(code), 0x100800)
+            + code + tag + reloc + pack("<IIIhHBB", 0, 4, entry, 1, 0, 2, 0)
             + pack("<I", 17) + b"program_main\0")
 
 
@@ -53,14 +53,14 @@ def expected(code=STUB + MOVE, *others, stack=16384):
     return _image([(b".text", code, len(code), 0x60000020), *others], 4096, stack)
 
 
-def tool_object(bss=524288, stack=262144):
+def tool_object(bss=524288, stack=262144, tag=TAG):
     """Independent four-section object. Only .text and .bss belong in the PE."""
-    return (pack("<HHIIIHH", 0x8664, 4, 0, 212, 1, 0, 0)
+    return (pack("<HHIIIHH", 0x8664, 4, 0, 196+len(tag), 1, 0, 0)
             + pack("<8s8xII12xI", b".text", 8, 180, 0x60300020)
             + pack("<8s8xII12xI", b".bss", bss, 0, 0xc0400080)
             + pack("<8s8xII12xI", b".mdstack", 8, 188, 0x100800)
-            + pack("<8s8xII12xI", b".mdabi", 16, 196, 0x100800)
-            + MOVE + pack("<Q", stack) + TAG
+            + pack("<8s8xII12xI", b".mdabi", len(tag), 196, 0x100800)
+            + MOVE + pack("<Q", stack) + tag
             + pack("<IIIhHBB", 0, 4, 0, 1, 0, 2, 0) + pack("<I", 17) + b"program_main\0")
 
 
@@ -116,19 +116,24 @@ class LinkTests(unittest.TestCase):
         # Inspect the actual AS bytes before LD. In the caller row 1 is
         # undefined. In the helper the same name is exported in row 0.
         caller, helper, third = [self.run_tool(src, "as") for src in (CALLER, HELPER, THIRD)]
-        self.assertEqual(unpack_from("<II", caller, 8), (293, 3))
-        self.assertEqual(unpack_from("<II", helper, 8), (280, 3))
-        self.assertEqual(unpack_from("<II", third, 8), (137, 2))
-        self.assertEqual(caller[311:329], pack("<8sIhHBB", b"helper", 0, 0, 0, 2, 0))
-        self.assertEqual(helper[280:298], pack("<8sIhHBB", b"helper", 0, 1, 0, 2, 0))
+        for obj, raw in ((caller, 247), (helper, 244), (third, 111)):
+            count, = unpack_from("<H", obj, 2)
+            self.assertEqual(obj[20+40*(count-1):20+40*count],
+                             pack("<8s8xII12xI", b".mdabi", 32, raw, 0x100800))
+            self.assertEqual(obj[raw:raw+32], RECORD)
+        self.assertEqual(unpack_from("<II", caller, 8), (309, 3))
+        self.assertEqual(unpack_from("<II", helper, 8), (296, 3))
+        self.assertEqual(unpack_from("<II", third, 8), (153, 2))
+        self.assertEqual(caller[327:345], pack("<8sIhHBB", b"helper", 0, 0, 0, 2, 0))
+        self.assertEqual(helper[296:314], pack("<8sIhHBB", b"helper", 0, 1, 0, 2, 0))
         local = pack("<8sIhHBB", b"cell", 0, 4, 0, 3, 0)
-        self.assertEqual(caller[329:347], local)
-        self.assertEqual(helper[316:334], local)
+        self.assertEqual(caller[345:363], local)
+        self.assertEqual(helper[332:350], local)
         call = pack("<IIH", 5, 1, 4)
         pointer = pack("<IIH", 0, 2, 1)
-        self.assertEqual(caller[263:293], call + pack("<IIH", 0, 1, 1) + pointer)
-        self.assertEqual(helper[260:280], pointer * 2)
-        self.assertEqual(third[127:137], call)
+        self.assertEqual(caller[279:309], call + pack("<IIH", 0, 1, 1) + pointer)
+        self.assertEqual(helper[276:296], pointer * 2)
+        self.assertEqual(third[143:153], call)
         self.assertEqual(caller[225:229], bytes(4))
         self.assertEqual(unpack_from("<qq", caller, 231), (8, 0))
         self.assertEqual(unpack_from("<qq", helper, 228), (-1, 2))
@@ -145,9 +150,43 @@ class LinkTests(unittest.TestCase):
                 self.reject(bad, why)
         self.assertEqual(self.run_tool(counted(caller, helper)), direct_image())
 
+    def test_program_eligibility_and_legacy_boundary(self):
+        # The output profile is fixed independently of all input declarations.
+        obj = example(tag=RECORD)
+        self.assertEqual(self.run_tool(PROGRAM + HAND, "as"), obj)
+        self.assertEqual(self.run_tool(obj), self.run_tool(example()))
+        self.assertEqual(self.run_tool(obj)[160:192], RECORD)
+        leaf = self.run_tool(PROGRAM + b".text\nretq", "as")
+        for i in range(3):
+            for tag in (TAG, TAG + RECORD[16:], RECORD[:19], RECORD + b"\0"):
+                group = [leaf, leaf]
+                group.insert(i, example(tag=tag))
+                self.reject(counted(*group), f"program ABI input {i+1}".encode())
+        for offset in range(32):
+            bad = change(obj, 108+offset, bytes([RECORD[offset] ^ 1]))
+            reason = b"program role" if offset == 18 else b"program ABI"
+            self.reject(bad, reason)
+            self.reject(counted(leaf, bad), reason + b" input 2")
+        for role in (2, 4, 8, 16, 32, 64, 128, 3, 9, 255):
+            self.reject(counted(change(obj, 126, bytes([role])), leaf), b"program role input 1")
+        # Ignore a decoy in the payload, even with an exact program record.
+        decoy = example(RECORD + MOVE, entry=32, tag=change(RECORD, 18, b"\x08"))
+        self.reject(counted(leaf, decoy), b"program role input 2")
+        self.reject(counted(leaf, change(obj, 0, b"\xaa")), b"AMD64 COFF header input 2")
+        self.reject(counted(change(obj, 92, b"\x01"), leaf), b"program ABI input 1")
+        self.reject(counted(change(obj, 60, b".other"), leaf), b"unexpected section input 1")
+        self.reject(counted(leaf, change(obj, 80, b"\x64")), b"section extent input 2")
+        self.reject(counted(change(obj, 152, b"\x02"), leaf), b"symbol extent input 1")
+        # Duplicate the removable record and update all displaced file offsets.
+        two = obj[:100] + obj[60:100] + obj[100:140] + RECORD + obj[140:]
+        for pos, value in ((2, 3), (8, 212), (40, 140), (80, 148), (120, 180)):
+            two = change(two, pos, pack("<H", value))
+        self.reject(counted(leaf, two), b"unexpected section input 2")
+        self.assertEqual(self.run_tool(counted(leaf, obj)), self.run_tool(counted(obj, leaf)))
+
     def test_counted_input_framing_and_all_markers(self):
-        obj = example()
-        leaf = self.run_tool(b".text\nretq", "as")
+        obj = example(tag=RECORD)
+        leaf = self.run_tool(PROGRAM + b".text\nretq", "as")
         group = counted(obj, leaf)
         for data, reason in (
                 (b"MDL0", b"MDL0 header"), (counted(), b"MDL0 count"),
@@ -162,37 +201,37 @@ class LinkTests(unittest.TestCase):
                 self.reject(data, reason)
         for i in range(3):
             group = [obj, leaf, leaf]
-            group[i] = group[i].replace(TAG, b"?" + TAG[1:])
-            self.reject(counted(*group), f"ABI marker input {i+1}".encode())
+            group[i] = group[i].replace(RECORD, b"?" + RECORD[1:])
+            self.reject(counted(*group), f"program ABI input {i+1}".encode())
 
     def test_local_names_cannot_satisfy_imports_or_collide_across_objects(self):
         a = self.run_tool(CALLER, "as")
         b = self.run_tool(HELPER.replace(b".globl helper", b""), "as")
         self.reject(counted(a, b), b"unresolved symbol input 1 OBJECT .text+5 helper")
         # Both definitions are unused. Their collision must still be fatal.
-        pair = [self.run_tool(b".text\n.globl other\nother:\n" + body, "as")
+        pair = [self.run_tool(PROGRAM + b".text\n.globl other\nother:\n" + body, "as")
                 for body in (b"retq", b"movq $1, %rax\nretq")]
         for left, right in permutations(pair):
-            out, log = self.run_tool(counted(left, example(), right), status=1)
+            out, log = self.run_tool(counted(left, example(tag=RECORD), right), status=1)
             self.assertFalse(out)
             self.assertRegex(log, rb"duplicate definition input (3 and input 1|1 and input 3) other")
         # The names match, but these are local symbols with equal-length
         # bodies. Only lexicographic comparison can distinguish the bytes.
-        same = [self.run_tool(b".text\ncell:\nmovq $" + byte + b", %rax\nretq\n.data\n.quad cell", "as")
+        same = [self.run_tool(PROGRAM + b".text\ncell:\nmovq $" + byte + b", %rax\nretq\n.data\n.quad cell", "as")
                 for byte in (b"2", b"1")]
         self.assertEqual(len(same[0]), len(same[1]))
         text = STUB + MOVE + b"".join(bytes.fromhex("48c7c0") + pack("<I", i) + b"\xc3"
                                       for i in (1, 2))
         image = expected(text, (b".data", pack("<QQ", 0x40001014, 0x4000101c), 16, 0xc0000040))
-        for order in permutations([example(), *same]):
+        for order in permutations([example(tag=RECORD), *same]):
             self.assertEqual(self.run_tool(counted(*order)), image)
 
     def test_cross_object_addends_and_endpoints(self):
         caller, helper = [self.run_tool(src, "as") for src in (CALLER, HELPER)]
         # The byte after the patch would be in the next contribution.
-        self.reject(counted(change(caller, 273, pack("<I", 1)), helper),
+        self.reject(counted(change(caller, 289, pack("<I", 1)), helper),
                     b"relocation site input 1 OBJECT .rdata+1 helper")
-        self.reject(counted(caller, change(helper, 264, pack("<I", 0xffffffff))),
+        self.reject(counted(caller, change(helper, 280, pack("<I", 0xffffffff))),
                     b"symbol index input 2 OBJECT .rdata+0")
         for addend in (-7, 9, (1 << 31)-4):
             # The helper begins three bytes after the call.
@@ -202,7 +241,7 @@ class LinkTests(unittest.TestCase):
                     b"REL32 range input 1 OBJECT .text+5 helper [-2147483648,2147483647] value=2147483648")
         # A smaller provider precedes the caller. Its call target is 17
         # bytes behind the end of the displacement.
-        small = self.run_tool(b".text\n.globl helper\nhelper:\nmovq $42, %rax\nretq", "as")
+        small = self.run_tool(PROGRAM + b".text\n.globl helper\nhelper:\nmovq $42, %rax\nretq", "as")
         data = counted(change(caller, 225, pack("<i", -(1 << 31)+17)), small)
         self.assertEqual(self.run_tool(data)[1049:1053], pack("<i", -(1 << 31)))
         self.reject(counted(change(caller, 225, pack("<i", -(1 << 31)+16)), small),
@@ -214,8 +253,8 @@ class LinkTests(unittest.TestCase):
                     b"ADDR64 range input 1 OBJECT .rdata+0 helper [0,18446744073709551615] value=-1")
 
     def test_aggregate_limits_and_retry(self):
-        leaf = self.run_tool(b".text\nretq", "as")
-        full = counted(example(b"\xc3" * (SPACE - 151 - len(leaf) - 16)), leaf)
+        leaf = self.run_tool(PROGRAM + b".text\nretq", "as")
+        full = counted(example(b"\xc3" * (SPACE - 167 - len(leaf) - 16), tag=RECORD), leaf)
         self.assertEqual(len(full), SPACE)
         product = self.run_tool(full)
         self.assertEqual(len(product), 131584)
@@ -225,13 +264,13 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(self.run_tool(full, capacity=len(product)), product)
         for delta in (0, 1):
             names = b"".join(f".globl s{i}\ns{i}:\n".encode() for i in range(1023+delta))
-            symbols = self.run_tool(b".text\n" + names + b"retq", "as")
-            calls = self.run_tool(b".extern program_main\n.text\n" + b"call program_main\n" * (4095+delta), "as")
-            bss = self.run_tool(f".text\nretq\n.bss\n.zero {768*1024-8+delta}".encode(), "as")
+            symbols = self.run_tool(PROGRAM + b".text\n" + names + b"retq", "as")
+            calls = self.run_tool(PROGRAM + b".extern program_main\n.text\n" + b"call program_main\n" * (4095+delta), "as")
+            bss = self.run_tool(PROGRAM + f".text\nretq\n.bss\n.zero {768*1024-8+delta}".encode(), "as")
             for group, why in (
-                    ((example(), symbols), b"object bounds input 2"),
-                    ((example(b"\xe8\0\0\0\0\xc3", addend=0), calls), b"relocation limit input 2"),
-                    ((tool_object(bss=8), bss), b"section limit input 1")):
+                    ((example(tag=RECORD), symbols), b"object bounds input 2"),
+                    ((example(b"\xe8\0\0\0\0\xc3", addend=0, tag=RECORD), calls), b"relocation limit input 2"),
+                    ((tool_object(tag=RECORD, bss=8), bss), b"section limit input 1")):
                 if delta:
                     self.reject(counted(*group), why)
                 else:
@@ -239,11 +278,11 @@ class LinkTests(unittest.TestCase):
 
     def test_combined_stack_requests(self):
         for size in (4096, 16384, 262144):
-            obj = self.run_tool(f".stack {size}\n.text\nretq".encode(), "as")
-            image = self.run_tool(counted(example(), obj))
+            obj = self.run_tool(PROGRAM + f".stack {size}\n.text\nretq".encode(), "as")
+            image = self.run_tool(counted(example(tag=RECORD), obj))
             self.assertEqual(unpack_from("<QQ", image, 288), (size, size))
-            self.run_tool(counted(obj, tool_object(stack=size)))
-        self.reject(counted(obj, tool_object(stack=4096)), b"conflicting stack input 2")
+            self.run_tool(counted(obj, tool_object(tag=RECORD, stack=size)))
+        self.reject(counted(obj, tool_object(tag=RECORD, stack=4096)), b"conflicting stack input 2")
 
     def test_rel32(self):
         # Call from byte 1 to byte 0. S + A - (P+4) = A - 5.

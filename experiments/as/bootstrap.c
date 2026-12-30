@@ -46,6 +46,12 @@ static const uint8_t coff_names[] = {
 };
 static unsigned symbol_count;
 static unsigned fixup_count;
+// Spec 04 A2, schema 1. ABI 0, AMD64, LP64, System V, program only.
+// No flags or additional CPU, runtime or loader requirements.
+static const uint8_t program_abi[] = {
+    77,101,103,97,45,68,79,83, 1,0,32,0, 0,0,100,134,
+    1,1,1,0, 0,0,0,0, 0,0,0,0, 0,0,0,0
+};
 static unsigned length;
 static unsigned pos;
 static unsigned current;
@@ -473,7 +479,7 @@ static void instruction(uint64_t op) {
 }
 
 
-static void statement(void) {
+static void statement(bool first) {
     uint64_t op = word();
     if (take(':')) {
         if (!current) fail(token_at(op), "label outside section");
@@ -487,6 +493,13 @@ static void statement(void) {
             struct section *section = &sections[owner];
             s->value = section->cursor;
         }
+        return;
+    }
+    if (is(op, ".role")) {
+        struct section *marker = &sections[ABI];
+        if (!first) fail(token_at(op), "role must come first");
+        else if (!is(word(), "program")) fail(token_at(op), "expected program role");
+        else if (!writing) marker->size = 32;
         return;
     }
     if (is(op, ".globl") || is(op, ".extern")) {
@@ -531,10 +544,14 @@ static void statement(void) {
 }
 
 static void parse(void) {
+    bool first = true;
     current = NONE;
     pos = 0;
     while (!error && pos < length) {
-        if (peek() && peek() != 10 && peek() != '#') statement();
+        if (peek() && peek() != 10 && peek() != '#') {
+            statement(first);
+            first = false;
+        }
         if (take('#')) {
             while (pos < length && source[pos] != 10) {
                 pos += 1;
@@ -567,6 +584,8 @@ static unsigned layout(void) {
     if (!count) fail(pos, "empty object");
     struct section *stack = &sections[STACK];
     struct section *marker = &sections[ABI];
+    struct section *code = &sections[TEXT];
+    if (marker->size == 32 && !code->size) fail(pos, "program requires .text");
     if (stack->size) {
         count = count + 1;
         stack->index = count;
@@ -652,7 +671,11 @@ static unsigned layout(void) {
             }
         }
     }
-    for (unsigned i = 0; i < 16; ++i) object[marker->raw+i] = abi[i];
+    if (marker->size == 32) {
+        for (unsigned i = 0; i < 32; ++i) object[marker->raw+i] = program_abi[i];
+    } else {
+        for (unsigned i = 0; i < 16; ++i) object[marker->raw+i] = abi[i];
+    }
     store(pool, strings, 4);
     unsigned next = 4;
     for (unsigned i = 0; i < symbol_count; ++i) {

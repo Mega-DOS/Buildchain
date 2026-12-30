@@ -412,6 +412,16 @@ done:
         self.assertEqual(self.assemble(HAND, 2, log=5), (expected, b"assem"))
         self.assertEqual(self.assemble(HAND, capacity=len(expected)), expected)
 
+    def test_program_record_counts_toward_object_limit(self):
+        # Three section rows, RET, the program record and an empty string table.
+        head = b".role program\n.text\nretq\n.data\n.zero "
+        space = SPACE - (20 + 3*40 + 1 + 32 + 4)
+        source = head + str(space).encode()
+        full = self.assemble(source)
+        self.assertEqual(len(full), SPACE)
+        self.reject(head + str(space+1).encode(), b"object limit")
+        self.assertEqual(self.assemble(source), full)
+
 
 class BuildTests(unittest.TestCase):
     def test_failed_manifest_preserves_published_pair(self):

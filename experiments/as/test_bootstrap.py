@@ -74,6 +74,33 @@ class BootstrapAssemblerTests(BootstrapTools):
                 actual = self.invoke("bootstrap", assembly, 128*1024)
                 self.assertEqual(actual, expected)
 
+    def test_program_request(self):
+        request = b"# assemble for ordinary LD\r\n  .role program # no other roles\n"
+        legacy = self.invoke("as", SECOND, 512)[0]
+        source = request + SECOND
+        expected = self.invoke("as", source, 512)
+        self.assertEqual(len(expected[0]), len(legacy) + 16)
+        self.assertEqual(expected[0][108:140], bytes.fromhex(
+            "4d6567612d444f53 0100 2000 0000 6486 01010100 00000000 00000000 00000000"))
+        for tool in ("as", "bootstrap"):
+            self.assertEqual(self.invoke(tool, source, 512), expected)
+            for text, error in (
+                    (b".role kernel\n" + SECOND, b"line 1, column 1: expected program role"),
+                    (b".role program kernel\n" + SECOND, b"unexpected trailing input"),
+                    (request + source, b"role must come first"),
+                    (b".stack 4096\n" + source, b"role must come first"),
+                    (b".extern unused\n" + source, b"role must come first"),
+                    (SECOND + request, b"role must come first"),
+                    (request + b".data\n.byte 1", b"program requires .text"),
+                    (request + b".text\n.byte 1", b"misplaced directive"),
+                    (source + b".section .mdabi", b"unknown section")):
+                with self.subTest(tool=tool, text=text):
+                    out, log = self.invoke(tool, text, 512, status=1)
+                    self.assertEqual(out, b"")
+                    self.assertIn(error, log)
+            self.assertEqual(self.invoke(tool, source, 512), expected)
+            self.assertEqual(self.invoke(tool, SECOND, 512)[0], legacy)
+
     def test_byte_operands(self):
         for tool in ("as", "bootstrap"):
             for reg in (b"cl", b"dl", b"bl", b"spl", b"bpl", b"sil", b"dil"):

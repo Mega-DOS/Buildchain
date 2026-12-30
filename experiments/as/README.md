@@ -44,6 +44,7 @@ Write one label, directive or instruction per line. Use LF or CRLF, optional fin
 
 | Syntax | Meaning |
 | --- | --- |
+| `.role program` | Select the ordinary program profile for [counted objects](../ld/README.md#counted-input-for-the-core-experiment). Put it before every other statement, once. |
 | `.text`, `.rdata`, `.data`, `.bss` | Select or reopen a section. An optional `.section` may precede the name. |
 | `.globl name`, `.extern name` | Export a definition or declare an undefined reference. Use at most one declaration per name. Undeclared names must resolve locally. |
 | `.zero n` | Reserve zeroed bytes in any data section. In `.bss` these occupy no file space. |
@@ -85,17 +86,34 @@ This operation matters when widening an unsigned return value to 64 bits.
 
 ## Object and memory limits
 
-The first pass sizes sections and collects symbols and fixups. The second encodes into a preflighted file layout. The file has a zero timestamp, nonempty sections in the order above and one removable `.mdabi` section containing exactly `MD0-SYSV-LP64-NR`. This provisional 16-byte record follows [Core ABI 0](https://github.com/Mega-DOS/Core/blob/ac82d547e7a8ab3bd1ab0c38ef29e6761cb0c3ab/tools/build/x86_native.py). [Design #23](https://github.com/Mega-DOS/Design/issues/23) tracks its replacement.
+The first pass sizes sections and collects symbols and fixups. The second encodes into a preflighted file layout. The file has a zero timestamp, nonempty sections in the order above and one final removable `.mdabi` section. Without a role directive AS preserves the legacy 16 bytes `MD0-SYSV-LP64-NR` for raw single-object links and [reviewed seed tools](https://github.com/Mega-DOS/Buildchain/tree/9ab82c03c4db6270562156b416c1a30329f31939). Reassemble from source for the counted path.
 
-An explicit `.stack` adds a removable `.mdstack` section immediately before `.mdabi`. Its eight name bytes occupy the entire COFF name field. Use characteristics `0x00100800`, one unsigned little-endian 64-bit byte count and no symbols or relocations in that section. The record costs 40 header bytes and eight payload bytes. [LD consumes it](../ld/README.md#input-and-output) when writing the program header. Without a declaration the earlier object layout is unchanged.
+### Assembling ordinary program objects
+
+Begin **each** source with `.role program` as in the [caller and helper](../ld/direct.py). Blank lines and comments may precede it. AS rejects late or repeated requests, other roles and combinations. It requires nonempty code, accepts only its instruction encodings in `.text` and checks sections, symbols, fixups and sizes before writing. Neither a raw byte directive in code nor a user-supplied `.mdabi` section is valid. Handwritten code must still obey the calling convention.
+
+AS writes the following [04 A2](https://github.com/Mega-DOS/Design/blob/main/docs/specs/04-execution-abi.md#identifying-a-native-binary) record with section characteristics `0x00100800` and no symbols or relocations. The 16 additional bytes count toward the object limit. The profile is experimental ABI 0 on AMD64 with LP64, System V without a red zone, program role alone and zero flags and requirements.
+
+```text
+4d 65 67 61 2d 44 4f 53  01 00 20 00 00 00 64 86
+01 01 01 00 00 00 00 00  00 00 00 00 00 00 00 00
+```
+
+AS selects these bytes from the fixed target. It takes no numeric mask or supplied record from source. This experiment checks ordinary object compatibility only. A byte-identical copy cannot authenticate a producer. [Restricted builds](https://github.com/Mega-DOS/Design/blob/main/docs/specs/09-native-tools.md#n3--what-must-pass-before-publication) require separate evidence and are unsupported.
+
+### Stack requests and storage
+
+An explicit `.stack` adds a removable `.mdstack` section immediately before `.mdabi`. Its eight name bytes occupy the entire COFF name field. Use characteristics `0x00100800`, one unsigned little-endian 64-bit byte count and no symbols or relocations in that section. The record costs 40 header bytes and eight payload bytes. [LD consumes it](../ld/README.md#input-and-output) when writing the program header. Omit `.stack` to leave this section out.
 
 Local branches and calls use fixed near displacements resolved in the assembler. RIP-relative data addresses and global or external control transfers leave a zero field and a `REL32` relocation. Pointers retain their signed addend and an `ADDR64` relocation. Symbols appear in order of first mention. Only globals, externals and locals needed by relocations enter the symbol table. Names longer than eight bytes use the string table. The [relocation contract](https://github.com/Mega-DOS/Design/blob/main/docs/specs/09-native-tools.md#amd64-link-time-relocations) assigns final address and range checks to the linker.
 
-Anonymous snippets can assemble with no symbols. Core's checked link rejects such inputs. The ordinary program proof needs an exported `program_main` and the exact symbol inventory accepted by that proof. Unresolved externals require a provider and are tested separately with two objects on the host.
+Anonymous snippets can assemble with no symbols. Core's checked link rejects such inputs. The ordinary program proof needs an exported `program_main` and the exact symbol inventory accepted by that proof. Unresolved externals require a provider. The [counted LD tests](../ld/README.md#counted-input-for-the-core-experiment) supply it in a separate object.
 
 The assembler reserves 448 KiB for source plus a sentinel, 128 KiB for the complete object, space for 2,048 distinct names of up to 127 bytes each and 4,096 fixups including local branches. The larger source and metadata reservations admit complete bootstrap-tool assembly without increasing the object or payload ceilings. Code and initialized sections are each limited to 128 KiB. The independent `.bss` limit is 768 KiB across all reservations, even when the section is reopened. Raising the source and object limits to fit a larger `.bss` would grow the assembler’s own storage requirements again.
 
-AS itself reserves a 256 KiB stack. LD enforces the 768 KiB `.bss` ceiling when it links both the ordinary and bootstrap forms. Actual stack high-water usage remains unmeasured.
+The cross-built AS reserves a 256 KiB stack. The rebuilt AS reserves 16 KiB. For the [ordinary program checks](../ld/README.md#limits-and-checks), Clang’s static frames and calls bound the first at 360 bytes. The emitted frames and calls bound the second at 816 bytes. Both include the entry return slot. These are bounds for these binaries. We did not sample a runtime high-water mark.
+
+Both bootstrap chains used 29,109 source bytes and 175,942 assembly bytes, leaving 302,853 bytes in CC’s arena. The 41,896-byte object produced a 36,864-byte AS with 761,903 bytes of `.bss`, leaving 24,529 bytes under LD’s 768 KiB ceiling. The cross-built AS occupied 15,872 bytes.
 
 ## Bootstrap replacement
 

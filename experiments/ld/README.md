@@ -84,15 +84,26 @@ The monitor still passes one input handle. The private `MDL0` experiment describ
 
 Repeat **length then object** exactly count times. The entire stream, including the 16 or 20 framing bytes, must fit 128 KiB. There are no names, paths, alignment gaps or trailing bytes. LD checks each length against the remaining input before advancing. Exact magic selects this parser permanently, even on error. All other input goes through the original single-object format, which starts with `64 86`.
 
-The [test fixtures](direct.py) assemble a caller and helper separately. For these 364- and 372-byte objects, supply `4d 44 4c 30 02 00 00 00 6c 01 00 00`, the caller bytes, `74 01 00 00` and the helper bytes. `counted(caller, helper)` constructs that 752-byte example. The resulting program returns 42. Adding the 190-byte third object gives 946 bytes of input. Both programs occupy 2,560 bytes.
+The [test fixtures](direct.py) put [`.role program`](../as/README.md#assembling-ordinary-program-objects) first in each source. Assemble the caller and helper separately. For these 380- and 388-byte objects, supply `4d 44 4c 30 02 00 00 00 7c 01 00 00`, the caller bytes, `84 01 00 00` and the helper bytes. `counted(caller, helper)` constructs that 784-byte example. The resulting program returns 42. Adding the 206-byte third object gives 994 bytes of input. Both programs occupy 2,560 bytes.
 
 LD includes every supplied object. It sorts an index by ascending object length, breaking ties lexicographically by unsigned object bytes. Identical objects are interchangeable. Within each output section it places contributions in that order, with zero padding to four bytes for code and eight for other sections. Permuting the inputs preserves the entire PE. A diagnostic such as `unresolved symbol input 1 OBJECT .text+5 helper` uses the original one-based stream position and the site within that object's section. Competing providers identify both positions.
 
-**Scope.** Use only ordinary program fixtures. Every object must carry the existing experimental ABI marker. Neither that marker nor the framing attests to a producer-checked role. Full role validation still needs producer coordination. Restricted, kernel and privileged builds, libraries and a permanent [ABI and layout convention](https://github.com/Mega-DOS/Design/issues/23) remain outside this experiment.
+### Which objects can LD use?
+
+LD targets only an ordinary AMD64 program. Before resolving symbols it checks the COFF header and the one trailing removable `.mdabi` in **every** object, including unused contributions. It checks the section extent and attributes before reading the record. Symbols and relocations cannot belong to that section.
+
+| Input | Accepted declaration |
+| --- | --- |
+| Raw single object | Legacy 16-byte `MD0-SYSV-LP64-NR` or the exact program record |
+| Each member of `MDL0` | Only the [32-byte program record](../as/README.md#assembling-ordinary-program-objects) |
+
+Reassemble legacy members from source. An older LD cannot consume the new objects. The counted framing stays the same. A declaration for a driver, kernel, multiple roles or any mask except `0x01` fails with `program role input N`. A legacy member, a record of the wrong size or a false program claim on an incompatible ABI fails with `program ABI input N`. LD compares the complete schema, length, ABI generation, machine, data model, calling convention, flags and required features with the fixed program target. A valid record hidden in payload bytes has no effect. The PE carries the target record before its PE signature. LD never copies a role from the input to choose the image target.
+
+**Scope.** This private experiment enforces ordinary object compatibility. It cannot distinguish a perfect copy of the expected bytes from AS output or establish who assembled an object. Neither a declaration nor a successful link grants authority. Restricted builds require [separate provenance and proof](https://github.com/Mega-DOS/Design/blob/main/docs/specs/09-native-tools.md#n3--what-must-pass-before-publication). They remain unsupported, along with libraries and a frozen ABI.
 
 ## Input and output
 
-* Require the assembler's AMD64 COFF layout with zero timestamp in every object. Require nonempty .text, optional .rdata, .data and .bss in order, an optional [stack request](../as/README.md#object-and-memory-limits) and exactly one trailing removable .mdabi containing the 16 bytes `MD0-SYSV-LP64-NR`. Check raw extents, ordered relocation tables, names, symbol rows and string lengths.
+* Require the assembler's AMD64 COFF layout with zero timestamp in every object. Require nonempty .text, optional .rdata, .data and .bss in order, an optional [stack request](../as/README.md#object-and-memory-limits) and the declaration above. Check raw extents, ordered relocation tables, names, symbol rows and string lengths.
 * Each object may request a stack with one removable .mdstack containing an eight-byte unsigned little-endian value. All explicit requests must agree. If every object omits the request, use 16 KiB. Accept whole 4 KiB pages from 4 KiB through 256 KiB. Copy the budget to both PE32+ stack fields. Consume both records before layout. Neither accepts symbols or relocations.
 * Require one exported `program_main` in code. Reject repeated names within one object and duplicate global definitions across objects, including unused definitions. Local names stay private to their object. Only an exported definition can supply another object’s reference. An unused external declaration creates no demand. Each referenced symbol must have a definition inside a payload section.
 * Put the image at 0x40000000. Start code at RVA 0x1000 with a call to `program_main`, preserving the launch pointer and length in RDI and RSI. INT 80h returns the result in RAX to the monitor. UD2 and three padding bytes finish the 12-byte prefix.
@@ -103,22 +114,33 @@ LD includes every supplied object. It sorts an index by ascending object length,
 
 One invocation reserves 128 KiB for input and 132 KiB for the staged image. Each combined initialized section, including code before the entry prefix, is limited to 128 KiB. The combined .bss limit is 768 KiB. The limits include alignment between contributions. Across all objects LD accepts 1,024 symbol rows, names up to 127 bytes and 4,096 relocations. It checks aggregate sizes, places contributions and records symbols, then revisits the input to apply fix-ups. The three passes share one section table. The 16 KiB symbol table stores four 32-bit fields per row. Six four-entry arrays use 192 bytes for object positions, lengths, order and section placement. Names and relocation rows remain in the input.
 
-The following measurements compare the single-object source at `3c634da` with the counted-input experiment. The seed and replacement compilers reported identical sizes. The CC arena holds the source and assembly together.
+The following measurements compare the counted-input source at `e0eeae1` with the ordinary program checks. The seed and replacement compilers reported identical sizes. The CC arena holds the source and assembly together.
 
-| Replacement build | Before (bytes) | Counted input (bytes) | Capacity (bytes) |
+| Replacement build | Before (bytes) | Program checks (bytes) | Capacity (bytes) |
 | --- | ---: | ---: | ---: |
-| C source | 15,674 | 20,846 | Shared CC arena |
-| CC assembly | 85,609 | 116,982 | 131,072 |
-| CC arena used | 101,283 | 137,828 | 507,904 |
-| AS object | 19,515 | 27,264 | 32,768 |
-| Rebuilt LD | 18,432 | 24,576 | 32,768 |
-| Rebuilt LD .bss | 278,648 | 282,972 | 786,432 |
+| C source | 20,846 | 21,495 | Shared CC arena |
+| CC assembly | 116,982 | 119,337 | 131,072 |
+| CC arena used | 137,828 | 140,832 | 507,904 |
+| AS object | 27,264 | 27,835 | 32,768 |
+| Rebuilt LD | 24,576 | 24,576 | 32,768 |
+| Rebuilt LD .bss | 282,972 | 282,972 | 786,432 |
 
 On arm64 macOS, Apple Clang 21.0.0 and Zig 0.14.1's LLD 19.1.7 produced an 11,264-byte cross-built LD. Clang's static frame reports and emitted direct calls bound its stack at 408 bytes of 256 KiB. The rebuilt LD's emitted fixed frames and call graph bound its stack at 496 bytes of 16 KiB. Both counts include saved registers and eight bytes per call including entry. These bounds apply to these LD builds. The author of each linked program remains responsible for its own stack budget.
 
 An exact 128 KiB test stream produces a 131,584-byte image. One extra input byte fails before output. A destination one byte short retains only an incomplete prefix. Drop the failed destination and retry with the original input.
 
-The private Q35 trial used the [reviewed seeds](https://github.com/Mega-DOS/Buildchain/tree/9ab82c03c4db6270562156b416c1a30329f31939) with [Core `542a3c1`](https://github.com/Mega-DOS/Core/tree/542a3c1dd741ebc2d05e34d4844b1a269c149271) on QEMU 10.0.12 and 11.2.0. Guest AS assembled each input separately. The observer exported copies, added framing and uploaded one stream. The cross-built LD reserved up to 140 frames and the LD rebuilt on Q35 reserved up to 84. Both linked the fixtures in the guest, where the monitor ran each successful output. All eight input orders matched the expected images. After nine invalid inputs and a short output, the original objects were intact and the retained image still returned 42. Changing only the helper produced 43. The Core-side collection of inputs remains open.
+### Guest checks
+
+The private Q35 trial used [Core `4b40364`](https://github.com/Mega-DOS/Core/tree/4b403648fdd866018734abacb164a3eb20f85426) on QEMU 10.0.12 and 11.2.0. On each engine the [reviewed seeds](https://github.com/Mega-DOS/Buildchain/tree/9ab82c03c4db6270562156b416c1a30329f31939) built AS and LD from their complete replacement sources. Their assembly, objects and executables matched the host references. We ran the following checks with both the cross-built pair and the guest-built pair.
+
+1. Assemble the [sources](direct.py) separately in the guest. Keep each object. Inspect exported copies, add only the framing and upload the stream. Link into a fresh buffer. Run the image and keep it for the refusal tests.
+2. Compare both orders of two objects and all six orders of three with the independent image bytes. Run every result. Check a raw legacy object and a raw program object separately.
+3. Try the [invalid members](direct.py), including a kernel role, a widened mask and an unsupported feature at each input position. At each position also try a legacy object and a legacy marker extended with the program record’s last 16 bytes. Check the reported input, the rejected destination and the original bytes. Try a one-byte-short image buffer separately.
+4. Run the earlier image after each refusal. Retry with the original inputs and compare the whole image. Replace only the helper, then run the new and old images.
+
+Each pair on each engine ran 13 assemblies and 38 links, including six AS refusals and 25 LD refusals. The original program kept returning 42. Retry reproduced its bytes and the changed program returned 43. Cross-built AS and LD reserved up to 248 and 140 frames respectively. Rebuilt AS and LD reserved up to 204 and 84. Buffer use peaked at 752 KiB including rebuilds. Every run returned all frames and buffers.
+
+The observer framed copies of guest output. [Core #92](https://github.com/Mega-DOS/Core/issues/92) still needs native collection and handoff before the combined path can be demonstrated without the host.
 
 [Host tests](test_ld.py) compare complete images with Core's writer using independently packed objects, precomputed patches and real AS output. The [stream harness](../as/host_streams.c) splits reads and limits each output independently. The low fixed image base makes the ADDR64 upper endpoint unreachable in an ordinary link. A [direct test](test_limits.c) exercises that endpoint and one beyond it.
 

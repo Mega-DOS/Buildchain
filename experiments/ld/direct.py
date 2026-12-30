@@ -6,7 +6,11 @@ from struct import pack, unpack_from
 from tools.build.program import _image
 
 
-CALLER = b""".text
+PROGRAM = b".role program\n"
+# Spec 04 A2. Pack independently of the assembler and the PE writer.
+RECORD = pack("<8sHHHHBBBBIII", b"Mega-DOS", 1, 32, 0, 0x8664, 1, 1, 1, 0, 0, 0, 0)
+
+CALLER = PROGRAM + b""".text
 .globl program_main
 .extern helper
 program_main:
@@ -24,7 +28,7 @@ cell:
 .zero 3
 """
 
-HELPER = b""".text
+HELPER = PROGRAM + b""".text
 .globl helper
 .extern unused_declaration_without_demand
 helper:
@@ -39,7 +43,7 @@ cell:
 .zero 2
 """
 
-THIRD = b""".text
+THIRD = PROGRAM + b""".text
 .globl extra
 .extern program_main
 extra:
@@ -81,7 +85,16 @@ def failures(caller, helper, third):
     data, = unpack_from("<I", caller, 120)
     yield "missing", counted(caller, third), b"unresolved symbol input 1 OBJECT .text+5 helper"
     yield "duplicate", counted(helper, caller, helper), b"duplicate definition input 3 and input 1 helper"
-    yield "abi", counted(caller, helper.replace(b"MD0-", b"BAD-")), b"ABI marker input 2"
+    yield "abi", counted(caller, helper.replace(RECORD, changed(RECORD, 14, b"\x00"))), b"program ABI input 2"
+    # Sort order differs from input order. Check unused contributions too.
+    for i in range(3):
+        for label, offset, value, message in (
+                ("kernel", 18, 8, "program role"),
+                ("widened", 18, 9, "program role"),
+                ("feature", 31, 1, "program ABI")):
+            group = [caller, helper, third]
+            group[i] = group[i].replace(RECORD, changed(RECORD, offset, bytes([value])))
+            yield f"{label}-{i+1}", counted(*group), f"{message} input {i+1}".encode()
     yield "truncated", counted(caller, helper)[:-1], b"member extent input 2"
     yield "site", counted(changed(caller, fixups, pack("<I", 8)), helper), b"relocation site input 1"
     yield "index", counted(changed(caller, fixups+4, pack("<I", 3)), helper), b"symbol index input 1"

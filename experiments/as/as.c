@@ -30,6 +30,12 @@ static struct fixup fixups[FIXUPS];
 static unsigned symbol_count, fixup_count;
 static char source[SOURCE_SPACE + 1];  // The extra NUL is the only end-of-input sentinel.
 static uint8_t object[OBJECT_SPACE];
+// Spec 04 A2, schema 1. ABI 0, AMD64, LP64, System V, program only.
+// No flags or additional CPU, runtime or loader requirements.
+static const uint8_t program_abi[] = {
+    77,101,103,97,45,68,79,83, 1,0,32,0, 0,0,100,134,
+    1,1,1,0, 0,0,0,0, 0,0,0,0, 0,0,0,0
+};
 static unsigned length, pos, current;
 static bool writing;
 static const char *error;
@@ -372,7 +378,7 @@ static void instruction(struct token op) {
     } else fail(op.at, "invalid operands");
 }
 
-static void statement(void) {
+static void statement(bool first) {
     struct token op = word();
     if (take(':')) {
         if (!current) fail(op.at, "label outside section");
@@ -382,6 +388,12 @@ static void statement(void) {
             s->section = current;
             s->value = sections[current].cursor;
         }
+        return;
+    }
+    if (is(op, ".role")) {
+        if (!first) fail(op.at, "role must come first");
+        else if (!is(word(), "program")) fail(op.at, "expected program role");
+        else if (!writing) sections[ABI].size = 32;
         return;
     }
     if (is(op, ".globl") || is(op, ".extern")) {
@@ -423,10 +435,14 @@ static void statement(void) {
 // Reparse immutable input to write payloads at their final offsets. This allows
 // sections to be reopened without separate large staging buffers per section.
 static void parse(void) {
+    bool first = true;
     current = NONE;
     pos = 0;
     while (!error && pos < length) {
-        if (peek() && peek() != '\n' && peek() != '#') statement();
+        if (peek() && peek() != '\n' && peek() != '#') {
+            statement(first);
+            first = false;
+        }
         if (take('#')) while (pos < length && source[pos] != '\n') ++pos;
         if (pos < length && !take('\n')) fail(pos, "unexpected trailing input");
     }
@@ -451,6 +467,7 @@ static unsigned layout(void) {
         if (s->size) s->index = ++count;
     }
     if (!count) fail(pos, "empty object");
+    if (sections[ABI].size == 32 && !sections[TEXT].size) fail(pos, "program requires .text");
     if (sections[STACK].size) sections[STACK].index = ++count;
     sections[ABI].index = ++count;
     for (unsigned i = 0; i < symbol_count; ++i) {
@@ -523,7 +540,11 @@ static unsigned layout(void) {
             }
         }
     }
-    for (unsigned i = 0; i < 16; ++i) object[sections[ABI].raw+i] = "MD0-SYSV-LP64-NR"[i];
+    if (sections[ABI].size == 32) {
+        for (unsigned i = 0; i < 32; ++i) object[sections[ABI].raw+i] = program_abi[i];
+    } else {
+        for (unsigned i = 0; i < 16; ++i) object[sections[ABI].raw+i] = "MD0-SYSV-LP64-NR"[i];
+    }
     store(pool, strings, 4);
     unsigned next = 4;
     for (unsigned i = 0; i < symbol_count; ++i) {
