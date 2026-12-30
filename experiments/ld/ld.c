@@ -1,4 +1,4 @@
-// experiments/ld/ld.c | Link one ordinary Stage 0 AMD64 object.
+// experiments/ld/ld.c | Link ordinary Stage 0 AMD64 COFF objects.
 // See README.md. One invocation per process. All storage starts zeroed.
 // Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 #include "streams.h"
@@ -21,7 +21,9 @@ static struct section sections[] = {
     {.name = ".bss",   0xc0400080}, {.name = ".mdstack", 0x00100800}, {.name = ".mdabi", 0x00100800}
 };
 static struct section *by_index[ABI+2]; // COFF section indices start at one.
-struct symbol { unsigned name, len, address; };
+static unsigned origin;
+static unsigned inputs;
+struct symbol { unsigned name, len, address, provider; };
 static struct symbol symbols[SYMBOLS];
 
 static unsigned align(unsigned n, unsigned step) { return (n + step - 1) & ~(step - 1); }
@@ -44,10 +46,10 @@ static void copy(unsigned i, const void *bytes, unsigned n) {
 static const char *read_sections(unsigned count, unsigned table) {
     // This experiment accepts AS's canonical, contiguous raw data, then
     // contiguous relocations, symbols and strings, with no overlapping rows.
-    unsigned next = 0, cursor = 20 + count*40;
+    unsigned next = 0, cursor = origin + 20 + count*40;
     if (cursor > table) return "truncated sections";
     for (unsigned i = 1; i <= count; ++i) {
-        unsigned row = 20 + (i-1)*40;
+        unsigned row = origin + 20 + (i-1)*40;
         while (next <= ABI && !equal(obj+row, sections[next].name, 8)) ++next;
         if (next > ABI || (i == 1 && next != CODE) || (i == count) != (next == ABI))
             return "unexpected section";
@@ -62,7 +64,8 @@ static const char *read_sections(unsigned count, unsigned table) {
         if (next == ZERO) {
             if (s->raw || s->count) return "BSS payload";
         } else {
-            if (s->raw != cursor || s->size > table-cursor) return "section extent";
+            if (s->raw != cursor-origin || s->size > table-cursor) return "section extent";
+            s->raw = cursor;
             cursor += s->size;
         }
         ++next;
@@ -77,8 +80,9 @@ static const char *read_sections(unsigned count, unsigned table) {
         struct section *s = by_index[i];
         if (!s->count) continue;
         sites += s->count;
-        if (sites > SITES || s->fixups != cursor || s->count > (table-cursor)/10)
+        if (sites > SITES || s->fixups != cursor-origin || s->count > (table-cursor)/10)
             return "relocation extent";
+        s->fixups = cursor;
         cursor += 10*s->count;
     }
     return cursor == table ? nullptr : "unexpected COFF bytes";
@@ -112,7 +116,7 @@ static const char *layout(unsigned count, uint64_t stack) {
     output = align(TABLE + count*40, 512);
     write_le(OPT+60, output, 4);
     // Even with the prefix, page rounding and a full .bss, the header and
-    // four bounded payloads occupy at most 226 pages at this fixed base.
+    // four bounded payloads occupy at most 227 pages at this fixed base.
     unsigned rva = TEXT, data_bytes = 0;
     for (unsigned i = 1; i <= count; ++i) {
         struct section *s = by_index[i];
@@ -129,7 +133,8 @@ static const char *layout(unsigned count, uint64_t stack) {
         write_le(row+36, s->attributes & ~0x00f00000u, 4); // Remove object alignment.
         s->file = output + prefix;
         s->rva = rva + prefix;
-        if (raw) copy(s->file, obj+s->raw, s->size);
+        // MDL0 copies each contribution separately after aggregate layout.
+        if (raw && inputs <= 1) copy(s->file, obj+s->raw, s->size);
         if (prefix) write_le(OPT+4, raw, 4);
         else data_bytes += raw;
         rva += align(size, 4096);
@@ -158,15 +163,27 @@ static const struct section *where;
 static unsigned site;
 static const char *range;
 static int64_t value;
+static unsigned ordinal;
+static unsigned conflict;
+static unsigned first;
+static unsigned entry;
+static unsigned bound;
+static uint64_t files[4];
+static uint64_t rvas[4];
+
+static bool same_name(const struct symbol *a, const struct symbol *b) {
+    return a->len == b->len && equal(obj+a->name, obj+b->name, a->len);
+}
 
 static const char *resolve(unsigned table, unsigned section_count, unsigned symbol_count) {
     unsigned strings = table + 18*symbol_count;
-    if (length - strings < 4 || u32(strings) != length - strings) return "string table";
-    unsigned next = strings + 4, main = 0;
+    if (bound - strings < 4 || u32(strings) != bound - strings) return "string table";
+    unsigned next = strings + 4;
     for (unsigned i = 0; i < symbol_count; ++i) {
         unsigned row = table + i*18, offset = u32(row+8), section = u16(row+12);
         unsigned storage = obj[row+16];
-        struct symbol *s = &symbols[i];
+        unsigned slot = first + i;
+        struct symbol *s = &symbols[slot];
         if (u16(row+14) || obj[row+17] || (storage != 2 && storage != 3))
             return "symbol class";
         if (u32(row)) {
@@ -176,16 +193,15 @@ static const char *resolve(unsigned table, unsigned section_count, unsigned symb
         } else {
             if (u32(row+4) != next - strings) return "symbol name offset";
             s->name = next;
-            while (next < length && obj[next]) ++next;
+            while (next < bound && obj[next]) ++next;
             s->len = next - s->name;
-            if (next == length || s->len <= 8 || s->len > 127) return "long symbol";
+            if (next == bound || s->len <= 8 || s->len > 127) return "long symbol";
             ++next;
         }
         if (!valid_name(s)) return "invalid symbol name";
         culprit = s;
-        for (unsigned j = 0; j < i; ++j)
-            if (symbols[j].len == s->len && equal(obj+s->name, obj+symbols[j].name, s->len))
-                return "duplicate name";
+        for (unsigned j = first; j < slot; ++j)
+            if (same_name(s, &symbols[j])) return "duplicate name";
         if (!section) {
             if (storage != 2 || offset) return "external symbol";
             culprit = nullptr;
@@ -193,20 +209,43 @@ static const char *resolve(unsigned table, unsigned section_count, unsigned symb
         }
         if (section > section_count || offset >= by_index[section]->size) return "symbol extent";
         s->address = BASE + by_index[section]->rva + offset;
-        if (s->len == 12 && equal(obj+s->name, "program_main", 12)) {
+        if (storage == 2) {
+            for (unsigned j = 0; j < first; ++j) {
+                if (symbols[j].provider && same_name(s, &symbols[j])) {
+                    conflict = symbols[j].provider;
+                    return "duplicate definition";
+                }
+            }
+            s->provider = ordinal;
+        }
+        if ((storage == 2 || inputs == 1) && s->len == 12 && equal(obj+s->name, "program_main", 12)) {
             if (section != 1 || storage != 2) return "wrong entry";
-            main = s->address;
+            entry = s->address;
         }
         culprit = nullptr;
     }
-    if (next != length) return "trailing strings";
-    if (!main) return "missing program_main";
+    if (next != bound) return "trailing strings";
+    return nullptr;
+}
+
+static const char *bind_symbols(void) {
+    if (!entry) return "missing program_main";
+    // Only an actual relocation demands a definition. Bind once per
+    // import, leaving unmatched declarations for patch to check on use.
+    for (unsigned i = 0; i < first; ++i) {
+        struct symbol *s = &symbols[i];
+        if (!s->address) {
+            for (unsigned j = 0; j < first; ++j) {
+                if (symbols[j].provider && same_name(s, &symbols[j])) s->address = symbols[j].address;
+            }
+        }
+    }
     // The monitor supplies aligned RSP and the MDLP pair in RDI/RSI.
     // CALL preserves both arguments. INT 80 returns all of RAX. UD2
     // catches an unexpected return. Pad to AS's four-byte alignment.
-    unsigned start = sections[CODE].file - PREFIX;
+    unsigned start = files[CODE] - PREFIX;
     image[start] = 0xe8;
-    write_le(start+1, main - (BASE + TEXT + 5), 4);
+    write_le(start+1, entry - (BASE + TEXT + 5), 4);
     copy(start+5, "\xcd\x80\x0f\x0b\xcc\xcc\xcc", 7);
     return nullptr;
 }
@@ -228,7 +267,8 @@ static const char *patch(unsigned section_count, unsigned symbol_count) {
             unsigned width = i == 1 ? 4 : 8;
             where = s;
             site = at;
-            culprit = index < symbol_count ? &symbols[index] : nullptr;
+            unsigned slot = index < symbol_count ? first + index : 0;
+            culprit = index < symbol_count ? &symbols[slot] : nullptr;
             if (u16(row+8) != (i == 1 ? 4u : 1u)) return "relocation kind";
             if (at < end || at > s->size || width > s->size-at) return "relocation site";
             end = at + width;
@@ -260,26 +300,140 @@ static const char *patch(unsigned section_count, unsigned symbol_count) {
     return nullptr;
 }
 
-static const char *link_object(void) {
-    if (length < 20 || u16(0) != 0x8664 || u32(4) || u32(16)) return "AMD64 COFF header";
-    unsigned section_count = u16(2), table = u32(8), symbol_count = u32(12);
-    if (section_count < 2 || section_count > ABI+1 || table > length ||
-        symbol_count > SYMBOLS || symbol_count*18 > length-table)
-        return "object bounds";
-    const char *why = read_sections(section_count, table);
-    if (why) return why;
-    // Exclude both removable records from PE layout and symbol targets.
-    unsigned payload_count = section_count-1;
-    uint64_t stack = 16384;
-    if (sections[STACK].size) {
-        --payload_count;
-        stack = u64(sections[STACK].raw);
-        if (!stack || stack > STACK_LIMIT || stack % 4096) return "stack size";
+// Keep original one-based ordinals for diagnostics. Sort the small index
+// by object length, then by unsigned bytes. Never reorder the input.
+static uint64_t starts[4];
+static uint64_t sizes[4];
+static uint64_t order[4];
+
+static bool before(unsigned a, unsigned b) {
+    if (sizes[a] != sizes[b]) return sizes[a] < sizes[b];
+    for (unsigned i = 0; i < sizes[a]; ++i) {
+        unsigned x = obj[starts[a]+i], y = obj[starts[b]+i];
+        if (x != y) return x < y;
     }
-    why = layout(payload_count, stack);
-    if (!why) why = resolve(table, payload_count, symbol_count);
-    if (!why) why = patch(payload_count, symbol_count);
+    return false;
+}
+
+static const char *collect(void) {
+    if (length < 4 || !equal(obj, "MDL0", 4)) {
+        inputs = 1;
+        order[0] = 1;
+        sizes[1] = length;
+        return nullptr;
+    }
+    if (length < 8) return "MDL0 header";
+    inputs = u32(4);
+    if (inputs < 2 || inputs > 3) return "MDL0 count";
+    unsigned cursor = 8;
+    for (unsigned i = 0; i < inputs; ++i) {
+        ordinal = i+1;
+        if (length-cursor < 4) return "member length";
+        unsigned n = u32(cursor);
+        cursor += 4;
+        if (!n || n > length-cursor) return "member extent";
+        starts[ordinal] = cursor;
+        sizes[ordinal] = n;
+        cursor += n;
+        unsigned j = i;
+        while (j && before(ordinal, order[j-1])) {
+            order[j] = order[j-1];
+            j = j-1;
+        }
+        order[j] = ordinal;
+    }
+    ordinal = 0;
+    return cursor == length ? nullptr : "MDL0 trailing bytes";
+}
+
+// Reuse the one-object section table. Pass 0 checks the aggregate
+// budgets. Pass 1 copies contributions and records definitions. Pass 2
+// patches references, including those to later objects.
+static uint64_t extent[4];
+static unsigned sites_used;
+static unsigned request;
+
+static const char *member(unsigned pass) {
+    origin = starts[ordinal];
+    unsigned n = sizes[ordinal];
+    bound = origin + n;
+    if (n < 20 || u16(origin) != 0x8664 || u32(origin+4) || u32(origin+16))
+        return "AMD64 COFF header";
+    unsigned count = u16(origin+2), table = u32(origin+8), names = u32(origin+12);
+    if (count < 2 || count > ABI+1 || table > n || names > SYMBOLS-first || names*18 > n-table)
+        return "object bounds";
+    table += origin;
+    for (unsigned i = CODE; i <= ABI; ++i) {
+        struct section *s = &sections[i];
+        s->size = 0;
+        s->count = 0;
+    }
+    const char *why = read_sections(count, table);
+    if (why) return why;
+    unsigned payload = count-1;
+    if (sections[STACK].size) {
+        --payload;
+        uint64_t stack = u64(sections[STACK].raw);
+        if (!stack || stack > STACK_LIMIT || stack % 4096) return "stack size";
+        if (request && request != stack) return "conflicting stack";
+        request = stack;
+    }
+    for (unsigned i = CODE; i <= ZERO; ++i) {
+        struct section *s = &sections[i];
+        if (!s->size) continue;
+        unsigned at = align(extent[i], i == CODE ? 4 : 8);
+        extent[i] = at + s->size;
+        if (!pass) {
+            if (extent[i] > (i == ZERO ? BSS_LIMIT : LIMIT)) return "section limit";
+            sites_used += s->count;
+            if (sites_used > SITES) return "relocation limit";
+        } else {
+            s->rva = rvas[i]+at;
+            s->file = files[i]+at;
+            if (pass == 1 && inputs > 1 && i != ZERO) copy(s->file, obj+s->raw, s->size);
+        }
+    }
+    if (pass == 1) why = resolve(table, payload, names);
+    if (pass == 2) why = patch(payload, names);
+    first += names;
     return why;
+}
+
+static const char *combined_layout(void) {
+    unsigned count = 0;
+    for (unsigned i = CODE; i <= ZERO; ++i) {
+        struct section *s = &sections[i];
+        if (extent[i]) {
+            ++count;
+            struct section *placed = by_index[count] = s;
+            placed->size = extent[i];
+        }
+    }
+    const char *why = layout(count, request ? request : 16384);
+    for (unsigned i = CODE; i <= ZERO; ++i) {
+        files[i] = sections[i].file;
+        rvas[i] = sections[i].rva;
+    }
+    return why;
+}
+
+static const char *link_object(void) {
+    const char *why = collect();
+    if (why) return why;
+    for (unsigned pass = 0; pass < 3; ++pass) {
+        first = 0;
+        for (unsigned i = CODE; i <= ZERO; ++i) extent[i] = 0;
+        for (unsigned j = 0; j < inputs; ++j) {
+            ordinal = order[j];
+            why = member(pass);
+            if (why) return why;
+        }
+        ordinal = 0;
+        if (!pass) why = combined_layout();
+        if (pass == 1) why = bind_symbols();
+        if (why) return why;
+    }
+    return nullptr;
 }
 
 static bool send(unsigned handle, const uint8_t *bytes, unsigned n) {
@@ -313,6 +467,8 @@ static bool number(unsigned handle, int64_t v) {
 
 static bool report(unsigned handle, const char *why) {
     if (!text(handle, why ? why : "linked")) return false;
+    if (ordinal && inputs > 1 && (!text(handle, " input ") || !number(handle, ordinal))) return false;
+    if (conflict && (!text(handle, " and input ") || !number(handle, conflict))) return false;
     if (where && (!text(handle, " OBJECT ") || !text(handle, where->name) ||
                   !text(handle, "+") || !number(handle, site))) return false;
     if (culprit && (!text(handle, " ") || !send(handle, obj+culprit->name, culprit->len))) return false;

@@ -17,6 +17,7 @@ from bootstrap_test import BootstrapTools, DESTINATIONS, check_arena
 
 sys.path.insert(0, str(HERE.parent / "ld-trial"))
 import link_object_case
+from direct import CALLER, HELPER, THIRD, counted, expected, failures
 
 SOURCE = HERE / "bootstrap.c"
 ASSEMBLY_LIMIT, OBJECT_LIMIT, IMAGE_LIMIT = DESTINATIONS["ld"]
@@ -41,9 +42,9 @@ class BootstrapLinkerTests(BootstrapTools):
     def test_source_boundary_and_first_ordinary_diagnostic(self):
         ordinary = ORDINARY.read_bytes()
         bootstrap = SOURCE.read_bytes()
-        start = ordinary.index(b"static unsigned align(")
+        start = ordinary.index(b"enum kind")
         ordinary_core = ordinary[start:ordinary.index(b"\nstatic bool send", start)]
-        start = bootstrap.index(b"static unsigned align(")
+        start = bootstrap.index(b"enum kind")
         bootstrap_core = bootstrap[start:bootstrap.index(b"\nlong have_input", start)]
         self.assertEqual(bootstrap_core, ordinary_core)
 
@@ -51,9 +52,22 @@ class BootstrapLinkerTests(BootstrapTools):
         self.assertEqual(assembly, b"")
         self.assertEqual(
             diagnostic,
-            b"error at line 4, byte 199 - expected long or unsigned function\r\n"
-            b"arena=14743 stack_sample=0\r\n",
+            f"error at line 4, byte {ordinary.index(b'#include')} - expected long or unsigned function\r\n".encode()
+            + f"arena={len(ordinary)+6} stack_sample=0\r\n".encode(),
         )
+
+    def test_counted_objects_and_refusals_match_in_both_shells(self):
+        caller, helper, third = [self.invoke("as", unit, 4096)[0] for unit in (CALLER, HELPER, THIRD)]
+        for label, bad, why in failures(caller, helper, third):
+            with self.subTest(case=label):
+                result = self.invoke("ld", bad, 4096, status=1)
+                self.assertEqual(result[0], b"")
+                self.assertIn(why, result[1])
+                self.assertEqual(self.invoke("bootstrap", bad, 4096, status=1), result)
+        for objects in ((helper, caller), (helper, third, caller)):
+            image = expected(len(objects) == 3)
+            self.assertEqual(self.invoke("bootstrap", counted(*objects), len(image)),
+                             (image, b"linked\r\n"))
 
     def test_seed_chain_builds_a_bounded_replacement(self):
         assembly, obj, image = self.build_replacement()
