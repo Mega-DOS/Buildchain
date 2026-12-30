@@ -8,6 +8,8 @@ import re
 from time import monotonic
 
 from cases import pairs
+from external import CALLS
+from q35_calls import external_calls
 from test.assembly_frames import check_frames
 from test.q35.execution.check_compiler import ERROR, get, put
 from test.q35.execution.check_native_copy import check_abi
@@ -141,6 +143,7 @@ def run(machine, disk, folder, images, inputs, record):
         command(port, "run CC", "RUN refused No such buffer")
         record["stage0_cc_removed"] = True
         retry(boot, witness)
+        external_calls(boot)
         graph = {b"left": [], b"right": [], b"program_main": [b"left", b"right"]}
         for name, source, kind, answer in pairs():
             proof(boot, name, source, graph, answer, kind)
@@ -160,4 +163,5 @@ def run(machine, disk, folder, images, inputs, record):
 
 if __name__ == "__main__":
     qualify("compiler", "Native C23 first program", STAGE0, {"apple": TOOLS},
-            {"witness": ANSWER, "boundary": 511255, "arithmetic_cases": 81}, sources, run)
+            {"witness": ANSWER, "boundary": 511255, "arithmetic_cases": 81,
+             "external_calls": len(CALLS)}, sources, run)

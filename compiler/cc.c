@@ -6,7 +6,8 @@ typedef unsigned long uint64_t;
 
 enum { SOURCE = 8192, OUTPUT = 32768, NODES = 128, FUNCTIONS = 32, DEPTH = 24 };
 enum { END, NAME, NUMBER };
-enum { NONE, BOOL, I8, U8, I16, U16, I32, U32, I64, U64 };
+enum { NONE, BOOL, CHAR, I8, U8, I16, U16, I32, U32, I64, U64 };
+enum { DEFINED, DECLARED, IMPORTED };
 enum { LITERAL, CONVERT, PARAM, CALL, NEGATE, SELECT };
 
 static uint8_t source[SOURCE];
@@ -177,10 +178,12 @@ static bool accept(const char *s) {
 }
 
 // A name is a span in the original input. Only function signatures survive
-// the closing brace. Parameter names are local to the current definition.
+// the closing brace. Each definition takes a fresh slot, so current is both
+// the signature count and the function being translated inside a body.
 static uint64_t names[FUNCTIONS];
 static uint64_t results[FUNCTIONS];
 static uint64_t params[FUNCTIONS];
+static uint64_t linkage[FUNCTIONS];
 static unsigned current;
 static unsigned formal;
 static unsigned entry;
@@ -228,7 +231,7 @@ static bool same(unsigned a, unsigned b) {
     return true;
 }
 static unsigned lookup(unsigned at) {
-    for (unsigned i = 1; i < current; ++i) {
+    for (unsigned i = 1; i <= current; ++i) {
         if (same(names[i], at)) return i;
     }
     return 0;
@@ -248,7 +251,8 @@ static unsigned integer(void) {
     if (accept("bool")) return BOOL;
     bool u = accept("unsigned");
     bool sign = !u && accept("signed");
-    if (accept("char")) return u ? U8 : I8;
+    // Plain char has signed representation here but distinct C type.
+    if (accept("char")) return u ? U8 : sign ? I8 : CHAR;
     unsigned t = I32;
     if (accept("short")) t = I16;
     else if (accept("long")) t = I64;
@@ -257,7 +261,8 @@ static unsigned integer(void) {
 }
 
 // Bounded per-function IR. Node zero propagates a failed parse. A node
-// owns up to three operands. CALL stores its callee index in right[].
+// owns up to three operands. CALL stores its callee index in right[]
+// and its physical source offset in other[].
 static uint64_t op[NODES];
 static uint64_t type[NODES];
 static uint64_t arg[NODES];
@@ -323,16 +328,21 @@ static unsigned atom(void) {
     unsigned at = name();
     if (params[current] && same(at, formal)) return node(PARAM, params[current], 0);
     unsigned fn = lookup(at);
-    if (!fn) {
+    if (!fn || fn == current) {
         fail(at, "unknown name");
         return 0;
     }
     need('(');
     unsigned input = 0;
-    if (params[fn]) input = convert(expression(1), params[fn]);
+    if (params[fn]) {
+        if (token == ')') fail(start, "too few arguments");
+        else input = convert(expression(1), params[fn]);
+        if (token == ',') fail(start, "too many arguments");
+    } else if (token != ')') fail(start, "too many arguments");
     need(')');
     unsigned id = node(CALL, results[fn], input);
     right[id] = fn;
+    other[id] = at;
     return id;
 }
 
@@ -366,27 +376,51 @@ static unsigned expression(unsigned min) {
 }
 
 static unsigned function(void) {
-    if (current == FUNCTIONS - 1) {
-        fail(start, "function limit");
-        return 0;
-    }
-    current += 1;
     bool local = accept("static");
-    results[current] = integer();
+    if (!local && word("extern")) next();
+    unsigned result_type = integer();
     bool main_function = word("program_main");
     unsigned at = name();
-    if (lookup(at)) fail(at, "duplicate function");
-    names[current] = at;
+    unsigned previous = lookup(at);
     need('(');
+    unsigned parameter = NONE;
+    bool named = false;
     if (!accept("void")) {
-        params[current] = integer();
-        formal = name();
+        parameter = integer();
+        if (token != ')') {
+            formal = name();
+            named = true;
+        }
     }
     need(')');
+    bool prototype = take(';');
+    if (error) return 0;
+    if (previous && (result_type != results[previous] || parameter != params[previous])) {
+        fail(at, "incompatible declaration");
+        return 0;
+    }
     if (main_function) {
-        if (local || results[current] != I64 || params[current]) fail(at, "invalid entry");
-        entry = current;
+        if (local || result_type != I64 || parameter) fail(at, "invalid entry");
+        if (prototype) return 0;
+    } else if (prototype) {
+        if (local) fail(at, "unsupported static prototype");
+        // A compatible redeclaration does not consume another signature.
+        if (previous) return 0;
     } else if (!local) fail(at, "expected static function");
+    if (previous && linkage[previous] != DEFINED) fail(at, "conflicting linkage");
+    if (previous) fail(at, "duplicate function");
+    if (current == FUNCTIONS - 1) fail(at, "function limit");
+    if (error) return 0;
+    current += 1;
+    names[current] = at;
+    results[current] = result_type;
+    params[current] = parameter;
+    if (prototype) {
+        linkage[current] = DECLARED;
+        return 0;
+    }
+    if (main_function) entry = current;
+    if (parameter && !named) fail(at, "missing parameter name");
     need('{');
     keyword("return");
     unsigned result = expression(1);
@@ -404,6 +438,7 @@ static void symbol(unsigned index, bool log) {
     for (unsigned i = 0; i < n; ++i) put(source[at+i], log);
 }
 static void canonical(unsigned t) {
+    if (t == CHAR) t = I8;
     if (t == BOOL) emit(" testq %rax, %rax\n setne %al\n movzbq %al, %rax\n");
     if (t == I8) emit(" addq $128, %rax\n");
     if (t == I8 || t == U8) emit(" movzbq %al, %rax\n");
@@ -457,7 +492,9 @@ static void lower(unsigned id, unsigned live) {
         emit(" call ");
         symbol(b, false);
         emit("\n");
-        canonical(t);
+        // Only AL is defined for a bool result. Ignore any high bits.
+        if (t == BOOL) emit(" movzbq %al, %rax\n");
+        else canonical(t);
     } else if (kind == SELECT) {
         unsigned first = labels;
         labels += 2;
@@ -498,6 +535,7 @@ static void lower(unsigned id, unsigned live) {
 
 static void describe(unsigned t) {
     if (t == BOOL) report("bool");
+    else if (t == CHAR) report("char");
     else if (t == I8) report("signed char");
     else if (t == U8) report("unsigned char");
     else if (t == I16) report("short");
@@ -508,19 +546,41 @@ static void describe(unsigned t) {
     else if (t == U64) report("unsigned long");
 }
 
+static void record_call(unsigned id) {
+    unsigned fn = right[id];
+    report("source-call ");
+    symbol(current, true);
+    report(" ");
+    symbol(fn, true);
+    report("\r\n");
+    if (linkage[fn] == DEFINED) return;
+    // AS wants exactly one declaration, and an unused C prototype
+    // must not create an undefined COFF symbol.
+    if (linkage[fn] == DECLARED) {
+        emit(".extern ");
+        symbol(fn, false);
+        emit("\n");
+        linkage[fn] = IMPORTED;
+    }
+    report("external ");
+    symbol(fn, true);
+    report(" byte=");
+    decimal(other[id], true);
+    report(" argument=");
+    if (params[fn]) describe(params[fn]);
+    else report("none");
+    report(" result=");
+    describe(results[fn]);
+    report("\r\n");
+}
+
 static void generate(unsigned root) {
     // Every binary node can hold at most one pending word. Reserve that
     // conservative bound for the function, plus one slot for its parameter.
     unsigned slots = params[current] ? 1 : 0;
     for (unsigned i = 1; i <= count; ++i) {
         if (op[i] == '+' || op[i] == '-' || op[i] == '*') slots += 1;
-        if (op[i] == CALL) {
-            report("source-call ");
-            symbol(current, true);
-            report(" ");
-            symbol(right[i], true);
-            report("\r\n");
-        }
+        if (op[i] == CALL) record_call(i);
     }
     unsigned frame = (slots + 1) / 2 * 16;
     report("function ");
@@ -551,7 +611,7 @@ static void translate(void) {
     emit(".text\n.globl program_main\n");
     while (!error && token != END) {
         unsigned root = function();
-        if (!error) generate(root);
+        if (!error && root) generate(root);
         if (count > peak) peak = count;
         count = 0;
     }

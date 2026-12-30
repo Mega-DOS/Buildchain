@@ -10,8 +10,9 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "experiments/ccstream"))
-from bootstrap_test import BootstrapTools, builder
+from bootstrap_test import BootstrapTools, builder, check_arena
 from cases import pairs
+from external import CALLS, inspect_call, limits, reference_image, refusals
 import model
 
 
@@ -26,12 +27,14 @@ class Compiler(BootstrapTools):
 
     def clang_ir(self, source):
         return subprocess.check_output(
-            [builder.seed.PORT.cpu.compiler()[0], "-std=c23", "-ffreestanding",
+            [builder.seed.PORT.cpu.compiler()[0], "-std=c23", "-ffreestanding", "-mno-red-zone",
              "-target", "x86_64-unknown-none-elf", "-O2", "-S", "-emit-llvm",
              "-x", "c", "-", "-o", "-"], input=source)
 
     def test_stage_zero_builds_compiler_and_assembler_accepts_its_first_program(self):
-        assembly, _ = self.invoke("cc", self.source.read_bytes(), 448 * 1024)
+        source = self.source.read_bytes()
+        assembly, log = self.invoke("cc", source, 448 * 1024)
+        check_arena(source, assembly, log, "seed")
         self.image(assembly)
         source = b"long program_main(void) { return 29; }\n"
         assembly, _ = self.invoke("bootstrap", source, 4096)
@@ -129,6 +132,82 @@ class Compiler(BootstrapTools):
         self.assertIn(b"helpers=0", log)
         self.assertIn(f"source={len(source)} assembly={len(assembly)} ".encode(), log)
         self.assertRegex(log, rb"peak_nodes=[1-9][0-9]*\r\ncompiled\r\n$")
+
+    def test_external_call_objects_and_reference_values(self):
+        for name, case in CALLS.items():
+            with self.subTest(case=name):
+                source = case.source()
+                # Independently check C conversions in the same LP64 model.
+                param = case.parameter + (" x" if case.value else "")
+                check = f"x == ({case.rdi})" if case.value else "1"
+                helper = (f"{case.result} reference({param}) {{ "
+                          f"return {check} ? ({case.returned}) : 17; }}\n")
+                ir = self.clang_ir(source + helper.encode())
+                self.assertRegex(ir, f"ret i64 {case.answer()}\\b".encode())
+                asm, log = self.invoke("bootstrap", source, 32768)
+                self.assertEqual(asm.count(b".extern reference\n"), 1)
+                self.assertEqual(log.count(b"source-call program_main reference\r\n"), 1)
+                obj, _ = self.invoke("as", asm, 16384)
+                inspect_call(obj)
+                folder = self.work / name
+                folder.mkdir()
+                (folder / "unit.obj").write_bytes(obj)
+                reference_image(folder, case.callee())
+
+    def test_redeclarations_and_repeated_calls_share_one_import(self):
+        source = (b"int unused(void); extern long f(unsigned int); long f(unsigned a);\n"
+                  b"static long g(void) { return f(3); }\n"
+                  b"extern long f(unsigned b); long program_main(void) { return f(g()); }")
+        asm, log = self.invoke("bootstrap", source, 32768)
+        self.assertEqual(asm.count(b".extern f\n"), 1)
+        self.assertNotIn(b"unused", asm)
+        self.assertIn(b"source-call g f\r\n", log)
+        self.assertIn(b"source-call program_main f\r\n", log)
+        self.assertEqual(log.count(b"external f byte="), 2)
+        self.invoke("as", asm, 16384)
+
+    def test_external_diagnostics(self):
+        for label, source, at, why in refusals():
+            with self.subTest(case=label):
+                self.assertEqual(self.invoke("bootstrap", source, 32768, 4096, 1),
+                                 (b"", f"byte {at} - {why}\r\n".encode()))
+        for source, why in (
+                (b"int f(char); int f(signed char);", "incompatible declaration"),
+                (b"long f(int); static int f(int x){return x;}", "incompatible declaration"),
+                (b"long f(int); static long f(int x){return x;}", "conflicting linkage"),
+                (b"long f(void); long program_main(void){return f(1);}", "too many arguments"),
+                (b"long f(int); long program_main(void){return f();}", "too few arguments"),
+                (b"static long f(long x){return f(x);}", "unknown name")):
+            with self.subTest(source=source):
+                out, log = self.invoke("bootstrap", source, 32768, 4096, 1)
+                self.assertFalse(out)
+                self.assertRegex(log, rb"^byte \d+ - " + why.encode() + rb"\r\n$")
+
+    def test_external_workspace_boundaries(self):
+        for why, fit, refused in limits():
+            with self.subTest(resource=why):
+                asm, log = self.invoke("bootstrap", fit, 32768)
+                self.assertIn(b".extern ", asm)
+                if why == "assembly limit":
+                    self.assertEqual(len(asm), 32768)
+                if why == "IR limit":
+                    self.assertIn(b"peak_nodes=127\r\n", log)
+                out, message = self.invoke("bootstrap", refused, 65536, 4096, 1)
+                self.assertFalse(out)
+                self.assertRegex(message, rb"^byte \d+ - " + why.encode() + rb"\r\n$")
+                self.assertEqual(self.invoke("bootstrap", fit, len(asm), len(log)), (asm, log))
+
+    def test_external_object_check_rejects_wrong_reference_and_marker(self):
+        asm, _ = self.invoke("bootstrap", CALLS["i8"].source(), 32768)
+        obj, _ = self.invoke("as", asm, 16384)
+        offset = inspect_call(obj)
+        marker = obj.index(b"MD0-SYSV-LP64-NR")
+        for index in (100+offset, marker, marker+16, marker+20, marker+24, marker+26+18+12):
+            with self.subTest(index=index):
+                damaged = bytearray(obj)
+                damaged[index] ^= 1
+                with self.assertRaises(ValueError):
+                    inspect_call(damaged)
 
 
 if __name__ == "__main__":
