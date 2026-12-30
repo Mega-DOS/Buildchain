@@ -86,12 +86,12 @@ if the matching directories already exist.
 
 ```sh
 git clone --no-checkout https://github.com/Mega-DOS/Core.git ../Core
-git -C ../Core switch --detach 320aecfa4f19ea7800802e09d4773dbf23ee513f
+git -C ../Core switch --detach c7e43a5206a922698071ecff780c6c895339b617
 git clone --no-checkout https://github.com/Mega-DOS/Buildchain.git ../Buildchain-reviewed
 git -C ../Buildchain-reviewed switch --detach 9ab82c03c4db6270562156b416c1a30329f31939
 ```
 
-[Set up QEMU and the pinned firmware in the running Core checkout](https://github.com/Mega-DOS/Core/blob/320aecfa4f19ea7800802e09d4773dbf23ee513f/docs/test/toolchain.md#run-the-qualification).
+[Set up QEMU and the pinned firmware in the running Core checkout](https://github.com/Mega-DOS/Core/blob/c7e43a5206a922698071ecff780c6c895339b617/docs/test/toolchain.md#run-the-qualification).
 Use its Apple seed profile with Apple Clang 21.0.0, Zig 0.14.1's LLD 19.1.7
 and QEMU 10.0.12. Put Zig on PATH. If using Core's Python installation of
 Zig, run `export PATH="$PWD/../Core/.build/tools/ziglang:$PATH"`.
@@ -105,7 +105,7 @@ make compiler-q35 CORE=../Core STAGE0=../Buildchain-reviewed
 ```
 
 Repeat the two guest commands with the
-[QEMU 11.2.0 profile](https://github.com/Mega-DOS/Core/blob/320aecfa4f19ea7800802e09d4773dbf23ee513f/docs/test/toolchain.md#select-the-emulator).
+[QEMU 11.2.0 profile](https://github.com/Mega-DOS/Core/blob/c7e43a5206a922698071ecff780c6c895339b617/docs/test/toolchain.md#select-the-emulator).
 Pass the same engine arguments in `TOOLCHAIN_ARGS` for the three-boot
 control and `COMPILER_ARGS` for the compiler run. Compare the `unit.s`,
 `unit.obj` and `unit.exe` files and the recorded results across engines.
@@ -115,9 +115,10 @@ The observer prints its private evidence directory. Set
 Check `outcome`, both working tree flags and the source identities in
 `report.json`. The field `buildchain` names the seed revision and
 `compiler_revision` names the source under test. The monitor accepts source
-bytes and complete seeds. The reference link above is the only test
-here that feeds an exported intermediate to a host tool. See
-`external_calls` and `external_boundaries` in the compiler report.
+bytes and complete seeds. The reference link above uses the exported
+caller object. A separate pressure test uploads two copies of the guest
+compiler with different PE stack requests. See `external_calls`,
+`external_boundaries` and `compiler_stack` in the compiler report.
 The observer requires a refusal when it tries to run the removed CC. Only
 the final executable remains in the buffer inventory for the last run.
 
@@ -155,8 +156,8 @@ the final executable remains in the buffer inventory for the last run.
 There is no heap. The log records input and output bytes and the largest
 IR used by one function. The guest report records per-command timings,
 reserved frames, buffer use, PE stack requests, static call depth in bytes
-for the programs and final recovery. A stack reservation does not measure
-the compiler's dynamic stack use.
+for the programs and final recovery. The [compiler stack check](#measure-the-compiler-stack)
+also reads RSP independently during two translations.
 
 The paired [limit tests](external.py) fill source, assembly, signature and
 IR storage, then exceed each by one. Nested calls reach the parser's
@@ -171,6 +172,79 @@ and retry. Q35 interrupts the new compiler, then tests a missing log,
 a short assembly destination and a short diagnostic destination. It
 requires AS to refuse the incomplete buffers, checks the original input and
 last good assembly, then compares a retry byte for byte.
+
+## Measure the compiler stack
+
+The 48-byte measurement above belongs to the generated caller and its
+reference helper. **NATIVE itself reaches 3,872 bytes** on the deep input
+below. Its normal executable reserves and commits 16 KiB.
+
+### Count the frames
+
+[The host check](compiler_stack.py) reads the actual assembly emitted by
+Stage 0 CC. It counts eight bytes for each return address, eight for each
+saved frame pointer and the fixed allocation in each prologue. The stream
+entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
+address. Interrupt handlers run on a separate kernel stack.
+
+The proof is specific to this ordinary compiler. Both `expression` and
+`lower` increment the shared depth before descending and decrement it
+before returning. Parsing finishes before lowering begins. At depth 24 the
+next activation can call `fail` or return immediately. Its own frame still
+counts. The checker follows direct calls, taking the deepest child at each
+step and accounting for that final refusal path.
+
+| Deepest successful path | Bytes |
+| --- | ---: |
+| Entry, `stream_main`, `translate`, `function` | 48 + 48 + 32 + 96 |
+| 24 pairs of `expression` and `atom` | 24 × (80 + 64) |
+| `lookup`, `same`, `span` and a character test | 48 + 64 + 48 + 32 |
+| **Total** | **3,872** |
+
+The host accepts this byte budget and refuses 3,871. A separate synthetic
+caller and leaf fit exactly 16,384 bytes and exceed the budget at 16,400.
+Both cases run in `make test-compiler`. On Q35, Core's independent fixed-frame
+checker also rejects a slot one byte below the allocation. The stack check
+pins the compiler assembly and executable digests. When either changes,
+review the frame rules, depth guards, runtime and trace addresses before
+updating the expected identities.
+
+### Observe the guest
+
+[The Q35 observer](q35_stack.py) enables QEMU CPU logging without block
+chaining for just two runs of the original NATIVE. It restricts the log to
+the compiler's code. Starting with `long f(void);`, the entry returns
+`f()` wrapped in 23 pairs of parentheses. The first `expression` receives
+control 232 bytes below the initial stack top. Each nested call arrives
+another 144 bytes lower. The 24th reaches the identifier comparison.
+One more pair of parentheses produces `byte 68 - nesting limit` and no
+usable assembly. That run reaches 3,840 bytes. It refuses the input before
+the deepest name lookup.
+
+Read `compiler.trace` at the offsets and lengths recorded under
+`compiler_stack.fit` and `compiler_stack.over`. The observer checks the
+entry and exit RSP, user privilege, bounds and successive call depths. It
+reports the lowest RSP seen at translation-block boundaries. The successful
+case reaches the independently computed upper bound. Sampling alone gives
+only a lower bound. Trace lengths and sample counts can vary by run.
+
+### Refuse one page short
+
+Two temporary copies of the same 25,088-byte compiler differ from the
+original only in the stack reserve and commit fields. A 4 KiB stack leaves
+224 bytes beyond the measured maximum. This compiler needs 23 frames
+including the image, launch record, stack and leaf table. An 8 KiB request
+needs 24. The normal 16 KiB request needs 26.
+
+Suspend the smaller compiler, hold the remaining physical frames and abort
+it to return exactly 23 frames. The monitor must refuse the 24-frame launch
+without changing buffer or frame ownership. The 23-frame launch then uses
+the same input and destinations successfully. Release the held frames and
+retry both the refused compiler and the original NATIVE. Require identical
+assembly and diagnostics, unchanged input and saved output, and a second
+successful execution of the earlier external-call program. The monitor's
+boot-wide frame peak includes deliberate pressure. Use the per-launch
+figures in `compiler_stack.pressure` for compiler costs.
 
 ## Implementation gaps
 
@@ -194,5 +268,6 @@ general declarations, more arguments, control flow, preprocessing,
 aggregates, floating point and compiling an exported helper definition
 remain open.
 Diagnostics currently identify the first error by zero-based physical byte
-offset. Broader diagnostic coverage, dynamic stack measurements and the
-later self-build milestones remain open too.
+offset. Broader diagnostic coverage and the later self-build milestones remain
+open. The stack checks cover this Stage 0 build and the named inputs.
+Future compiler builds need their own accounting.

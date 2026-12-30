@@ -2,6 +2,7 @@
 
 See compiler/README.md. Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 """
+from hashlib import sha256
 from pathlib import Path
 import re
 import subprocess
@@ -13,6 +14,7 @@ sys.path.insert(0, str(HERE.parent / "experiments/ccstream"))
 from bootstrap_test import BootstrapTools, builder, check_arena
 from cases import pairs
 from external import CALLS, inspect_call, limits, reference_image, refusals
+from compiler_stack import DEPTH, IMAGE, compiler_bound, fixed_bound, fixed_pair, nested_call, read_trace
 import model
 
 
@@ -35,11 +37,49 @@ class Compiler(BootstrapTools):
         source = self.source.read_bytes()
         assembly, log = self.invoke("cc", source, 448 * 1024)
         check_arena(source, assembly, log, "seed")
-        self.image(assembly)
+        self.assertEqual(sha256(self.image(assembly)).hexdigest(), IMAGE)
         source = b"long program_main(void) { return 29; }\n"
         assembly, _ = self.invoke("bootstrap", source, 4096)
         self.image(assembly)
         self.assertIn(b"movq $29, %rax", assembly)
+
+    def test_fixed_frame_stack_limit(self):
+        fit, over = fixed_pair(16352), fixed_pair(16368)
+        self.assertEqual(fixed_bound(fit, 16384), 16384)
+        with self.assertRaisesRegex(ValueError, "16400 bytes"):
+            fixed_bound(over, 16384)
+        self.image(fit)
+
+    def test_compiler_stack_bound_and_nested_input(self):
+        assembly, _ = self.invoke("cc", self.source.read_bytes(), 448 * 1024)
+        self.assertEqual(compiler_bound(assembly, 3872), 3872)
+        with self.assertRaisesRegex(ValueError, "stack budget"):
+            compiler_bound(assembly, 3871)
+        with self.assertRaisesRegex(ValueError, "review"):
+            compiler_bound(assembly.replace(b"subq $16", b"subq $32", 1), 16384)
+        source = nested_call(DEPTH)
+        saved = self.invoke("bootstrap", source, 32768)
+        self.assertEqual(saved[0].count(b" call f\n"), 1)
+        self.assertEqual(self.invoke("bootstrap", nested_call(DEPTH+1), 32768, 4096, 1),
+                         (b"", b"byte 68 - nesting limit\r\n"))
+        self.assertEqual(self.invoke("bootstrap", source, 32768), saved)
+
+    def test_compiler_stack_trace_needs_a_complete_user_run(self):
+        def sample(pc, sp):
+            return (b"RAX=0000000000000000\n" + f"RSI=0 RSP={sp:016x}\n".encode()
+                    + f"RIP={pc:016x} RFL=0 CPL=3 II=0\nEFER=0000000000000d00\n".encode())
+
+        entry, top = 0x40001000, 0x4001b000
+        start, deep, end = sample(entry, top), sample(entry+48, top-3872), sample(entry+5, top)
+        good = start+deep+end
+        self.assertEqual(read_trace(good, top, 4096)["observed_bytes"], 3872)
+        for bad in (b"", start+end, deep+end, start+deep, good[:-1], good+good,
+                    start+sample(entry+21152, top-8)+end, start+sample(entry+48, top-7)+end,
+                    good.replace(b"RAX=0", b"RAX=X"), start+deep+sample(entry+5, top-8),
+                    good.replace(b"CPL=3", b"CPL=0"), start+sample(entry+48, top+8)+end,
+                    start+sample(entry+48, top-4104)+end, good.replace(b"RSP=", b"XXX=")):
+            with self.subTest(data=bad), self.assertRaises(ValueError):
+                read_trace(bad, top, 4096)
 
     def test_first_error_has_one_physical_byte_location_and_no_assembly(self):
         prefix = b"long program_main(void) { return "

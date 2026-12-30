@@ -5,6 +5,7 @@ See compiler/README.md. Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE
 import re
 
 from external import CALLS, inspect_call, limits, reference_image, refusals
+from q35_stack import compiler_stack
 from test.assembly_frames import check_frames
 from test.q35.execution.check_compiler import ERROR, get, put
 from test.q35.execution.check_streams import command
@@ -104,6 +105,7 @@ def external_calls(boot):
         if name == "i32":
             boot.record["external_boundaries"] = {}
             boundaries(boot, folder, boot.record["external_boundaries"])
+            compiler_stack(boot)
             require(get(port, "ASM", folder / "retained.s") == asm and
                     get(port, "PROGRAM", folder / "retained.exe") == image,
                     "Refusal damaged prior output")
