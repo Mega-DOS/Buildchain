@@ -5,6 +5,7 @@ run of the rebuilt PE and a separately assembled second program.
 Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 """
 
+from itertools import permutations
 from pathlib import Path
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from bootstrap_test import BootstrapTools, DESTINATIONS, check_arena
 sys.path.insert(0, str(HERE.parent / "ld-trial"))
 import link_object_case
 from direct import CALLER, HELPER, THIRD, counted, expected, failures
+from direct import FOUR, FILL, LIMIT, four_image, four_failures, padded_caller
 
 SOURCE = HERE / "bootstrap.c"
 ASSEMBLY_LIMIT, OBJECT_LIMIT, IMAGE_LIMIT = DESTINATIONS["ld"]
@@ -68,6 +70,24 @@ class BootstrapLinkerTests(BootstrapTools):
             image = expected(len(objects) == 3)
             self.assertEqual(self.invoke("bootstrap", counted(*objects), len(image)),
                              (image, b"linked\r\n"))
+
+    def test_four_members_in_both_shells(self):
+        objects = [self.invoke("as", source, LIMIT)[0] for source in FOUR]
+        full, over = [counted(self.invoke("as", padded_caller(n), LIMIT)[0], *objects[1:])
+                      for n in (0, 1)]
+        self.assertEqual((len(full), len(over)), (LIMIT, LIMIT+1))
+        image = four_image()
+        large = four_image(FILL)
+        for tool in ("ld", "bootstrap"):
+            for order in permutations(objects):
+                self.assertEqual(self.invoke(tool, counted(*order), len(image)), (image, b"linked\r\n"))
+            self.assertEqual(self.invoke(tool, full, len(large)), (large, b"linked\r\n"))
+            for label, bad, why in (*four_failures(*objects), ("over", over, b"object limit")):
+                with self.subTest(tool=tool, case=label):
+                    self.assertEqual(self.invoke(tool, bad, len(large), status=1), (b"", why + b"\r\n"))
+            self.assertEqual(self.invoke(tool, full, len(large)-1, status=1),
+                             (large[:-1], b"output full\r\n"))
+            self.assertEqual(self.invoke(tool, counted(*objects), len(image)), (image, b"linked\r\n"))
 
     def test_seed_chain_builds_a_bounded_replacement(self):
         assembly, obj, image = self.build_replacement()

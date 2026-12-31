@@ -21,6 +21,7 @@ import build_ld as builder
 from build_ld import seed
 from tools.build.program import _image
 from direct import CALLER, HELPER, THIRD, PROGRAM, RECORD, counted, expected as direct_image, failures
+from direct import FOUR, FILL, four_image, four_failures, padded_caller
 
 SPACE = 128 * 1024
 ENTRY = b".text\n.globl program_main\nprogram_main:\n"
@@ -150,6 +151,49 @@ class LinkTests(unittest.TestCase):
                 self.reject(bad, why)
         self.assertEqual(self.run_tool(counted(caller, helper)), direct_image())
 
+    def test_four_ordinary_members(self):
+        group = tuple(self.run_tool(source, "as") for source in FOUR)
+        self.assertEqual(tuple(map(len, group)), (380, 197, 255, 162))
+        self.assertEqual(len(counted(*group)), 1018)
+        # Check the COFF sites before inspecting their final values. Each
+        # call addresses symbol row 1, undefined in its own object.
+        for member, target in zip(group, (b"helper", b"draw", b"glyph")):
+            table, = unpack_from("<I", member, 8)
+            reloc, = unpack_from("<I", member, 44)
+            self.assertEqual(member[table+18:table+36], pack("<8sIhHBB", target, 0, 0, 0, 2, 0))
+            self.assertEqual(unpack_from("<IIH", member, reloc), (5, 1, 4))
+        self.assertEqual(unpack_from("<IIH", group[2], 205), (0, 1, 1))
+        self.assertEqual(unpack_from("<q", group[2], 155), (1,))
+        image = four_image()
+        for order in permutations(group):
+            with self.subTest(sizes=tuple(map(len, order))):
+                actual = self.run_tool(counted(*order))
+                self.assertEqual(actual, image)
+                self.assertEqual(unpack_from("<I", actual, 232), (0x1000,))
+                permissions = [unpack_from("<I", actual, 456+40*i+36)[0] for i in range(4)]
+                self.assertEqual(permissions, [0x60000020, 0x40000040, 0xc0000040, 0xc0000080])
+                # Follow entry -> caller -> helper -> draw -> glyph.
+                for site, target in ((0, 52), (56, 20), (24, 36), (40, 12)):
+                    opcode, delta = unpack_from("<Bi", actual, 1024+site)
+                    self.assertEqual((opcode, site+5+delta), (0xe8, target))
+                self.assertEqual(unpack_from("<Q", actual, 1536), (0x4000101c,))
+                self.assertEqual(unpack_from("<QQ", actual, 2048), (0x4000100d, 0x40004000))
+        for label, bad, why in four_failures(*group):
+            with self.subTest(case=label):
+                self.assertEqual(self.run_tool(bad, status=1), (b"", why + b"\r\n"))
+        self.assertEqual(self.run_tool(counted(*group)), image)
+
+    def test_four_member_capacity(self):
+        rest = [self.run_tool(source, "as") for source in FOUR[1:]]
+        full, over = [counted(self.run_tool(padded_caller(n), "as"), *rest) for n in (0, 1)]
+        self.assertEqual((len(full), len(over)), (SPACE, SPACE+1))
+        image = four_image(FILL)
+        self.assertEqual(self.run_tool(full), image)
+        self.assertEqual(self.run_tool(over, status=1), (b"", b"object limit\r\n"))
+        self.assertEqual(self.run_tool(full, capacity=len(image)-1, status=1),
+                         (image[:-1], b"output full\r\n"))
+        self.assertEqual(self.run_tool(full, capacity=len(image)), image)
+
     def test_program_eligibility_and_legacy_boundary(self):
         # The output profile is fixed independently of all input declarations.
         obj = example(tag=RECORD)
@@ -190,7 +234,7 @@ class LinkTests(unittest.TestCase):
         group = counted(obj, leaf)
         for data, reason in (
                 (b"MDL0", b"MDL0 header"), (counted(), b"MDL0 count"),
-                (counted(obj), b"MDL0 count"), (counted(obj, leaf, leaf, leaf), b"MDL0 count"),
+                (counted(obj), b"MDL0 count"), (counted(obj, leaf, leaf, leaf, leaf), b"MDL0 count"),
                 (group[:10], b"member length input 1"), (counted(obj, b""), b"member extent input 2"),
                 (change(group, 8, pack("<I", 0xffffffff)), b"member extent input 1"),
                 (group + b"x", b"MDL0 trailing bytes"), (b"MDL1" + group[4:], b"AMD64 COFF header"),

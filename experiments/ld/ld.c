@@ -4,7 +4,7 @@
 #include "streams.h"
 
 enum { LIMIT = 128*1024, BSS_LIMIT = 768*1024, STACK_LIMIT = 256*1024,
-       SYMBOLS = 1024, SITES = 4096,
+       SYMBOLS = 1024, SITES = 4096, MEMBERS = 4,
        BASE = 0x40000000, TEXT = 0x1000, PREFIX = 12,
        PE = 192, OPT = PE + 24, TABLE = OPT + 240 };
 static uint8_t obj[LIMIT], image[LIMIT + 4096];
@@ -189,7 +189,7 @@ static bool same_name(const struct symbol *a, const struct symbol *b) {
     return a->len == b->len && equal(obj+a->name, obj+b->name, a->len);
 }
 
-static const char *resolve(unsigned table, unsigned section_count, unsigned symbol_count) {
+static const char *read_symbols(unsigned table, unsigned section_count, unsigned symbol_count) {
     unsigned strings = table + 18*symbol_count;
     if (bound - strings < 4 || u32(strings) != bound - strings) return "string table";
     unsigned next = strings + 4;
@@ -223,15 +223,7 @@ static const char *resolve(unsigned table, unsigned section_count, unsigned symb
         }
         if (section > section_count || offset >= by_index[section]->size) return "symbol extent";
         s->address = BASE + by_index[section]->rva + offset;
-        if (storage == 2) {
-            for (unsigned j = 0; j < first; ++j) {
-                if (symbols[j].provider && same_name(s, &symbols[j])) {
-                    conflict = symbols[j].provider;
-                    return "duplicate definition";
-                }
-            }
-            s->provider = ordinal;
-        }
+        if (storage == 2) s->provider = ordinal;
         if ((storage == 2 || inputs == 1) && s->len == 12 && equal(obj+s->name, "program_main", 12)) {
             if (section != 1 || storage != 2) return "wrong entry";
             entry = s->address;
@@ -242,18 +234,29 @@ static const char *resolve(unsigned table, unsigned section_count, unsigned symb
     return nullptr;
 }
 
-static const char *bind_symbols(void) {
-    if (!entry) return "missing program_main";
-    // Only an actual relocation demands a definition. Bind once per
-    // import, leaving unmatched declarations for patch to check on use.
+static const char *resolve(void) {
+    // All members are valid. Exports must be unique among earlier
+    // providers. Imports can use a provider anywhere. Local symbols
+    // already have addresses and never participate in this search.
     for (unsigned i = 0; i < first; ++i) {
         struct symbol *s = &symbols[i];
-        if (!s->address) {
-            for (unsigned j = 0; j < first; ++j) {
-                if (symbols[j].provider && same_name(s, &symbols[j])) s->address = symbols[j].address;
+        unsigned limit = first;
+        if (s->provider) limit = i;
+        else if (s->address) continue;
+        for (unsigned j = 0; j < limit; ++j) {
+            struct symbol *other = &symbols[j];
+            if (!other->provider || !same_name(s, other)) continue;
+            if (s->provider) {
+                ordinal = s->provider;
+                conflict = other->provider;
+                culprit = s;
+                return "duplicate definition";
             }
+            // A declaration without a provider fails only on use.
+            s->address = other->address;
         }
     }
+    if (!entry) return "missing program_main";
     // The monitor supplies aligned RSP and the MDLP pair in RDI/RSI.
     // CALL preserves both arguments. INT 80 returns all of RAX. UD2
     // catches an unexpected return. Pad to AS's four-byte alignment.
@@ -272,7 +275,7 @@ static bool addr64(uint64_t target, uint64_t addend, uint64_t *result) {
     return addend >> 63 ? *result < target : *result >= target;
 }
 
-static const char *patch(unsigned section_count, unsigned symbol_count) {
+static const char *patch(unsigned section_count, unsigned symbol_count, bool apply) {
     for (unsigned i = 1; i <= section_count; ++i) {
         struct section *s = by_index[i];
         unsigned end = 0;
@@ -287,6 +290,7 @@ static const char *patch(unsigned section_count, unsigned symbol_count) {
             if (at < end || at > s->size || width > s->size-at) return "relocation site";
             end = at + width;
             if (!culprit) return "symbol index";
+            if (!apply) continue;
             unsigned target = culprit->address;
             if (!target) return "unresolved symbol";
             if (i == 1) {
@@ -314,11 +318,11 @@ static const char *patch(unsigned section_count, unsigned symbol_count) {
     return nullptr;
 }
 
-// Keep original one-based ordinals for diagnostics. Sort the small index
-// by object length, then by unsigned bytes. Never reorder the input.
-static uint64_t starts[4];
-static uint64_t sizes[4];
-static uint64_t order[4];
+// Index all four slots from zero. Sort only the index by length and
+// unsigned bytes. Report the original one-based position on each pass.
+static uint64_t starts[MEMBERS];
+static uint64_t sizes[MEMBERS];
+static uint64_t order[MEMBERS];
 
 static bool before(unsigned a, unsigned b) {
     if (sizes[a] != sizes[b]) return sizes[a] < sizes[b];
@@ -332,13 +336,13 @@ static bool before(unsigned a, unsigned b) {
 static const char *collect(void) {
     if (length < 4 || !equal(obj, "MDL0", 4)) {
         inputs = 1;
-        order[0] = 1;
-        sizes[1] = length;
+        order[0] = 0;
+        sizes[0] = length;
         return nullptr;
     }
     if (length < 8) return "MDL0 header";
     inputs = u32(4);
-    if (inputs < 2 || inputs > 3) return "MDL0 count";
+    if (inputs < 2 || inputs > MEMBERS) return "MDL0 count";
     unsigned cursor = 8;
     for (unsigned i = 0; i < inputs; ++i) {
         ordinal = i+1;
@@ -346,30 +350,31 @@ static const char *collect(void) {
         unsigned n = u32(cursor);
         cursor += 4;
         if (!n || n > length-cursor) return "member extent";
-        starts[ordinal] = cursor;
-        sizes[ordinal] = n;
+        starts[i] = cursor;
+        sizes[i] = n;
         cursor += n;
         unsigned j = i;
-        while (j && before(ordinal, order[j-1])) {
+        while (j && before(i, order[j-1])) {
             order[j] = order[j-1];
             j = j-1;
         }
-        order[j] = ordinal;
+        order[j] = i;
     }
     ordinal = 0;
     return cursor == length ? nullptr : "MDL0 trailing bytes";
 }
 
-// Reuse the one-object section table. Pass 0 checks the aggregate
-// budgets. Pass 1 copies contributions and records definitions. Pass 2
-// patches references, including those to later objects.
+// Reuse the one-object section table. Pass 0 checks aggregate budgets.
+// Pass 1 places contributions and validates symbols and relocations
+// in every member. Only after binding does pass 2 apply the fixups.
 static uint64_t extent[4];
 static unsigned sites_used;
 static unsigned request;
 
-static const char *member(unsigned pass) {
-    origin = starts[ordinal];
-    unsigned n = sizes[ordinal];
+static const char *member(unsigned pass, unsigned index) {
+    ordinal = index+1;
+    origin = starts[index];
+    unsigned n = sizes[index];
     bound = origin + n;
     if (n < 20 || u16(origin) != 0x8664 || u32(origin+4) || u32(origin+16))
         return "AMD64 COFF header";
@@ -407,8 +412,8 @@ static const char *member(unsigned pass) {
             if (pass == 1 && inputs > 1 && i != ZERO) copy(s->file, obj+s->raw, s->size);
         }
     }
-    if (pass == 1) why = resolve(table, payload, names);
-    if (pass == 2) why = patch(payload, names);
+    if (pass == 1) why = read_symbols(table, payload, names);
+    if (pass && !why) why = patch(payload, names, pass == 2);
     first += names;
     return why;
 }
@@ -438,13 +443,12 @@ static const char *link_object(void) {
         first = 0;
         for (unsigned i = CODE; i <= ZERO; ++i) extent[i] = 0;
         for (unsigned j = 0; j < inputs; ++j) {
-            ordinal = order[j];
-            why = member(pass);
+            why = member(pass, order[j]);
             if (why) return why;
         }
         ordinal = 0;
         if (!pass) why = combined_layout();
-        if (pass == 1) why = bind_symbols();
+        if (pass == 1) why = resolve();
         if (why) return why;
     }
     return nullptr;

@@ -1,6 +1,6 @@
 # Link ordinary Stage 0 programs
 
-[LD.EXE](ld.c) reads one stream, writes one PE32+ program and reports the outcome on a separate diagnostic stream. Supply one raw AMD64 COFF object from [AS](../as/README.md) as in [Buildchain #3](https://github.com/Mega-DOS/Buildchain/issues/3), or try two or three direct objects in the bounded [Buildchain #24](https://github.com/Mega-DOS/Buildchain/issues/24) experiment. LD needs no directory lookup or host linker.
+[LD.EXE](ld.c) reads one stream, writes one PE32+ program and reports the outcome on a separate diagnostic stream. Supply one raw AMD64 COFF object from [AS](../as/README.md) as in [Buildchain #3](https://github.com/Mega-DOS/Buildchain/issues/3), or two to four direct objects. [Buildchain #30](https://github.com/Mega-DOS/Buildchain/issues/30) adds the fourth slot to the [counted experiment](https://github.com/Mega-DOS/Buildchain/issues/24). LD needs no directory lookup or host linker.
 
 ## Rebuild LD
 
@@ -73,18 +73,20 @@ On success LD exits 0 and writes `linked` followed by CRLF. Then `run PROGRAM` s
 
 ## Counted input for the Core experiment
 
-The monitor still passes one input handle. The private `MDL0` experiment describes the exact bytes that a test driver can supply to that handle. The existing monitor does not collect objects or create this stream. Keep the original AS buffers and the last good program while building a fresh destination.
+The monitor passes one input handle. Its [`objects DEST A B [C]` command](https://github.com/Mega-DOS/Core/blob/4feeb1390bf4771c88097ef5aa434cc3a6f0e565/monitor/docs/operator.md#collect-guest-objects-for-ld) collects two or three guest buffers into a private `MDL0` stream. For four inputs the observer frames exported copies. Native four-buffer collection is tracked in [Core #118](https://github.com/Mega-DOS/Core/issues/118). Keep the original AS buffers and the last good program while building a fresh destination.
 
 | Field | Bytes | Rule |
 | --- | ---: | --- |
 | Magic | 4 | ASCII `MDL0`, hex `4d 44 4c 30` |
-| Count | 4 | Little-endian unsigned 2 or 3 |
+| Count | 4 | Little-endian unsigned 2, 3 or 4 |
 | Length | 4 per object | Little-endian unsigned size of the following object, greater than zero |
 | Object | Length | One complete AS object with its own COFF offsets and symbol indexes |
 
-Repeat **length then object** exactly count times. The entire stream, including the 16 or 20 framing bytes, must fit 128 KiB. There are no names, paths, alignment gaps or trailing bytes. LD checks each length against the remaining input before advancing. Exact magic selects this parser permanently, even on error. All other input goes through the original single-object format, which starts with `64 86`.
+Repeat **length then object** exactly count times. The entire stream, including the 16, 20 or 24 framing bytes, must fit 128 KiB. There are no names, paths, alignment gaps or trailing bytes. LD checks each length against the remaining input before advancing. Exact magic selects this parser permanently, even on error. All other input goes through the original single-object format, which starts with `64 86`.
 
 The [test fixtures](direct.py) put [`.role program`](../as/README.md#assembling-ordinary-program-objects) first in each source. Assemble the caller and helper separately. For these 380- and 388-byte objects, supply `4d 44 4c 30 02 00 00 00 7c 01 00 00`, the caller bytes, `84 01 00 00` and the helper bytes. `counted(caller, helper)` constructs that 784-byte example. The resulting program returns 42. Adding the 206-byte third object gives 994 bytes of input. Both programs occupy 2,560 bytes.
+
+For four objects, assemble `FOUR` in [direct.py](direct.py) separately. The caller, helper and two library members occupy 380, 197, 255 and 162 bytes respectively. With framing the input is 1,018 bytes. The entry at RVA `0x1000` calls `program_main`, which calls `helper`, then `draw` and finally `glyph`. The return path adds 2 and 3 to 37. The 2,560-byte image also contains pointers to `helper+8` in read-only data, and to `glyph+1` and a private cell in writable data.
 
 LD includes every supplied object. It sorts an index by ascending object length, breaking ties lexicographically by unsigned object bytes. Identical objects are interchangeable. Within each output section it places contributions in that order, with zero padding to four bytes for code and eight for other sections. Permuting the inputs preserves the entire PE. A diagnostic such as `unresolved symbol input 1 OBJECT .text+5 helper` uses the original one-based stream position and the site within that object's section. Competing providers identify both positions.
 
@@ -99,7 +101,7 @@ LD targets only an ordinary AMD64 program. Before resolving symbols it checks th
 
 Reassemble legacy members from source. An older LD cannot consume the new objects. The counted framing stays the same. A declaration for a driver, kernel, multiple roles or any mask except `0x01` fails with `program role input N`. A legacy member, a record of the wrong size or a false program claim on an incompatible ABI fails with `program ABI input N`. LD compares the complete schema, length, ABI generation, machine, data model, calling convention, flags and required features with the fixed program target. A valid record hidden in payload bytes has no effect. The PE carries the target record before its PE signature. LD never copies a role from the input to choose the image target.
 
-**Scope.** This private experiment enforces ordinary object compatibility. It cannot distinguish a perfect copy of the expected bytes from AS output or establish who assembled an object. Neither a declaration nor a successful link grants authority. Restricted builds require [separate provenance and proof](https://github.com/Mega-DOS/Design/blob/main/docs/specs/09-native-tools.md#n3--what-must-pass-before-publication). They remain unsupported, along with libraries and a frozen ABI.
+**Scope.** This private experiment enforces ordinary object compatibility. It cannot distinguish a perfect copy of the expected bytes from AS output or establish who assembled an object. Neither a declaration nor a successful link grants authority. Restricted builds require [separate provenance and proof](https://github.com/Mega-DOS/Design/blob/main/docs/specs/09-native-tools.md#n3--what-must-pass-before-publication). They remain unsupported, along with archive selection and a frozen ABI.
 
 ## Input and output
 
@@ -112,24 +114,26 @@ Reassemble legacy members from source. An older LD cannot consume the new object
 
 ## Limits and checks
 
-One invocation reserves 128 KiB for input and 132 KiB for the staged image. Each combined initialized section, including code before the entry prefix, is limited to 128 KiB. The combined .bss limit is 768 KiB. The limits include alignment between contributions. Across all objects LD accepts 1,024 symbol rows, names up to 127 bytes and 4,096 relocations. It checks aggregate sizes, places contributions and records symbols, then revisits the input to apply fix-ups. The three passes share one section table. The 16 KiB symbol table stores four 32-bit fields per row. Six four-entry arrays use 192 bytes for object positions, lengths, order and section placement. Names and relocation rows remain in the input.
+One invocation reserves 128 KiB for input and 132 KiB for the staged image. Each combined initialized section, including code before the entry prefix, is limited to 128 KiB. The combined .bss limit is 768 KiB. The limits include alignment between contributions. Across all objects LD accepts 1,024 symbol rows, names up to 127 bytes and 4,096 relocations.
 
-The following measurements compare the counted-input source at `e0eeae1` with the ordinary program checks. The seed and replacement compilers reported identical sizes. The CC arena holds the source and assembly together.
+LD checks aggregate sizes, then places contributions and validates every member’s string table, symbol rows, relocation kinds, sites and indices. Only then does it compare definitions across objects and bind imports. A third pass applies fix-ups. All three passes share one section table. The 16 KiB symbol table stores four 32-bit fields per row. Six four-entry arrays use 192 bytes for object positions, lengths, order and section placement. Names and relocation rows remain in the input.
 
-| Replacement build | Before (bytes) | Program checks (bytes) | Capacity (bytes) |
-| --- | ---: | ---: | ---: |
-| C source | 20,846 | 21,495 | Shared CC arena |
-| CC assembly | 116,982 | 119,337 | 131,072 |
-| CC arena used | 137,828 | 140,832 | 507,904 |
-| AS object | 27,264 | 27,835 | 32,768 |
-| Rebuilt LD | 24,576 | 24,576 | 32,768 |
-| Rebuilt LD .bss | 282,972 | 282,972 | 786,432 |
+The seed and replacement compilers reported identical sizes. The CC arena holds the source and assembly together. The four-object version uses slots 0 through 3 of the existing index. Symbol providers and diagnostics retain the original one-based positions.
 
-On arm64 macOS, Apple Clang 21.0.0 and Zig 0.14.1's LLD 19.1.7 produced an 11,264-byte cross-built LD. Clang's static frame reports and emitted direct calls bound its stack at 408 bytes of 256 KiB. The rebuilt LD's emitted fixed frames and call graph bound its stack at 496 bytes of 16 KiB. Both counts include saved registers and eight bytes per call including entry. These bounds apply to these LD builds. The author of each linked program remains responsible for its own stack budget.
+| Replacement build | Counted at `e0eeae1` | Program checks | Four objects | Capacity (bytes) |
+| --- | ---: | ---: | ---: | ---: |
+| C source | 20,846 | 21,495 | 21,759 | Shared CC arena |
+| CC assembly | 116,982 | 119,337 | 119,333 | 131,072 |
+| CC arena used | 137,828 | 140,832 | 141,092 | 507,904 |
+| AS object | 27,264 | 27,835 | 27,702 | 32,768 |
+| Rebuilt LD | 24,576 | 24,576 | 24,576 | 32,768 |
+| Rebuilt LD .bss | 282,972 | 282,972 | 282,972 | 786,432 |
 
-An exact 128 KiB test stream produces a 131,584-byte image. One extra input byte fails before output. A destination one byte short retains only an incomplete prefix. Drop the failed destination and retry with the original input.
+On arm64 macOS, Apple Clang 21.0.0 and Zig 0.14.1's LLD 19.1.7 produced an 11,264-byte cross-built LD. Clang's static frame reports and emitted direct calls bound its stack at 408 bytes of 256 KiB. The rebuilt LD's emitted fixed frames and call graph bound its stack at 512 bytes of 16 KiB, up from 496 bytes. Both counts include saved registers and eight bytes per call including entry. These bounds apply to these LD builds. The author of each linked program remains responsible for its own stack budget.
 
-### Guest checks
+Adding 130,054 zero bytes to the caller’s initialized data fills the four-object input to exactly 131,072 bytes. Its image takes 132,608 bytes. One extra input byte fails before output. A destination one byte short retains only an incomplete prefix. Drop the failed destination and retry with the original input.
+
+### Earlier two- and three-object guest checks
 
 The private Q35 trial used [Core `4b40364`](https://github.com/Mega-DOS/Core/tree/4b403648fdd866018734abacb164a3eb20f85426) on QEMU 10.0.12 and 11.2.0. On each engine the [reviewed seeds](https://github.com/Mega-DOS/Buildchain/tree/9ab82c03c4db6270562156b416c1a30329f31939) built AS and LD from their complete replacement sources. Their assembly, objects and executables matched the host references. We ran the following checks with both the cross-built pair and the guest-built pair.
 
@@ -140,7 +144,23 @@ The private Q35 trial used [Core `4b40364`](https://github.com/Mega-DOS/Core/tre
 
 Each pair on each engine ran 13 assemblies and 38 links, including six AS refusals and 25 LD refusals. The original program kept returning 42. Retry reproduced its bytes and the changed program returned 43. Cross-built AS and LD reserved up to 248 and 140 frames respectively. Rebuilt AS and LD reserved up to 204 and 84. Buffer use peaked at 752 KiB including rebuilds. Every run returned all frames and buffers.
 
-The observer framed copies of guest output. [Core #92](https://github.com/Mega-DOS/Core/issues/92) still needs native collection and handoff before the combined path can be demonstrated without the host.
+### Four-object guest check
+
+Use the [reviewed seeds](https://github.com/Mega-DOS/Buildchain/tree/9ab82c03c4db6270562156b416c1a30329f31939) and a [Core monitor](https://github.com/Mega-DOS/Core/tree/4feeb1390bf4771c88097ef5aa434cc3a6f0e565) prepared for the [three-boot control](https://github.com/Mega-DOS/Core/blob/main/docs/test/toolchain.md). From this Buildchain checkout, run the following commands. For QEMU 11, repeat the last command with the same `--engine-profile qemu11`, `--qemu` and `--resources` arguments as the control.
+
+```sh
+export MD_CORE=../Core-cc65
+make assembler linker
+PYTHONPATH=../Core python3 -Bu experiments/ld/q35_four.py --buildchain ../Buildchain-reviewed
+```
+
+[The observer](q35_four.py) runs the cross-built AS and LD, drops them and rebuilds AS and LD in the guest. It checks each rebuild stage against host results from the reviewed tools and removes the seeds before running the replacements. It frames copies of guest AS output for LD. [Core #118](https://github.com/Mega-DOS/Core/issues/118) covers native collection separately. These direct inputs exercise neither archive selection nor a complete CHARMAP build.
+
+On QEMU 10.0.12 and 11.2.0 each pair ran ten assemblies and 38 links. All 11 successful links returned programs that exited with 42, including raw legacy and program objects, both orders of two, three and four objects, exact fit and two retries. After each of 27 refusals the observer checked the rejected output, diagnostic and retained input, then compared and ran the original executable. It also read back the separate objects before retrying. Both orders and both builds produced the same image on both engines. The host tests cover all 24 permutations.
+
+Ten refusals pair a malformed caller with competing providers or an unresolved import, in both orders. For example, a truncated string table takes precedence over duplicate definitions. A bad relocation kind takes precedence over an unresolved reference to `glyph`. Both errors identify the caller at its original input position, 1 or 4.
+
+LD peaked at 140 reserved frames for the cross-build and 84 for the replacement. AS peaked at 248 and 204 frames respectively. The four-object programs needed 10 frames normally and 41 at the input limit. Named buffers peaked at 752 KiB including rebuilds. Each run returned its frames and both pairs left the buffer pool empty.
 
 [Host tests](test_ld.py) compare complete images with Core's writer using independently packed objects, precomputed patches and real AS output. The [stream harness](../as/host_streams.c) splits reads and limits each output independently. The low fixed image base makes the ADDR64 upper endpoint unreachable in an ordinary link. A [direct test](test_limits.c) exercises that endpoint and one beyond it.
 
