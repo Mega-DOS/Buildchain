@@ -1,5 +1,4 @@
 
-static unsigned expression(unsigned min);
 static unsigned atom(void) {
     unsigned at = start;
     if (token == NUMBER) {
@@ -29,7 +28,9 @@ static unsigned atom(void) {
     at = name();
     unsigned current = body[0].symbol;
     if (params[current] && same(at, body[0].formal)) return node(PARAM, params[current], at);
-    unsigned fn = lookup(at);
+    unsigned fn = local_index(at);
+    if (fn) return load_local(element(fn), at);
+    fn = lookup(at);
     if (!fn || fn == current) {
         fail(at, "unknown name");
         return 0;
@@ -47,8 +48,9 @@ static unsigned atom(void) {
 
 static unsigned priority(unsigned kind) {
     if (kind == '?') return 1;
-    if (kind == '+' || kind == '-') return 2;
-    if (kind == '*') return 3;
+    if (kind == '<') return 2;
+    if (kind == '+' || kind == '-') return 3;
+    if (kind == '*') return 4;
     return 0;
 }
 
@@ -73,7 +75,7 @@ static unsigned expression(unsigned min) {
             unsigned t = common(type[a], type[b]);
             a = convert(a, t);
             b = convert(b, t);
-            unsigned id = node(kind, t, at);
+            unsigned id = node(kind, kind == '<' ? I32 : t, at);
             if (id) {
                 arg[id] = a;
                 right[id] = b;
@@ -141,10 +143,7 @@ static void function(void) {
     if (!local) u->exports = u->exports + 1;
     if (parameter && !named) fail(at, "missing parameter name");
     need('{');
-    keyword("return");
-    unsigned result = expression(1);
-    need(';');
-    need('}');
+    unsigned result = statements();
     f->expression_type = type[result];
     f->root = convert(result, results[current]);
 }

@@ -18,6 +18,8 @@ static void release_function(void) {
     f->count = 0;
     f->expression_type = NONE;
     f->root = 0;
+    f->locals = 0;
+    f->slots = 0;
     depth = 0;
 }
 

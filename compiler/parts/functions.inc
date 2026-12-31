@@ -50,9 +50,10 @@ static void generate(const struct function_ir *f) {
     }
     // Every binary node can hold at most one pending word. Reserve that
     // conservative bound for the function, plus one slot for its parameter.
-    unsigned slots = params[current] ? 1 : 0;
+    unsigned live = f->slots;
+    unsigned slots = live;
     for (unsigned i = 1; i <= f->count; ++i) {
-        if (op[i] == '+' || op[i] == '-' || op[i] == '*') slots += 1;
+        if (op[i] == '+' || op[i] == '-' || op[i] == '*' || op[i] == '<') slots += 1;
         if (op[i] == CALL) record_call(current, i);
     }
     unsigned frame = (slots + 1) / 2 * 16;
@@ -78,6 +79,7 @@ static void generate(const struct function_ir *f) {
         else canonical(params[current]);
         emit(" movq %rax, -8(%rbp)\n");
     }
-    lower(f->root, params[current] ? 1 : 0);
+    lower_statements(f);
+    lower(f->root, live);
     emit(" leave\n retq\n");
 }

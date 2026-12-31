@@ -1,0 +1,74 @@
+
+static unsigned expression(unsigned min);
+
+// Statement rows appear after their operands in source order. A guard
+// owns its early return. Loops have a matching end row and cannot nest.
+static unsigned statements(void) {
+    struct function_ir *f = &body[0];
+    f->slots = params[f->symbol] ? 1 : 0;
+    unsigned loop = 0;
+    while (!error && !word("return")) {
+        unsigned at = start;
+        if (accept("if")) {
+            need('(');
+            unsigned test = expression(1);
+            need(')');
+            keyword("return");
+            unsigned t = results[f->symbol];
+            unsigned value = convert(expression(1), t);
+            need(';');
+            unsigned id = node(GUARD, t, at);
+            if (id) {
+                arg[id] = test;
+                right[id] = value;
+            }
+        } else if (accept("while")) {
+            if (loop) fail(at, "nested loop unsupported");
+            need('(');
+            unsigned test = expression(1);
+            need(')');
+            need('{');
+            loop = node(LOOP, NONE, at);
+            if (loop) arg[loop] = test;
+        } else if (loop && take('}')) {
+            unsigned end = node('}', NONE, at);
+            if (end) arg[end] = loop;
+            for (unsigned i = 1; i <= f->slots; ++i) {
+                if (ready[i] == 2) ready[i] = 0;
+            }
+            loop = 0;
+        } else {
+            unsigned cell = 0;
+            if (!loop && (word("long") || word("unsigned"))) {
+                unsigned t = integer();
+                at = name();
+                if (take('[')) {
+                    if (t != U8 || token != NUMBER || !number) fail(start, "expected byte array extent");
+                    cell = declare_local(t, at, number);
+                    need(NUMBER);
+                    need(']');
+                    need(';');
+                    continue;
+                }
+                cell = declare_local(t, at, 0);
+            } else {
+                at = name();
+                unsigned index = local_index(at);
+                if (!index) fail(at, "unknown local");
+                if (error) return 0;
+                cell = element(index);
+            }
+            need('=');
+            unsigned value = expression(1);
+            need(';');
+            store_local(cell, value, at);
+            if (!error && !ready[cell]) ready[cell] = loop ? 2 : 1;
+        }
+    }
+    if (loop) fail(start, "expected loop end");
+    keyword("return");
+    unsigned result = expression(1);
+    need(';');
+    need('}');
+    return result;
+}

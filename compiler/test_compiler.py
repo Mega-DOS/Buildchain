@@ -13,6 +13,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "experiments/ccstream"))
 from bootstrap_test import BootstrapTools, builder, check_arena
 from ld.direct import PROGRAM, RECORD, counted
+from filter_host import FilterChecks
 from cases import pairs
 import charmap_proof as charmap
 import ordinary
@@ -23,7 +24,7 @@ from compiler_stack import (DEPTH, IMAGE, TEXT_BYTES, compiler_bound, fixed_boun
 import model
 
 
-class Compiler(BootstrapTools):
+class Compiler(FilterChecks, BootstrapTools):
     @classmethod
     def build_tools(cls, flags):
         cls.source = cls.work / "cc.c"
@@ -63,9 +64,9 @@ class Compiler(BootstrapTools):
 
     def test_compiler_stack_bound_and_nested_input(self):
         assembly, _ = self.invoke("cc", self.source.read_bytes(), 448 * 1024)
-        self.assertEqual(compiler_bound(assembly, 3952), 3952)
+        self.assertEqual(compiler_bound(assembly, 4032), 4032)
         with self.assertRaisesRegex(ValueError, "stack budget"):
-            compiler_bound(assembly, 3951)
+            compiler_bound(assembly, 4031)
         with self.assertRaisesRegex(ValueError, "review"):
             compiler_bound(assembly.replace(b"subq $16", b"subq $32", 1), 16384)
         source = nested_call(DEPTH)
@@ -81,9 +82,9 @@ class Compiler(BootstrapTools):
                     + f"RIP={pc:016x} RFL=0 CPL=3 II=0\nEFER=0000000000000d00\n".encode())
 
         entry, top = 0x40001000, 0x4001b000
-        start, deep, end = sample(entry, top), sample(entry+48, top-3952), sample(entry+5, top)
+        start, deep, end = sample(entry, top), sample(entry+48, top-4032), sample(entry+5, top)
         good = start+deep+end
-        self.assertEqual(read_trace(good, top, 4096)["observed_bytes"], 3952)
+        self.assertEqual(read_trace(good, top, 4096)["observed_bytes"], 4032)
         for bad in (b"", start+end, deep+end, start+deep, good[:-1], good+good,
                     start+sample(entry+TEXT_BYTES, top-8)+end, start+sample(entry+48, top-7)+end,
                     good.replace(b"RAX=0", b"RAX=X"), start+deep+sample(entry+5, top-8),

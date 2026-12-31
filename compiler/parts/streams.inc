@@ -8,7 +8,7 @@ enum { SOURCE = 8192, OUTPUT = 32768, NODES = 128, FUNCTIONS = 32, DEPTH = 24 };
 enum { END, NAME, NUMBER };
 enum { NONE, BOOL, CHAR, I8, U8, I16, U16, I32, U32, I64, U64 };
 enum { DEFINED, DECLARED, IMPORTED, EXPORTED };
-enum { LITERAL, CONVERT, PARAM, CALL, NEGATE, SELECT };
+enum { LITERAL, CONVERT, PARAM, CALL, NEGATE, SELECT, LOCAL, GUARD, LOOP };
 
 // Stage 0 supports one initialized record table and one zero-filled
 // table of unsigned fields. Each has one owner here. All storage is
@@ -20,6 +20,7 @@ struct translation {
 static struct translation unit[] = {{.request = "#pragma megados role program", 0}};
 struct function_ir {
     unsigned symbol, formal, count, expression_type, root;
+    unsigned locals, slots;
 };
 static struct function_ir body[1];
 

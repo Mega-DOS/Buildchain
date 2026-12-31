@@ -56,6 +56,35 @@ increment in the helper changes file byte 550 from 1 to 2 and the
 exit word from 42 to 43. Keep the separate Core #92 check on its
 [original pins](https://github.com/Mega-DOS/Core/blob/4feeb1390bf4771c88097ef5aa434cc3a6f0e565/test/two_source.py).
 
+## Follow the FILTER call
+
+In [filter.c](filter.c), signature 5 names `transform` at byte 216.
+Its parameter and result both have type `unsigned char`. Signature 6
+names `stream_main`. The [local table](parts/locals.inc) assigns slots
+1 and 2 to `pair` and slot 3 to the signed `long byte`. Each element
+has its own initialization state. The loop body can run zero times,
+so a first write there establishes a value only until the closing brace.
+
+| Row | Source byte | Operation | Result or target | Inputs |
+| ---: | ---: | --- | --- | --- |
+| 15–16 | 389, 382 | Read and initialize | Slot 3 | Signature 3 |
+| 21–22 | 416, 406 | Compare and enter loop | int condition | −1 and slot 3 as long |
+| 23–25 | 444, 444, 434 | Load, narrow and store | Slot 1 | Slot 3 |
+| 26 | 478 | Load | unsigned char | Slot 1 |
+| 27 | 468 | Call | unsigned char | Row 26 and signature 5 |
+| 28 | 458 | Store | Slot 2 | Row 27 |
+| 29–31 | 511, 511, 500 | Load, widen and write | long | Slot 2 and signature 4 |
+| 34 | 496 | Return on failure | long | Rows 31 and 33 |
+| 35–37 | 546, 539, 563 | Read, store and repeat | Slot 3, then row 22 | Signature 3 |
+
+[Statement rows](parts/statements.inc) follow their operands. The
+emitter visits each statement in order, lowering only its referenced
+expressions. The loop label precedes the condition so each read affects
+the next test. The final return uses row 46. The host check clears the
+source, cursor and local tables before emission and compares the result
+to an uninterrupted translation. See the [FILTER run](filter.md) for
+the resulting relocation and program bytes.
+
 ## Lifetime and recovery
 
 Stage 0 can initialize one table with a leading character field and one
@@ -69,7 +98,8 @@ heap or concurrent entry.
   spelling survives reuse of the function slots. A later definition can
   reuse its prototype's signature until the first emitted import.
 - `body[0]` owns the current signature index, formal parameter location,
-  live IR count, expression type and return root. Its six parallel columns
+  local and slot counts, live IR count, expression type and return root.
+  Its six parallel IR columns
   are readable from row 1 through that count. Row zero is the immutable
   failure sentinel. Construction initializes every field before reuse.
   Parsing and lowering use the depth counter in turn.
@@ -95,12 +125,14 @@ private assembly. Both leave an incomplete destination. AS must refuse it.
 The six IR columns reserve 4,352 bytes for 128 rows, including the
 sentinel. Each row uses two single-byte tags and four 64-bit words.
 The four signature columns and counted spellings reserve 2,048 bytes.
-The compiler has 51,534 bytes of BSS and 48 bytes of initialized writable
+The five local columns reserve 360 bytes, including their zero entries.
+Two more function counters take eight bytes. The compiler has
+51,902 bytes of BSS and 48 bytes of initialized writable
 data. Input, assembly and log limits remain 8,192, 32,768 and 4,096 bytes.
 The [stack check](README.md#measure-the-compiler-stack) measures NATIVE
 separately from the stack used by the two arithmetic functions.
 
 Building this source uses all eight Stage 0 byte-array entries, including
-the reserved-word table. Eight of its sixteen wide-array entries and
-29 of its 32 enum slots are occupied. Check these limits before adding
+the reserved-word table. Thirteen of its sixteen wide-array entries and
+all 32 enum slots are occupied. Check these limits before adding
 storage to the compiler. They apply separately from the seed arena.

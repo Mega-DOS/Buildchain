@@ -53,6 +53,11 @@ static void lower(unsigned id, unsigned live) {
     unsigned t = type[id];
     if (kind == LITERAL) immediate(a);
     else if (kind == PARAM) emit(" movq -8(%rbp), %rax\n");
+    else if (kind == LOCAL) {
+        emit(" movq ");
+        slot(a);
+        emit(", %rax\n");
+    }
     else if (kind == CALL) {
         if (a) {
             lower(a, live);
@@ -97,8 +102,53 @@ static void lower(unsigned id, unsigned live) {
         if (kind == '+') emit(" addq %rcx, %rax\n");
         else if (kind == '-') emit(" subq %rcx, %rax\n");
         else if (kind == '*') emit(" imulq %rcx, %rax\n");
+        else if (kind == '<') {
+            emit(" cmpq %rcx, %rax\n");
+            if (type[a] == U32 || type[a] == U64) emit(" setb %al\n");
+            else emit(" setl %al\n");
+            emit(" movzbq %al, %rax\n");
+        }
         else fail(origin[id], "unknown IR node");
         canonical(t);
     }
     depth = depth - 1;
+}
+
+static void lower_statements(const struct function_ir *f) {
+    struct translation *u = &unit[0];
+    unsigned loop = 0;
+    for (unsigned i = 1; i <= f->count; ++i) {
+        if (op[i] == '=') {
+            lower(arg[i], f->slots);
+            emit(" movq %rax, ");
+            slot(right[i]);
+            emit("\n");
+        } else if (op[i] == GUARD) {
+            unsigned skip = u->labels;
+            u->labels = skip + 1;
+            lower(arg[i], f->slots);
+            emit(" testq %rax, %rax\n je ");
+            label(skip);
+            emit("\n");
+            lower(right[i], f->slots);
+            emit(" leave\n retq\n");
+            label(skip);
+            emit(":\n");
+        } else if (op[i] == LOOP) {
+            loop = u->labels;
+            u->labels = loop + 2;
+            label(loop);
+            emit(":\n");
+            lower(arg[i], f->slots);
+            emit(" testq %rax, %rax\n je ");
+            label(loop+1);
+            emit("\n");
+        } else if (op[i] == '}') {
+            emit(" jmp ");
+            label(loop);
+            emit("\n");
+            label(loop+1);
+            emit(":\n");
+        }
+    }
 }

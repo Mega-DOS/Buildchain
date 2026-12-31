@@ -12,6 +12,9 @@ callers use native AS and a separate [reference link](#call-an-external-helper)
 to test [Buildchain #23](https://github.com/Mega-DOS/Buildchain/issues/23).
 The [CHARMAP helper](#export-a-charmap-helper) exercises the other side
 of that call with a definition exported by the new compiler.
+The [FILTER check](filter.md) builds two ordinary C objects and a raw
+stream entry in a separate boot. It calls the helper for every input byte
+and tests short writes and recovery with guest LD.
 
 ## What the last program proves
 
@@ -239,6 +242,8 @@ on its published compiler revision.
 | [names](parts/names.inc) | Signature storage, counted spellings, reserved words and lookup |
 | [integers](parts/integers.inc) | LP64 promotions, common type and type spelling |
 | [nodes](parts/nodes.inc) | Function storage, typed operations, byte locations and conversions |
+| [locals](parts/locals.inc) | Fixed slots, definite assignment and constant byte indices |
+| [statements](parts/statements.inc) | Local declarations, stores, loops and guarded returns |
 | [parser](parts/parser.inc) | Expressions, declarations and definitions |
 | [amd64](parts/amd64.inc) | Register widths, stack slots and expression lowering |
 | [functions](parts/functions.inc) | Call reports, exported labels and function frames |
@@ -252,7 +257,7 @@ duplicates, wrong order, changed bytes, failed writes and retry.
 `make test-compiler` and `make compiler-q35` reconstruct fresh bytes
 themselves. A stale generated file cannot satisfy either command.
 
-A native builder can use the same procedure. Read the 149-byte ASCII
+A native builder can use the same procedure. Read the 185-byte ASCII
 manifest, bounded at 1 KiB. Each LF-terminated line contains a leaf name,
 one space and its decimal byte count. Require unique names and the stated
 lengths. Copy the parts in that order into one new destination. Check each
@@ -267,20 +272,20 @@ wc -c .build/compiler/cc.c
 shasum -a 256 .build/compiler/cc.c
 ```
 
-The result is 24,157 bytes with SHA-256
-`fbffe53042939be1d8fe1c5e188471caa3eedc5546e3a68ae4ccad5cb8e8acd0`.
-The largest part is 4,755 bytes. The host holds the parts and joined
-bytes together during assembly, 48,314 payload bytes plus metadata and
-interpreter overhead. During file publication the new copy needs 24,157
+The result is 30,672 bytes with SHA-256
+`b279fb33f8f9840eb869c99682a383e42d4054f9688790555874d7e7a2e50a45`.
+The largest part is 4,784 bytes. The host holds the parts and joined
+bytes together during assembly, 61,344 payload bytes plus metadata and
+interpreter overhead. During file publication the new copy needs 30,672
 bytes beside any retained output. A streaming implementation can fill the
 destination directly with a bounded copy buffer. On Q35 the host uploads
-the checked stream once. The guest receives one 24 KiB page-rounded
+the checked stream once. The guest receives one 32 KiB page-rounded
 source buffer. This test does not run a guest file collector.
 
-Stage 0 uses 161,485 of 507,904 arena bytes for the source and 137,328
-assembly bytes. AS produces 33,052 bytes and LD produces a 28,160-byte
+Stage 0 uses 199,706 of 507,904 arena bytes for the source and 169,034
+assembly bytes. AS produces 40,708 bytes and LD produces a 33,792-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
-exact instruction stream. The observed peak is 3,952 bytes.
+exact instruction stream. The observed peak is 4,032 bytes.
 
 ### Qualify a deliberate source change
 
@@ -357,7 +362,8 @@ the same compiler instance after a failed translation.
    first line before tokenization. `next` recognizes a token at its
    physical byte offset, skipping whitespace and both C comment forms.
    Lookup compares original spans. Each signature saves its own spelling.
-2. `function` records the signature. `expression` builds typed nodes.
+2. `function` records the signature. `statements` and `expression`
+   build typed nodes.
    `promote`, `common` and `convert` determine conversions before lowering,
    including conversions on both conditional arms, arguments and returns.
    For these LP64 ranks a wider signed type represents every value of a
@@ -383,7 +389,8 @@ the same compiler instance after a failed translation.
 | Identifier | 31 bytes |
 | Decimal literal magnitude | 4,294,967,295 |
 | Distinct function signatures, including the entry | 31 |
-| IR per function | 127 nodes |
+| IR per function, including statement rows | 127 nodes |
+| Fixed local slots, including the optional parameter | 8 |
 | Nested expression and lowering calls | 24 each |
 
 There is no heap. The log records input and output bytes and the largest
@@ -409,7 +416,7 @@ last good assembly, then compares a retry byte for byte.
 ## Measure the compiler stack
 
 The 48-byte measurement above belongs to the generated caller and its
-reference helper. **NATIVE itself reaches 3,952 bytes** on the deep input
+reference helper. **NATIVE itself reaches 4,032 bytes** on the deep input
 below. Its normal executable reserves and commits 16 KiB.
 
 ### Count the frames
@@ -430,11 +437,12 @@ step and accounting for that final refusal path.
 | Deepest successful path | Bytes |
 | --- | ---: |
 | Entry, `stream_main`, `compile_stream`, `translate`, `function` | 48 + 32 + 48 + 48 + 128 |
+| `statements` | 80 |
 | 24 pairs of `expression` and `atom` | 24 × (80 + 64) |
 | `lookup`, `same`, `span` and a character test | 48 + 64 + 48 + 32 |
-| **Total** | **3,952** |
+| **Total** | **4,032** |
 
-The host accepts this byte budget and refuses 3,951. A separate synthetic
+The host accepts this byte budget and refuses 4,031. A separate synthetic
 caller and leaf fit exactly 16,384 bytes and exceed the budget at 16,400.
 Both cases run in `make test-compiler`. On Q35, Core's independent fixed-frame
 checker also rejects a slot one byte below the allocation. The stack check
@@ -448,10 +456,10 @@ updating the expected identities.
 chaining for just two runs of the original NATIVE. It restricts the log to
 the compiler's code. Starting with `long f(void);`, the entry returns
 `f()` wrapped in 23 pairs of parentheses. The first `expression` receives
-control 312 bytes below the initial stack top. Each nested call arrives
+control 392 bytes below the initial stack top. Each nested call arrives
 another 144 bytes lower. The 24th reaches the identifier comparison.
 One more pair of parentheses produces `byte 68 - nesting limit` and no
-usable assembly. That run reaches 3,920 bytes. It refuses the input before
+usable assembly. That run reaches 4,000 bytes. It refuses the input before
 the deepest name lookup.
 
 Read `compiler.trace` at the offsets and lengths recorded under
@@ -463,15 +471,15 @@ only a lower bound. Trace lengths and sample counts can vary by run.
 
 ### Refuse one page short
 
-Two temporary copies of the same 28,160-byte compiler differ from the
+Two temporary copies of the same 33,792-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
-144 bytes beyond the measured maximum. This compiler needs 24 frames
+64 bytes beyond the measured maximum. This compiler needs 26 frames
 including the image, launch record, stack and leaf table. An 8 KiB request
-needs 25. The normal 16 KiB request needs 27.
+needs 27. The normal 16 KiB request needs 29.
 
 Suspend the smaller compiler, hold the remaining physical frames and abort
-it to return exactly 24 frames. The monitor must refuse the 25-frame launch
-without changing buffer or frame ownership. The 24-frame launch then uses
+it to return exactly 26 frames. The monitor must refuse the 27-frame launch
+without changing buffer or frame ownership. The 26-frame launch then uses
 the same input and destinations successfully. Release the held frames and
 retry both the refused compiler and the original NATIVE. Require identical
 assembly and diagnostics, unchanged input and saved output, and a second
@@ -484,21 +492,24 @@ figures in `compiler_stack.pressure` for compiler costs.
 This is the first working path toward [C23](https://github.com/Mega-DOS/Design/blob/main/docs/adr/0002-restricted-c.md).
 It handles ASCII input, decimal integers with optional unsigned suffix,
 `true`, `false`, parentheses, unary minus, addition, subtraction,
-multiplication, conditional expressions and calls to earlier helpers.
+multiplication, less-than comparisons, conditional expressions and calls
+to earlier helpers.
 An external prototype accepts `void` or one integer parameter, optionally
 named. The `extern` keyword is optional. Compatible declarations share a
 signature. AS receives one `.extern` per referenced helper. A conflicting
 declaration points to the later name. A missing or extra argument points
 to the closing parenthesis, extra comma or unexpected first argument.
-A function has a single return statement, either a void parameter list or
-one named integer parameter, and an integer result. The entry is
+A function takes either no arguments or one named integer parameter.
+It has an integer result, a final return and optional guarded returns.
+[FILTER](filter.md) adds a limited form of local declaration, fixed byte
+arrays, stores and non-nested loops. The entry is
 `long program_main(void)`. A helper can be local with `static` or
 exported from a separate translation.
 
 Everything outside those forms remains implementation work. In particular,
 object pointers, more integer ranks and literal forms, shifts, division,
-remainder, comparisons, bitwise and logical operations, assignments,
-general declarations, more arguments, control flow, preprocessing,
+remainder, comparisons other than `<`, bitwise and logical operations,
+general statements and declarations, more arguments, preprocessing,
 aggregates, floating point and definitions after an emitted import
 remain open.
 Diagnostics currently identify the first error by zero-based physical byte
