@@ -59,8 +59,12 @@ tinycc-trial:
 test-tinycc-trial:
 	TINYCC="$(TINYCC)" $(PYTHON) -B experiments/ld-trial/test_tinycc.py
 
-.PHONY: test-compiler
+.PHONY: compiler-source test-compiler
+compiler-source:
+	$(PYTHON) -B compiler/source_parts.py
+
 test-compiler:
+	$(PYTHON) -B compiler/test_source_parts.py
 	$(PYTHON) -B compiler/test_compiler.py
 
 CORE ?= ../Core

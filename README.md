@@ -5,6 +5,8 @@ compiler (CC), assembler (AS) and linker (LD) can build [COPY](#build-copy-from-
 and replacements for all three tools from self-contained C sources.
 
 Stage 0 also builds the [new compiler](compiler/README.md) on Q35.
+Use `make compiler-source` to check and join its
+[ordered parts](compiler/README.md#assemble-the-compiler-source) for inspection.
 Once we remove CC, the new compiler works with the same AS and LD.
 It handles a small part of C23. It cannot yet compile its own source.
 

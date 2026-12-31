@@ -16,6 +16,7 @@ from ld.direct import PROGRAM, RECORD, counted
 from cases import pairs
 import charmap_proof as charmap
 import ordinary
+import source_parts
 from external import CALLS, inspect_call, limits, reference_image, refusals
 from compiler_stack import (DEPTH, IMAGE, TEXT_BYTES, compiler_bound, fixed_bound, fixed_pair,
                             nested_call, read_trace)
@@ -23,7 +24,11 @@ import model
 
 
 class Compiler(BootstrapTools):
-    source = HERE / "cc.c"
+    @classmethod
+    def build_tools(cls, flags):
+        cls.source = cls.work / "cc.c"
+        source_parts.write_source(cls.source)
+        super().build_tools(flags)
 
     def image(self, assembly):
         obj, _ = self.invoke("as", assembly, 128 * 1024)

@@ -1,0 +1,103 @@
+
+// AMD64. Every expression leaves its type's canonical value in RAX.
+// Each live left operand gets a fixed slot, so RSP stays aligned at calls.
+static void symbol(unsigned index, bool log) {
+    unsigned at = names[index];
+    unsigned n = span(at);
+    for (unsigned i = 0; i < n; ++i) put(source[at+i], log);
+}
+static void canonical(unsigned t) {
+    if (t == CHAR) t = I8;
+    if (t == BOOL) emit(" testq %rax, %rax\n setne %al\n movzbq %al, %rax\n");
+    if (t == I8) emit(" addq $128, %rax\n");
+    if (t == I8 || t == U8) emit(" movzbq %al, %rax\n");
+    if (t == I8) emit(" subq $128, %rax\n");
+    if (t == I16) emit(" addq $32768, %rax\n");
+    if (t == I16 || t == U16) emit(" shlq $48, %rax\n shrq $48, %rax\n");
+    if (t == I16) emit(" subq $32768, %rax\n");
+    if (t == I32) emit(" movslq %eax, %rax\n");
+    if (t == U32) emit(" movl %eax, %eax\n");
+}
+static void label(unsigned index) {
+    emit(".L");
+    decimal(index, false);
+}
+static void slot(unsigned index) {
+    emit("-");
+    decimal(index * 8, false);
+    emit("(%rbp)");
+}
+static void immediate(unsigned value) {
+    // AS accepts signed 32-bit immediates. Zero-extend a high word.
+    emit(" movq $");
+    if (value > 2147483647) {
+        emit("-");
+        decimal(0u - value, false);
+        emit(", %rax\n movl %eax, %eax\n");
+    } else {
+        decimal(value, false);
+        emit(", %rax\n");
+    }
+}
+
+static void lower(unsigned id, unsigned live) {
+    if (error) return;
+    if (depth == DEPTH) {
+        fail(names[current], "expression depth");
+        return;
+    }
+    depth += 1;
+    unsigned kind = op[id];
+    unsigned a = arg[id];
+    unsigned b = right[id];
+    unsigned t = type[id];
+    if (kind == LITERAL) immediate(a);
+    else if (kind == PARAM) emit(" movq -8(%rbp), %rax\n");
+    else if (kind == CALL) {
+        if (a) {
+            lower(a, live);
+            emit(" movq %rax, %rdi\n");
+        }
+        emit(" call ");
+        symbol(b, false);
+        emit("\n");
+        // Only AL is defined for a bool result. Ignore any high bits.
+        if (t == BOOL) emit(" movzbq %al, %rax\n");
+        else canonical(t);
+    } else if (kind == SELECT) {
+        unsigned first = labels;
+        labels += 2;
+        lower(a, live);
+        emit(" testq %rax, %rax\n je ");
+        label(first);
+        emit("\n");
+        lower(b, live);
+        emit(" jmp ");
+        label(first+1);
+        emit("\n");
+        label(first);
+        emit(":\n");
+        lower(other[id], live);
+        label(first+1);
+        emit(":\n");
+    } else if (kind == CONVERT || kind == NEGATE) {
+        lower(a, live);
+        if (kind == NEGATE) emit(" negq %rax\n");
+        canonical(t);
+    } else {
+        lower(a, live);
+        emit(" movq %rax, ");
+        slot(live+1);
+        emit("\n");
+        lower(b, live+1);
+        emit(" movq %rax, %rcx\n movq ");
+        slot(live+1);
+        emit(", %rax\n");
+        if (kind == '+') emit(" addq %rcx, %rax\n");
+        else if (kind == '-') emit(" subq %rcx, %rax\n");
+        else if (kind == '*') emit(" imulq %rcx, %rax\n");
+        else fail(names[current], "unknown IR node");
+        canonical(t);
+    }
+    depth = depth - 1;
+}

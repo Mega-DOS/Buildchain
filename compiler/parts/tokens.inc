@@ -1,0 +1,103 @@
+
+// Byte offsets refer to the unmodified input, including CR and LF.
+static unsigned pos;
+static unsigned start;
+static unsigned token;
+static unsigned number;
+static unsigned number_type;
+
+static unsigned peek(void) { return pos < length ? source[pos] : 0; }
+
+static void trivia(void) {
+    bool more = true;
+    while (more && !error) {
+        while (peek() == ' ' || (peek() >= 9 && peek() <= 13)) { pos += 1; }
+        more = false;
+        if (peek() == '/' && pos + 1 < length) {
+            unsigned c = source[pos+1];
+            if (c == '/') {
+                pos += 2;
+                while (pos < length && peek() != 10 && peek() != 13) { pos += 1; }
+                more = true;
+            } else if (c == '*') {
+                unsigned begin = pos;
+                pos += 2;
+                while (pos + 1 < length && !(peek() == '*' && source[pos+1] == '/')) {
+                    pos += 1;
+                }
+                if (pos + 1 >= length) fail(begin, "unterminated comment");
+                else pos += 2;
+                more = true;
+            }
+        }
+    }
+}
+
+static bool letter(unsigned c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+static bool digit(unsigned c) { return c >= '0' && c <= '9'; }
+
+
+static void next(void) {
+    token = END;
+    if (error) return;
+    trivia();
+    if (error) return;
+    start = pos;
+    if (pos == length) return;
+    unsigned c = peek();
+    if (letter(c)) {
+        token = NAME;
+        while (letter(peek()) || digit(peek())) { pos += 1; }
+        if (pos - start > 31) fail(start, "identifier limit");
+    } else if (digit(c)) {
+        token = NUMBER;
+        number = 0;
+        if (c == '0' && pos + 1 < length && digit(source[pos+1])) {
+            fail(start, "octal literal unsupported");
+        }
+        while (digit(peek()) && !error) {
+            unsigned d = peek() - '0';
+            if (number > (4294967295u - d) / 10) fail(start, "literal overflow");
+            else number = number * 10 + d;
+            pos += 1;
+        }
+        number_type = number > 2147483647 ? I64 : I32;
+        if (peek() == 'u' || peek() == 'U') {
+            pos += 1;
+            number_type = U32;
+        }
+        if (letter(peek()) || digit(peek())) fail(start, "invalid integer suffix");
+    } else if (c >= 33 && c <= 126) {
+        token = c;
+        pos += 1;
+        if ((c == '-' || c == '+') && c == peek()) fail(start, "unsupported operator");
+    } else fail(start, "invalid byte");
+}
+
+static bool word(const char *s) {
+    if (token != NAME) return false;
+    unsigned i = 0;
+    while (s[i] && i < pos - start && source[start+i] == s[i]) { i += 1; }
+    return !s[i] && i == pos - start;
+}
+static void need(unsigned kind) {
+    if (token != kind) fail(start, "unexpected token");
+    else next();
+}
+static void keyword(const char *s) {
+    if (!word(s)) fail(start, "expected keyword");
+    else next();
+}
+
+static bool take(unsigned kind) {
+    if (token != kind) return false;
+    next();
+    return true;
+}
+static bool accept(const char *s) {
+    if (!word(s)) return false;
+    next();
+    return true;
+}

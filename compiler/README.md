@@ -5,7 +5,7 @@
 [Buildchain #21](https://github.com/Mega-DOS/Buildchain/issues/21) starts the
 [production compiler](https://github.com/Mega-DOS/Buildchain/issues/20).
 The existing [Stage 0 compiler](../experiments/ccstream/README.md) can compile
-the complete [new compiler source](cc.c) in one pass. After that build we
+the [ordered compiler source](#assemble-the-compiler-source) in one pass. After that build we
 remove Stage 0 CC. The new compiler translates 83 independent programs and
 the existing AS and LD turn each one into a runnable image. Eleven more
 callers use native AS and a separate [reference link](#call-an-external-helper)
@@ -221,6 +221,74 @@ to a fresh program. Expect **43** and check that GOOD still returns 42.
 This direct link is separate from the reference link used by
 `compiler-q35`. The Core acceptance suite belongs to
 [Core #92](https://github.com/Mega-DOS/Core/issues/92).
+
+## Assemble the compiler source
+
+Edit the parts in [manifest order](parts/order). They form one translation
+unit. Names, file-scope declarations and comments carry across boundaries.
+The original `compiler/cc.c` comment stays in the first part so even the
+first bytes match the [published compiler](https://github.com/Mega-DOS/Buildchain/blob/94743ce83a9f0bf731bce2671b33a26fcac2fd4c/compiler/cc.c).
+
+| Part | Responsibility |
+| --- | --- |
+| [streams](parts/streams.inc) | Limits, shared state, diagnostics and byte output |
+| [tokens](parts/tokens.inc) | Physical source offsets, comments, numbers and names |
+| [names](parts/names.inc) | Signature storage, reserved words and lookup |
+| [integers](parts/integers.inc) | LP64 promotions, common type and type spelling |
+| [nodes](parts/nodes.inc) | Existing per-function expression nodes and conversions |
+| [parser](parts/parser.inc) | Expressions, declarations and definitions |
+| [amd64](parts/amd64.inc) | Register widths, stack slots and expression lowering |
+| [functions](parts/functions.inc) | Call reports, exported labels and function frames |
+| [translate](parts/translate.inc) | Role request, translation loop and stream entry |
+
+From Buildchain run `make compiler-source` to inspect the generated
+`.build/compiler/cc.c`. The [builder](source_parts.py) checks all inputs,
+writes a temporary file, reads it back and replaces the previous output
+only on success. [Fault tests](test_source_parts.py) cover omissions,
+duplicates, wrong order, changed bytes, failed writes and retry.
+`make test-compiler` and `make compiler-q35` reconstruct fresh bytes
+themselves. A stale generated file cannot satisfy either command.
+
+A native builder can use the same procedure. Read the 149-byte ASCII
+manifest, bounded at 1 KiB. Each LF-terminated line contains a leaf name,
+one space and its decimal byte count. Require unique names and the stated
+lengths. Copy the parts in that order into one new destination. Check each
+end of input and append **no separator**. Blank lines belong to the parts.
+No preprocessor, directory sorting or newline conversion participates.
+Verify the total length and SHA-256 before giving the stream to Stage 0.
+With the published commit available locally, check every byte independently.
+
+```sh
+make compiler-source
+git show 94743ce83a9f0bf731bce2671b33a26fcac2fd4c:compiler/cc.c | cmp - .build/compiler/cc.c
+```
+
+The result is 21,763 bytes with SHA-256
+`a9a98e3f03df0e7919e0156c686ba1d3a3947547fda72ec3c63e494470eed7da`.
+The largest part is 4,103 bytes. The host holds the parts and joined
+bytes together during assembly, 43,526 payload bytes plus metadata and
+interpreter overhead. During file publication the new copy needs 21,763
+bytes beside any retained output. A streaming implementation can fill the
+destination directly with a bounded copy buffer. On Q35 the host uploads
+the checked stream once. The guest receives one 24 KiB page-rounded
+source buffer. This test does not run a guest file collector.
+
+Stage 0 uses 151,993 of 507,904 arena bytes for the source and 130,230
+assembly bytes. AS produces 31,903 bytes and LD produces a 26,112-byte
+compiler. The [stack proof](compiler_stack.py) remains tied to that
+exact instruction stream. The observed peak is 3,872 bytes.
+
+### Qualify a deliberate source change
+
+Review the edited parts and update their counts in `parts/order`. Inspect
+the complete byte diff against the previous release before updating the
+size and digest in `source_parts.py`. Keep the old release for comparison.
+Rebuild with the reviewed seeds, measure workspace and examine the new
+assembly and program. Recheck the recursion guards, frames and trace
+addresses before changing any instruction identities. Repeat the host
+and both Q35 checks, including ordinary and legacy objects, refusals,
+the two-source call and the CHARMAP helper. Existing consumers stay on
+their published revisions until separately qualified.
 
 ## Reproduce the checks
 
