@@ -8,8 +8,9 @@ import re
 from time import monotonic
 
 from cases import pairs
-from external import CALLS
-from q35_calls import external_calls
+import charmap_proof as charmap
+from external import CALLS, reference_image
+from q35_calls import external_calls, translate
 from q35_stack import trace_options
 from test.assembly_frames import check_frames
 from test.q35.execution.check_compiler import ERROR, get, put
@@ -132,6 +133,60 @@ def proof(boot, name, source, graph, answer, kind):
     drop(port, "PROGRAM")
 
 
+def layout_helper(boot):
+    """Compile the real helper alone. The public-header caller still fails."""
+    port, folder = boot.port, boot.folder / "glyph"
+    source = charmap.HELPER.read_bytes()
+    asm, log = translate(boot, folder, source, "GOOD")
+    require(log.startswith(b"function glyph_column expression=unsigned frame=32 "
+                           b"result=INTEGER argument=INTEGER helpers=0\r\n"), "Wrong helper frame")
+    command(port, "create OBJ 16K")
+    command(port, "create LOG 512")
+    boot.run("run AS GOOD OBJ LOG")
+    obj = get(port, "OBJ", folder / "unit.obj")
+    require(get(port, "LOG", folder / "AS.log") == b"assembled\r\n", "Wrong AS log")
+    drop(port, "LOG")
+    charmap.check_helper(obj)
+    # As for #23, host LLD uses the unchanged guest object. The independent
+    # entry calls the helper with slots 3 and 39 and checks both answers.
+    image = reference_image(folder, charmap.ENTRY)
+    row = boot.record["layout_helper"] = dict(
+        source=identity(source), s=identity(asm), obj=identity(obj), exe=identity(image),
+        reference=identity(charmap.ENTRY.encode()), evidence=log.decode(), static_stack_bytes=48,
+        refusals={})
+    program_stack(image, row, "glyph")
+    put(port, "PROGRAM", image)
+    boot.run("run PROGRAM", proof_reply(79))
+    for name, invalid, at, why in charmap.refusals():
+        _, msg = translate(boot, folder / name, invalid, "BAD", why)
+        require(msg == f"byte {at} - {why}\r\n".encode(), "Wrong refusal offset")
+        row["refusals"][name] = dict(source=identity(invalid), diagnostic=msg.decode())
+        drop(port, "BAD")
+    put(port, "SOURCE", source)
+    command(port, f"create SHORT {len(asm)-1}")
+    command(port, "create LOG 512")
+    boot.run("run NATIVE SOURCE SHORT LOG", ERROR)
+    prefix = incomplete(port, "SHORT", folder / "short.s", "AS")
+    msg = get(port, "LOG", folder / "short.log")
+    require(prefix == asm[:-1] and msg == f"byte {len(source)} - output full\r\n".encode(),
+            "Wrong short helper delivery")
+    row["refusals"]["short"] = dict(prefix=identity(prefix), diagnostic=msg.decode())
+    drop(port, "SHORT", "LOG")
+    require(get(port, "SOURCE", folder / "retained.c") == source and
+            get(port, "GOOD", folder / "retained.s") == asm and
+            get(port, "OBJ", folder / "retained.obj") == obj and
+            get(port, "PROGRAM", folder / "retained.exe") == image, "Changed prior products")
+    boot.run("run PROGRAM", proof_reply(79))
+    command(port, f"create RETRY {len(asm)}")
+    command(port, "create LOG 512")
+    boot.run("run NATIVE SOURCE RETRY LOG")
+    require(get(port, "RETRY", folder / "retry.s") == asm and
+            get(port, "LOG", folder / "retry.log") == log, "Changed exact-fit retry")
+    drop(port, "GOOD", "OBJ", "PROGRAM", "SOURCE", "RETRY", "LOG")
+    row["exit"] = row["recovered_exit"] = 79
+    print("Exported CHARMAP helper passed with reference entry")
+
+
 def run(machine, disk, folder, images, inputs, record):
     start = monotonic()
     compiler, witness, boundary = inputs
@@ -146,6 +201,7 @@ def run(machine, disk, folder, images, inputs, record):
         retry(boot, witness)
         external_calls(boot)
         require("compiler_stack" in record and "fixed_pair" in record, "Missing stack proof")
+        layout_helper(boot)
         graph = {b"left": [], b"right": [], b"program_main": [b"left", b"right"]}
         for name, source, kind, answer in pairs():
             proof(boot, name, source, graph, answer, kind)
@@ -166,4 +222,5 @@ def run(machine, disk, folder, images, inputs, record):
 if __name__ == "__main__":
     qualify("compiler", "Native C23 first program", STAGE0, {"apple": TOOLS},
             {"witness": ANSWER, "boundary": 511255, "arithmetic_cases": 81,
-             "external_calls": len(CALLS), "compiler_stack_bytes": 3872}, sources, run)
+             "external_calls": len(CALLS), "compiler_stack_bytes": 3872,
+             "layout_helper_exit": 79}, sources, run)

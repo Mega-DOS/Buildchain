@@ -10,6 +10,8 @@ remove Stage 0 CC. The new compiler translates 83 independent programs and
 the existing AS and LD turn each one into a runnable image. Eleven more
 callers use native AS and a separate [reference link](#call-an-external-helper)
 to test [Buildchain #23](https://github.com/Mega-DOS/Buildchain/issues/23).
+The [CHARMAP helper](#export-a-charmap-helper) exercises the other side
+of that call with a definition exported by the new compiler.
 
 ## What the last program proves
 
@@ -69,6 +71,78 @@ return. The RDI comparison checks the compiler's own full-width extension
 of narrow arguments. The callee deliberately leaves unrelated high bits
 in narrow results.
 
+## Export a CHARMAP helper
+
+[Buildchain #26](https://github.com/Mega-DOS/Buildchain/issues/26) starts
+with Core's [public TUI header](https://github.com/Mega-DOS/Core/blob/de52aabbdefd973c2805b44f93e44e19fb45323e/executive/include/public/md/executive/tui.h)
+and [second client](https://github.com/Mega-DOS/Core/blob/de52aabbdefd973c2805b44f93e44e19fb45323e/executive/test/tui_second.c).
+For a host reference, build the archive in that Core revision and run
+the [client check](test_charmap.py) from Buildchain.
+
+```sh
+make -C ../Core tui
+python3 -B compiler/test_charmap.py --core ../Core
+```
+
+[CHARMAP](charmap.c) uses 2,000 cells in an 80 × 25 grid. Its
+[helper](glyph_column.c) maps 40 slots to alternate columns. Slot 3
+puts the cursor at column 7, row 2. The three UTF-8 bytes E2 94 8C must
+put U+250C (┌) in cell 167 with both neighbors blank. The
+[independent check](check_charmap.c) checks all 40 positions plus the
+layout of each public data type used here. A cell occupies 12 bytes,
+the array 24,000 and the screen descriptor 32.
+
+The test copies only the public header, compiles the two sources
+separately and runs both CHARMAP and the original second client with
+the installed host archive. A missing or truncated archive must fail
+a fresh link while the saved program still runs. Inspect `charmap.ll`
+and `charmap.s` in the printed directory for Clang's independent
+System V AMD64 reference. The client imports exactly `glyph_column`,
+`tui_init`, `tui_clear`, `tui_label` and `tui_cursor`. The label call
+uses all six integer argument registers.
+
+| Register | Argument at the label call |
+| --- | --- |
+| RDI | Pointer to the screen |
+| RSI | Rectangle x and y as two 32-bit integers, 7 and 2 |
+| RDX | Width and height as two 32-bit integers, 1 and 1 |
+| RCX | Pointer to the UTF-8 bytes |
+| R8 | Byte count 3 |
+| R9 | Ink `0x101020` and paper `0xffe280` as two 32-bit colors |
+
+Production CC can now compile the helper as written. A non-static
+definition exports its own name. A translation needs at least one
+export, and only a definition named `program_main` must use the entry
+signature. A compatible prototype can supply an existing signature
+slot. Define a helper before its first call in the same source. Once
+CC has emitted `.extern`, a later definition fails at its name.
+For a bool parameter only the low argument byte supplies the value.
+
+The [guest test](q35.py) sends the helper to NATIVE and its assembly
+to AS. It [checks the object](charmap_proof.py) byte for byte, including
+one external definition, a 32-byte allocation and the existing ABI 0
+marker. The 48-byte stack charge includes saved RBP and the return
+address. The host reference link uses this unchanged object with an
+independent assembly caller. Q35 checks columns 7 and 79. It runs the
+saved program again after invalid declarations, the refused client
+and a one-byte-short assembly destination. The exact-fit retry must
+match the saved assembly and log.
+
+On the pinned seeds the 260-byte helper uses eight IR nodes. It
+produces 448 assembly bytes, a 228-byte object and a 1,024-byte
+reference image. A 447-byte destination leaves an incomplete buffer
+that the monitor refuses to save or pass to AS.
+
+The full client still stops at `#include`. The original Core client
+also needs UTF-8 source input. The TUI implementation exceeds the
+8,192-byte source limit. Header processing, data and pointer declarations,
+strings, aggregate layout and multi-argument calls all remain open.
+The host archive belongs to its host architecture. Production CC still
+emits the assembly used with the reviewed seeds. The
+[counted native link](../experiments/as/README.md#assembling-ordinary-program-objects)
+needs the ordinary program role on every object, including a compatible
+TUI library. A native CHARMAP link and run remain open.
+
 ## Reproduce the checks
 
 Start in Buildchain. Follow [the host prerequisites](../README.md#build-the-first-experiment)
@@ -86,12 +160,12 @@ if the matching directories already exist.
 
 ```sh
 git clone --no-checkout https://github.com/Mega-DOS/Core.git ../Core
-git -C ../Core switch --detach c7e43a5206a922698071ecff780c6c895339b617
+git -C ../Core switch --detach de52aabbdefd973c2805b44f93e44e19fb45323e
 git clone --no-checkout https://github.com/Mega-DOS/Buildchain.git ../Buildchain-reviewed
 git -C ../Buildchain-reviewed switch --detach 9ab82c03c4db6270562156b416c1a30329f31939
 ```
 
-[Set up QEMU and the pinned firmware in the running Core checkout](https://github.com/Mega-DOS/Core/blob/c7e43a5206a922698071ecff780c6c895339b617/docs/test/toolchain.md#run-the-qualification).
+[Set up QEMU and the pinned firmware in the running Core checkout](https://github.com/Mega-DOS/Core/blob/de52aabbdefd973c2805b44f93e44e19fb45323e/docs/test/toolchain.md#run-the-qualification).
 Use its Apple seed profile with Apple Clang 21.0.0, Zig 0.14.1's LLD 19.1.7
 and QEMU 10.0.12. Put Zig on PATH. If using Core's Python installation of
 Zig, run `export PATH="$PWD/../Core/.build/tools/ziglang:$PATH"`.
@@ -105,7 +179,7 @@ make compiler-q35 CORE=../Core STAGE0=../Buildchain-reviewed
 ```
 
 Repeat the two guest commands with the
-[QEMU 11.2.0 profile](https://github.com/Mega-DOS/Core/blob/c7e43a5206a922698071ecff780c6c895339b617/docs/test/toolchain.md#select-the-emulator).
+[QEMU 11.2.0 profile](https://github.com/Mega-DOS/Core/blob/de52aabbdefd973c2805b44f93e44e19fb45323e/docs/test/toolchain.md#select-the-emulator).
 Pass the same engine arguments in `TOOLCHAIN_ARGS` for the three-boot
 control and `COMPILER_ARGS` for the compiler run. Compare the `unit.s`,
 `unit.obj` and `unit.exe` files and the recorded results across engines.
@@ -118,7 +192,7 @@ Check `outcome`, both working tree flags and the source identities in
 bytes and complete seeds. The reference link above uses the exported
 caller object. A separate pressure test uploads two copies of the guest
 compiler with different PE stack requests. See `external_calls`,
-`external_boundaries` and `compiler_stack` in the compiler report.
+`external_boundaries`, `layout_helper` and `compiler_stack` in the compiler report.
 The observer requires a refusal when it tries to run the removed CC. Only
 the final executable remains in the buffer inventory for the last run.
 
@@ -133,8 +207,9 @@ the final executable remains in the buffer inventory for the last run.
    For these LP64 ranks a wider signed type represents every value of a
    narrower unsigned type. Types of the same width and different rank
    will need an explicit rank and range rule when long long arrives.
-3. `generate` records source calls, result and argument ABI classes,
-   frame size and helper count in the diagnostic stream. `lower` emits
+3. `generate` emits each export at its definition. It records source
+   calls, result and argument ABI classes, frame size and helper count
+   in the diagnostic stream. `lower` emits
    symbolic System V AMD64 assembly. Each pending operand has a fixed slot.
    Saving RBP after the return address aligns RSP. The allocation is a
    multiple of 16 bytes and no function uses the red zone.
@@ -230,7 +305,7 @@ only a lower bound. Trace lengths and sample counts can vary by run.
 
 ### Refuse one page short
 
-Two temporary copies of the same 25,088-byte compiler differ from the
+Two temporary copies of the same 25,600-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
 224 bytes beyond the measured maximum. This compiler needs 23 frames
 including the image, launch record, stack and leaf table. An 8 KiB request
@@ -259,13 +334,14 @@ declaration points to the later name. A missing or extra argument points
 to the closing parenthesis, extra comma or unexpected first argument.
 A function has a single return statement, either a void parameter list or
 one named integer parameter, and an integer result. The entry is
-`long program_main(void)`. Other definitions require `static`.
+`long program_main(void)`. A helper can be local with `static` or
+exported from a separate translation.
 
 Everything outside those forms remains implementation work. In particular,
 object pointers, more integer ranks and literal forms, shifts, division,
 remainder, comparisons, bitwise and logical operations, assignments,
 general declarations, more arguments, control flow, preprocessing,
-aggregates, floating point and compiling an exported helper definition
+aggregates, floating point and definitions after an emitted import
 remain open.
 Diagnostics currently identify the first error by zero-based physical byte
 offset. Broader diagnostic coverage and the later self-build milestones remain

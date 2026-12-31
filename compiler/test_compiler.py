@@ -13,8 +13,10 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "experiments/ccstream"))
 from bootstrap_test import BootstrapTools, builder, check_arena
 from cases import pairs
+import charmap_proof as charmap
 from external import CALLS, inspect_call, limits, reference_image, refusals
-from compiler_stack import DEPTH, IMAGE, compiler_bound, fixed_bound, fixed_pair, nested_call, read_trace
+from compiler_stack import (DEPTH, IMAGE, TEXT_BYTES, compiler_bound, fixed_bound, fixed_pair,
+                            nested_call, read_trace)
 import model
 
 
@@ -74,7 +76,7 @@ class Compiler(BootstrapTools):
         good = start+deep+end
         self.assertEqual(read_trace(good, top, 4096)["observed_bytes"], 3872)
         for bad in (b"", start+end, deep+end, start+deep, good[:-1], good+good,
-                    start+sample(entry+21152, top-8)+end, start+sample(entry+48, top-7)+end,
+                    start+sample(entry+TEXT_BYTES, top-8)+end, start+sample(entry+48, top-7)+end,
                     good.replace(b"RAX=0", b"RAX=X"), start+deep+sample(entry+5, top-8),
                     good.replace(b"CPL=3", b"CPL=0"), start+sample(entry+48, top+8)+end,
                     start+sample(entry+48, top-4104)+end, good.replace(b"RSP=", b"XXX=")):
@@ -236,6 +238,73 @@ class Compiler(BootstrapTools):
                 self.assertFalse(out)
                 self.assertRegex(message, rb"^byte \d+ - " + why.encode() + rb"\r\n$")
                 self.assertEqual(self.invoke("bootstrap", fit, len(asm), len(log)), (asm, log))
+
+    def test_exported_layout_helper_and_refused_replacement(self):
+        source = charmap.HELPER.read_bytes()
+        text, log = self.invoke("bootstrap", source, 32768)
+        self.assertTrue(text.startswith(b".text\n.globl glyph_column\nglyph_column:\n"))
+        self.assertIn(b"expression=unsigned frame=32 result=INTEGER argument=INTEGER", log)
+        obj, _ = self.invoke("as", text, 16384)
+        charmap.check_helper(obj)
+        folder = self.work / "charmap"
+        folder.mkdir()
+        (folder / "unit.obj").write_bytes(obj)
+        reference_image(folder, charmap.ENTRY)
+        for at in (100, 107, 124, obj.index(b"MD0-"), len(obj)-21, len(obj)-2):
+            broken = bytearray(obj)
+            broken[at] ^= 1
+            with self.assertRaises(ValueError):
+                charmap.check_helper(broken)
+        for name, invalid, offset, why in charmap.refusals():
+            with self.subTest(case=name):
+                self.assertEqual(self.invoke("bootstrap", invalid, 32768, 4096, 1),
+                                 (b"", f"byte {offset} - {why}\r\n".encode()))
+        self.assertEqual(self.invoke("bootstrap", source, len(text)-1, 4096, 1),
+                         (text[:-1], f"byte {len(source)} - output full\r\n".encode()))
+        self.assertEqual(self.invoke("bootstrap", source, len(text), len(log)), (text, log))
+        self.assertEqual((folder / "unit.obj").read_bytes(), obj)
+
+    def test_export_reuses_declared_slot_and_preserves_later_signatures(self):
+        unit = (b"long scale(int); int next_value(unsigned); long scale(int v){return v*3;}"
+                b"static int local(void){return next_value(7);}"
+                b"extern long total(void){return scale(local());}")
+        text, log = self.invoke("bootstrap", unit, 32768)
+        self.assertEqual(re.findall(rb"(?m)^\.globl (\w+)$", text), [b"scale", b"total"])
+        self.assertEqual(re.findall(rb"(?m)^\.extern (\w+)$", text), [b"next_value"])
+        self.assertIn(b"source-call total scale\r\n", log)
+        self.assertNotIn(b"external scale", log)
+        self.assertNotIn(b"program_main", text)
+        self.invoke("as", text, 16384)
+        # A compatible definition consumes no extra signature at the limit.
+        decls = b"".join(b"int fn%d(void);" % i for i in range(31))
+        fit = decls + b"int fn0(void){return fn30();}"
+        text, _ = self.invoke("bootstrap", fit, 32768)
+        self.assertIn(b".extern fn30\n", text)
+        self.assertEqual(self.invoke("bootstrap", fit+b"int new_name(void);", 32768, 4096, 1),
+                         (b"", f"byte {len(fit)+4} - function limit\r\n".encode()))
+
+    def test_exported_bool_receives_only_the_low_argument_byte(self):
+        # The caller supplies a valid DIL but leaves unrelated bits set.
+        asm, _ = self.invoke("bootstrap", b"bool echo(bool v){return v;}", 32768)
+        for bits, expected in ((256, 0), (257, 1)):
+            caller = (b"program_main:\n pushq %%rbp\n movq %%rsp, %%rbp\n"
+                      b" movq $%d, %%rdi\n call echo\n leave\n retq\n" % bits)
+            self.assertEqual(model.run(asm + caller)[0], expected)
+
+    def test_export_still_checks_entry_linkage_and_parameters(self):
+        for unit, why in (
+                (b"int f(void);", "missing entry"),
+                (b"static long f(void){return 1;}", "missing entry"),
+                (b"int f(void){return 2;} int program_main(void){return 1;}", "invalid entry"),
+                (b"int f(void){return 2;} static long program_main(void){return 1;}", "invalid entry"),
+                (b"int f(int){return 0;}", "missing parameter name"),
+                (b"long f(void){return f();}", "unknown name"),
+                (b"int f(unsigned); int f(int x){return x;}", "incompatible declaration"),
+                (b"int f(int); static int f(int x){return x;}", "conflicting linkage")):
+            with self.subTest(unit=unit):
+                out, msg = self.invoke("bootstrap", unit, 32768, 4096, 1)
+                self.assertFalse(out)
+                self.assertRegex(msg, rb"^byte \d+ - " + why.encode() + rb"\r\n$")
 
     def test_external_object_check_rejects_wrong_reference_and_marker(self):
         asm, _ = self.invoke("bootstrap", CALLS["i8"].source(), 32768)

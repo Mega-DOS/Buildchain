@@ -7,7 +7,7 @@ typedef unsigned long uint64_t;
 enum { SOURCE = 8192, OUTPUT = 32768, NODES = 128, FUNCTIONS = 32, DEPTH = 24 };
 enum { END, NAME, NUMBER };
 enum { NONE, BOOL, CHAR, I8, U8, I16, U16, I32, U32, I64, U64 };
-enum { DEFINED, DECLARED, IMPORTED };
+enum { DEFINED, DECLARED, IMPORTED, EXPORTED };
 enum { LITERAL, CONVERT, PARAM, CALL, NEGATE, SELECT };
 
 static uint8_t source[SOURCE];
@@ -178,15 +178,16 @@ static bool accept(const char *s) {
 }
 
 // A name is a span in the original input. Only function signatures survive
-// the closing brace. Each definition takes a fresh slot, so current is both
-// the signature count and the function being translated inside a body.
+// the closing brace. A definition can reuse a prototype's earlier slot,
+// so keep the signature count separate from the function being parsed.
 static uint64_t names[FUNCTIONS];
 static uint64_t results[FUNCTIONS];
 static uint64_t params[FUNCTIONS];
 static uint64_t linkage[FUNCTIONS];
+static unsigned signatures;
 static unsigned current;
 static unsigned formal;
-static unsigned entry;
+static unsigned exports;
 static unsigned expression_type;
 
 static bool reserved(void) {
@@ -231,7 +232,7 @@ static bool same(unsigned a, unsigned b) {
     return true;
 }
 static unsigned lookup(unsigned at) {
-    for (unsigned i = 1; i <= current; ++i) {
+    for (unsigned i = 1; i <= signatures; ++i) {
         if (same(names[i], at)) return i;
     }
     return 0;
@@ -406,12 +407,17 @@ static unsigned function(void) {
         if (local) fail(at, "unsupported static prototype");
         // A compatible redeclaration does not consume another signature.
         if (previous) return 0;
-    } else if (!local) fail(at, "expected static function");
-    if (previous && linkage[previous] != DEFINED) fail(at, "conflicting linkage");
-    if (previous) fail(at, "duplicate function");
-    if (current == FUNCTIONS - 1) fail(at, "function limit");
+    }
+    if (previous) {
+        if (linkage[previous] == DEFINED || linkage[previous] == EXPORTED)
+            fail(at, "duplicate function");
+        if (local) fail(at, "conflicting linkage");
+        // AS cannot turn a previously emitted .extern into a definition.
+        if (linkage[previous] == IMPORTED) fail(at, "definition after import unsupported");
+    } else if (signatures == FUNCTIONS - 1) fail(at, "function limit");
     if (error) return 0;
-    current += 1;
+    if (!previous) signatures += 1;
+    current = previous ? previous : signatures;
     names[current] = at;
     results[current] = result_type;
     params[current] = parameter;
@@ -419,7 +425,8 @@ static unsigned function(void) {
         linkage[current] = DECLARED;
         return 0;
     }
-    if (main_function) entry = current;
+    linkage[current] = local ? DEFINED : EXPORTED;
+    if (!local) exports += 1;
     if (parameter && !named) fail(at, "missing parameter name");
     need('{');
     keyword("return");
@@ -553,7 +560,7 @@ static void record_call(unsigned id) {
     report(" ");
     symbol(fn, true);
     report("\r\n");
-    if (linkage[fn] == DEFINED) return;
+    if (linkage[fn] == DEFINED || linkage[fn] == EXPORTED) return;
     // AS wants exactly one declaration, and an unused C prototype
     // must not create an undefined COFF symbol.
     if (linkage[fn] == DECLARED) {
@@ -575,6 +582,12 @@ static void record_call(unsigned id) {
 }
 
 static void generate(unsigned root) {
+    // A helper's object carries its own export and no invented entry.
+    if (linkage[current] == EXPORTED) {
+        emit(".globl ");
+        symbol(current, false);
+        emit("\n");
+    }
     // Every binary node can hold at most one pending word. Reserve that
     // conservative bound for the function, plus one slot for its parameter.
     unsigned slots = params[current] ? 1 : 0;
@@ -599,7 +612,10 @@ static void generate(unsigned root) {
     emit(", %rsp\n");
     if (params[current]) {
         emit(" movq %rdi, %rax\n");
-        canonical(params[current]);
+        // A bool parameter arrives in DIL. Only conversions *to* bool
+        // test the whole source value for nonzero.
+        if (params[current] == BOOL) emit(" movzbq %al, %rax\n");
+        else canonical(params[current]);
         emit(" movq %rax, -8(%rbp)\n");
     }
     lower(root, params[current] ? 1 : 0);
@@ -608,14 +624,14 @@ static void generate(unsigned root) {
 
 static void translate(void) {
     next();
-    emit(".text\n.globl program_main\n");
+    emit(".text\n");
     while (!error && token != END) {
         unsigned root = function();
         if (!error && root) generate(root);
         if (count > peak) peak = count;
         count = 0;
     }
-    if (!entry) fail(length, "missing entry");
+    if (!exports) fail(length, "missing entry");
     if (!error) {
         report("source=");
         decimal(length, true);
