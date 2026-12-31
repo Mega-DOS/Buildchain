@@ -137,11 +137,90 @@ The full client still stops at `#include`. The original Core client
 also needs UTF-8 source input. The TUI implementation exceeds the
 8,192-byte source limit. Header processing, data and pointer declarations,
 strings, aggregate layout and multi-argument calls all remain open.
-The host archive belongs to its host architecture. Production CC still
-emits the assembly used with the reviewed seeds. The
+The host archive belongs to its host architecture. The
 [counted native link](../experiments/as/README.md#assembling-ordinary-program-objects)
 needs the ordinary program role on every object, including a compatible
 TUI library. A native CHARMAP link and run remain open.
+
+## Request ordinary program objects
+
+The Monitor gives CC one source stream and no arguments. To build an
+object for a counted link, start each source at byte zero with the exact
+line `#pragma megados role program`. Use one space between words and end
+the line with LF, CRLF or CR. The request counts toward the 8,192-byte
+input limit. It is private to this compiler experiment. No general
+preprocessing, role list or privileged role is supported.
+
+Save the [two arithmetic inputs](ordinary.py) separately. Here is `A.C`.
+
+```c
+#pragma megados role program
+long helper(long);
+long program_main(void) { return 1 + helper(40); }
+```
+
+Here is `H.C`.
+
+```c
+#pragma megados role program
+long helper(long x) { return x + 1; }
+```
+
+CC emits `.role program` before `.text`. Those 14 bytes count against
+the assembly limit. [AS](../experiments/as/README.md#assembling-ordinary-program-objects)
+checks the instructions and supplies the 32-byte ordinary ABI record.
+An unmarked source keeps its original assembly and the legacy AS marker.
+Keep that path for the reviewed seeds. A misplaced, repeated or malformed
+request fails before CC writes assembly. Diagnostic offsets still count
+from the first source byte.
+
+For a manual run, build NATIVE with the reviewed tools as below. Keep
+NATIVE and replace the seed AS and LD with the [ordinary AS and LD](../README.md#build-the-assembler)
+from this checkout. Start with exactly five complete buffers, `NATIVE`,
+`AS`, `LD`, `A.C` and `H.C`. Save anything else you need before dropping
+all extra buffers. The sequence uses all 16 monitor slots, with
+`create LOG 512` taking the last one.
+
+Collect the two objects with
+[Core's private collection command](https://github.com/Mega-DOS/Core/blob/de52aabbdefd973c2805b44f93e44e19fb45323e/monitor/docs/operator.md#collect-guest-objects-for-ld).
+Check each exit before continuing.
+
+```text
+create A.S 264
+create A.CL 512
+create A.O 241
+create A.AL 512
+run NATIVE A.C A.S A.CL
+run AS A.S A.O A.AL
+create H.S 252
+create H.CL 512
+create H.O 196
+create H.AL 512
+run NATIVE H.C H.S H.CL
+run AS H.S H.O H.AL
+create PACK 453
+objects PACK A.O H.O
+create GOOD 1024
+create LOG 512
+run LD PACK GOOD LOG
+run GOOD
+```
+
+Expect **42**. The caller's REL32 at `.text+30` names the undefined
+external `helper`. LD places the shorter helper at offset 12 and the
+caller at 56. The displacement is 12 − (56 + 30 + 4) = −78. Each function
+uses 32 stack bytes including its return address and saved RBP.
+The [host checks](test_compiler.py) compare both full objects and the
+linked PE with independent byte expectations. They also reject a legacy
+object at either position.
+
+To change the answer, keep A.O, H.O and GOOD. Free the temporary assembly,
+log and collection buffers. Compile and assemble a fresh copy of H.C with
+`x + 2` into new destinations. Collect A.O and the new helper, then link
+to a fresh program. Expect **43** and check that GOOD still returns 42.
+This direct link is separate from the reference link used by
+`compiler-q35`. The Core acceptance suite belongs to
+[Core #92](https://github.com/Mega-DOS/Core/issues/92).
 
 ## Reproduce the checks
 
@@ -198,7 +277,8 @@ the final executable remains in the buffer inventory for the last run.
 
 ## Follow a translation
 
-1. `stream_main` reads counted bytes. `next` recognizes a token at its
+1. `stream_main` reads counted bytes. `object_role` checks the optional
+   first line before tokenization. `next` recognizes a token at its
    physical byte offset, skipping whitespace and both C comment forms.
    A name refers to the original source for the lifetime of the translation.
 2. `function` records the signature. `expression` builds typed nodes.
@@ -305,7 +385,7 @@ only a lower bound. Trace lengths and sample counts can vary by run.
 
 ### Refuse one page short
 
-Two temporary copies of the same 25,600-byte compiler differ from the
+Two temporary copies of the same 26,112-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
 224 bytes beyond the measured maximum. This compiler needs 23 frames
 including the image, launch record, stack and leaf table. An 8 KiB request

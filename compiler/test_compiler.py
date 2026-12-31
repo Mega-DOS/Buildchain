@@ -12,8 +12,10 @@ import unittest
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "experiments/ccstream"))
 from bootstrap_test import BootstrapTools, builder, check_arena
+from ld.direct import PROGRAM, RECORD, counted
 from cases import pairs
 import charmap_proof as charmap
+import ordinary
 from external import CALLS, inspect_call, limits, reference_image, refusals
 from compiler_stack import (DEPTH, IMAGE, TEXT_BYTES, compiler_bound, fixed_bound, fixed_pair,
                             nested_call, read_trace)
@@ -238,6 +240,86 @@ class Compiler(BootstrapTools):
                 self.assertFalse(out)
                 self.assertRegex(message, rb"^byte \d+ - " + why.encode() + rb"\r\n$")
                 self.assertEqual(self.invoke("bootstrap", fit, len(asm), len(log)), (asm, log))
+
+    def test_ordinary_object_request_and_link(self):
+        products = {}
+        legacy = {}
+        for unit, code in ((ordinary.CALLER, ordinary.CALL), (ordinary.HELPER, ordinary.helper(1)),
+                           (ordinary.EDIT, ordinary.helper(2))):
+            plain, _ = self.invoke("bootstrap", unit, 32768)
+            obj, _ = self.invoke("as", plain, 4096)
+            self.assertEqual(obj, ordinary.expected_object(code, b"MD0-SYSV-LP64-NR"))
+            legacy[unit] = obj
+            for eol in (b"\n", b"\r\n", b"\r"):
+                source = ordinary.REQUEST[:-1] + eol + unit
+                text, log = self.invoke("bootstrap", source, 32768)
+                self.assertEqual(text, PROGRAM + plain)
+                self.assertIn(b"source=%d assembly=%d " % (len(source), len(text)), log)
+                if unit == ordinary.CALLER:
+                    self.assertIn(b"external helper byte=%d " % source.index(b"helper(40)"), log)
+                obj, _ = self.invoke("as", text, 4096)
+                self.assertEqual(obj, ordinary.expected_object(code, RECORD))
+                products[unit] = obj
+
+        # Isolated host exercise of the existing direct-input LD contract.
+        caller = products[ordinary.CALLER]
+        for change, unit in enumerate((ordinary.HELPER, ordinary.EDIT), 1):
+            helper = products[unit]
+            for order in ((caller, helper), (helper, caller)):
+                image, log = self.invoke("ld", counted(*order), 1024)
+                self.assertEqual((image, log), (ordinary.expected_image(change), b"linked\r\n"))
+            for order, n in (((legacy[ordinary.CALLER], helper), 1), ((caller, legacy[unit]), 2)):
+                self.assertEqual(self.invoke("ld", counted(*order), 1024, 512, 1),
+                                 (b"", b"program ABI input %d\r\n" % n))
+
+    def test_ordinary_request_is_exact_and_diagnostics_keep_physical_offsets(self):
+        request, unit = ordinary.REQUEST, ordinary.HELPER
+        plain = self.invoke("bootstrap", unit, 32768)[0]
+        self.assertEqual(self.invoke("bootstrap", b"// " + request + unit, 32768)[0], plain)
+        for invalid in (request.replace(b"program", b"kernel") + unit,
+                        request[:-1] + b"mer\n" + unit, request[:-1] + b",driver\n" + unit,
+                        request[:-1] + b" " + unit, request.replace(b"role", b"roles") + unit):
+            at = next((i for i, (a, b) in enumerate(zip(request, invalid)) if a != b), len(invalid))
+            self.assertEqual(self.invoke("bootstrap", invalid, 32768, 4096, 1),
+                             (b"", b"byte %d - expected #pragma megados role program\r\n" % at))
+        for prefix in (b" ", request, unit):
+            self.assertEqual(self.invoke("bootstrap", prefix + request + unit, 32768, 4096, 1),
+                             (b"", b"byte %d - expected type\r\n" % len(prefix)))
+        for _, body, at, why in refusals():
+            self.assertEqual(self.invoke("bootstrap", request + body, 32768, 4096, 1),
+                             (b"", f"byte {len(request)+at} - {why}\r\n".encode()))
+
+    def test_ordinary_request_needs_a_complete_input_before_output(self):
+        request = ordinary.REQUEST
+        for end in range(len(b"#pragma"), len(request)):
+            self.assertEqual(self.invoke("bootstrap", request[:end], 32768, 4096, 1),
+                             (b"", b"byte %d - expected #pragma megados role program\r\n" % end))
+        self.assertEqual(self.invoke("bootstrap", request, 32768, 4096, 1),
+                         (b"", b"byte %d - missing entry\r\n" % len(request)))
+        source = request + ordinary.CALLER
+        for end in (0, len(request), len(source)):
+            self.assertEqual(self.invoke("bootstrap", source, 32768, 4096, 1, end),
+                             (b"", b"byte %d - read failed\r\n" % end))
+
+    def test_ordinary_source_and_assembly_limits_and_retry(self):
+        # Charge the source request and its emitted directive independently.
+        dense = next(fit for why, fit, _ in limits() if why == "assembly limit")
+        for unit, why in (((ordinary.REQUEST + ordinary.CALLER).ljust(8192), "source"),
+                          (ordinary.REQUEST + dense.replace(b"11+", b"1+", len(PROGRAM)), "assembly")):
+            text, log = self.invoke("bootstrap", unit, 32768)
+            self.assertTrue(text.startswith(PROGRAM))
+            if why == "assembly":
+                self.assertEqual(len(text), 32768)
+                over = unit.replace(b"1+", b"11+", 1)
+            else:
+                over = unit + b" "
+            self.assertEqual(self.invoke("bootstrap", over, 32768, 4096, 1),
+                             (b"", f"byte {min(len(over), 8192)} - {why} limit\r\n".encode()))
+            self.assertEqual(self.invoke("bootstrap", unit, len(text)-1, 4096, 1),
+                             (text[:-1], b"byte %d - output full\r\n" % len(unit)))
+            self.assertEqual(self.invoke("bootstrap", unit, len(text), len(log)-1, 2),
+                             (text, log[:-1]))
+            self.assertEqual(self.invoke("bootstrap", unit, len(text), len(log)), (text, log))
 
     def test_exported_layout_helper_and_refused_replacement(self):
         source = charmap.HELPER.read_bytes()

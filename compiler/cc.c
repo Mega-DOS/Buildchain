@@ -622,7 +622,23 @@ static void generate(unsigned root) {
     emit(" leave\n retq\n");
 }
 
+// The zero-argument stream accepts one exact first-line request. Never
+// splice or renumber the source. AS owns the ordinary program record.
+static void object_role(void) {
+    const char *request = "#pragma megados role program";
+    unsigned i = 0;
+    while (request[i] && i < length && source[i] == request[i]) { i += 1; }
+    if (i < 7) return;  // No leading #pragma. Keep the legacy stream.
+    if (request[i] || i == length || (source[i] != 10 && source[i] != 13)) {
+        fail(i, "expected #pragma megados role program");
+        return;
+    }
+    pos = i;
+    emit(".role program\n");
+}
+
 static void translate(void) {
+    object_role();
     next();
     emit(".text\n");
     while (!error && token != END) {
