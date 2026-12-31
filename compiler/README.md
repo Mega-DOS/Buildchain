@@ -226,16 +226,19 @@ This direct link is separate from the reference link used by
 
 Edit the parts in [manifest order](parts/order). They form one translation
 unit. Names, file-scope declarations and comments carry across boundaries.
-The original `compiler/cc.c` comment stays in the first part so even the
-first bytes match the [published compiler](https://github.com/Mega-DOS/Buildchain/blob/94743ce83a9f0bf731bce2671b33a26fcac2fd4c/compiler/cc.c).
+The original [source split](https://github.com/Mega-DOS/Buildchain/issues/27)
+reproduced the earlier 21,763-byte compiler exactly. The
+[typed IR change](https://github.com/Mega-DOS/Buildchain/issues/28) has its
+own source and instruction identities. Keep the Core two-source control
+on its published compiler revision.
 
 | Part | Responsibility |
 | --- | --- |
 | [streams](parts/streams.inc) | Limits, shared state, diagnostics and byte output |
 | [tokens](parts/tokens.inc) | Physical source offsets, comments, numbers and names |
-| [names](parts/names.inc) | Signature storage, reserved words and lookup |
+| [names](parts/names.inc) | Signature storage, counted spellings, reserved words and lookup |
 | [integers](parts/integers.inc) | LP64 promotions, common type and type spelling |
-| [nodes](parts/nodes.inc) | Existing per-function expression nodes and conversions |
+| [nodes](parts/nodes.inc) | Function storage, typed operations, byte locations and conversions |
 | [parser](parts/parser.inc) | Expressions, declarations and definitions |
 | [amd64](parts/amd64.inc) | Register widths, stack slots and expression lowering |
 | [functions](parts/functions.inc) | Call reports, exported labels and function frames |
@@ -256,27 +259,28 @@ lengths. Copy the parts in that order into one new destination. Check each
 end of input and append **no separator**. Blank lines belong to the parts.
 No preprocessor, directory sorting or newline conversion participates.
 Verify the total length and SHA-256 before giving the stream to Stage 0.
-With the published commit available locally, check every byte independently.
+Check the result independently against the identity below.
 
 ```sh
 make compiler-source
-git show 94743ce83a9f0bf731bce2671b33a26fcac2fd4c:compiler/cc.c | cmp - .build/compiler/cc.c
+wc -c .build/compiler/cc.c
+shasum -a 256 .build/compiler/cc.c
 ```
 
-The result is 21,763 bytes with SHA-256
-`a9a98e3f03df0e7919e0156c686ba1d3a3947547fda72ec3c63e494470eed7da`.
-The largest part is 4,103 bytes. The host holds the parts and joined
-bytes together during assembly, 43,526 payload bytes plus metadata and
-interpreter overhead. During file publication the new copy needs 21,763
+The result is 24,157 bytes with SHA-256
+`fbffe53042939be1d8fe1c5e188471caa3eedc5546e3a68ae4ccad5cb8e8acd0`.
+The largest part is 4,755 bytes. The host holds the parts and joined
+bytes together during assembly, 48,314 payload bytes plus metadata and
+interpreter overhead. During file publication the new copy needs 24,157
 bytes beside any retained output. A streaming implementation can fill the
 destination directly with a bounded copy buffer. On Q35 the host uploads
 the checked stream once. The guest receives one 24 KiB page-rounded
 source buffer. This test does not run a guest file collector.
 
-Stage 0 uses 151,993 of 507,904 arena bytes for the source and 130,230
-assembly bytes. AS produces 31,903 bytes and LD produces a 26,112-byte
+Stage 0 uses 161,485 of 507,904 arena bytes for the source and 137,328
+assembly bytes. AS produces 33,052 bytes and LD produces a 28,160-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
-exact instruction stream. The observed peak is 3,872 bytes.
+exact instruction stream. The observed peak is 3,952 bytes.
 
 ### Qualify a deliberate source change
 
@@ -345,24 +349,30 @@ the final executable remains in the buffer inventory for the last run.
 
 ## Follow a translation
 
-1. `stream_main` reads counted bytes. `object_role` checks the optional
+The [typed call walkthrough](ir.md) follows the ordinary caller through
+all six operations, then through AS and LD. It also explains how to test
+the same compiler instance after a failed translation.
+
+1. `compile_stream` reads counted bytes. `object_role` checks the optional
    first line before tokenization. `next` recognizes a token at its
    physical byte offset, skipping whitespace and both C comment forms.
-   A name refers to the original source for the lifetime of the translation.
+   Lookup compares original spans. Each signature saves its own spelling.
 2. `function` records the signature. `expression` builds typed nodes.
    `promote`, `common` and `convert` determine conversions before lowering,
    including conversions on both conditional arms, arguments and returns.
    For these LP64 ranks a wider signed type represents every value of a
    narrower unsigned type. Types of the same width and different rank
    will need an explicit rank and range rule when long long arrives.
-3. `generate` emits each export at its definition. It records source
-   calls, result and argument ABI classes, frame size and helper count
-   in the diagnostic stream. `lower` emits
-   symbolic System V AMD64 assembly. Each pending operand has a fixed slot.
+3. `generate` takes the finished function IR and emits each export at
+   its definition. It records source calls, result and argument ABI
+   classes, frame size and helper count in the diagnostic stream.
+   `lower` emits symbolic System V AMD64 assembly. Each pending operand
+   has a fixed slot.
    Saving RBP after the return address aligns RSP. The allocation is a
    multiple of 16 bytes and no function uses the red zone.
-4. The next function reuses the IR slots. The driver keeps the assembly
-   private until the translation succeeds. A later delivery failure leaves
+4. `release_function` returns the IR slots even on a failed parse or
+   emission. `release_translation` resets the unit on every stream exit.
+   Assembly stays private until the translation succeeds. A later delivery failure leaves
    an incomplete monitor buffer. The [experimental ABI marker](../experiments/as/README.md)
    comes from the existing assembler.
 
@@ -399,7 +409,7 @@ last good assembly, then compares a retry byte for byte.
 ## Measure the compiler stack
 
 The 48-byte measurement above belongs to the generated caller and its
-reference helper. **NATIVE itself reaches 3,872 bytes** on the deep input
+reference helper. **NATIVE itself reaches 3,952 bytes** on the deep input
 below. Its normal executable reserves and commits 16 KiB.
 
 ### Count the frames
@@ -419,12 +429,12 @@ step and accounting for that final refusal path.
 
 | Deepest successful path | Bytes |
 | --- | ---: |
-| Entry, `stream_main`, `translate`, `function` | 48 + 48 + 32 + 96 |
+| Entry, `stream_main`, `compile_stream`, `translate`, `function` | 48 + 32 + 48 + 48 + 128 |
 | 24 pairs of `expression` and `atom` | 24 × (80 + 64) |
 | `lookup`, `same`, `span` and a character test | 48 + 64 + 48 + 32 |
-| **Total** | **3,872** |
+| **Total** | **3,952** |
 
-The host accepts this byte budget and refuses 3,871. A separate synthetic
+The host accepts this byte budget and refuses 3,951. A separate synthetic
 caller and leaf fit exactly 16,384 bytes and exceed the budget at 16,400.
 Both cases run in `make test-compiler`. On Q35, Core's independent fixed-frame
 checker also rejects a slot one byte below the allocation. The stack check
@@ -438,10 +448,10 @@ updating the expected identities.
 chaining for just two runs of the original NATIVE. It restricts the log to
 the compiler's code. Starting with `long f(void);`, the entry returns
 `f()` wrapped in 23 pairs of parentheses. The first `expression` receives
-control 232 bytes below the initial stack top. Each nested call arrives
+control 312 bytes below the initial stack top. Each nested call arrives
 another 144 bytes lower. The 24th reaches the identifier comparison.
 One more pair of parentheses produces `byte 68 - nesting limit` and no
-usable assembly. That run reaches 3,840 bytes. It refuses the input before
+usable assembly. That run reaches 3,920 bytes. It refuses the input before
 the deepest name lookup.
 
 Read `compiler.trace` at the offsets and lengths recorded under
@@ -453,15 +463,15 @@ only a lower bound. Trace lengths and sample counts can vary by run.
 
 ### Refuse one page short
 
-Two temporary copies of the same 26,112-byte compiler differ from the
+Two temporary copies of the same 28,160-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
-224 bytes beyond the measured maximum. This compiler needs 23 frames
+144 bytes beyond the measured maximum. This compiler needs 24 frames
 including the image, launch record, stack and leaf table. An 8 KiB request
-needs 24. The normal 16 KiB request needs 26.
+needs 25. The normal 16 KiB request needs 27.
 
 Suspend the smaller compiler, hold the remaining physical frames and abort
-it to return exactly 23 frames. The monitor must refuse the 24-frame launch
-without changing buffer or frame ownership. The 23-frame launch then uses
+it to return exactly 24 frames. The monitor must refuse the 25-frame launch
+without changing buffer or frame ownership. The 24-frame launch then uses
 the same input and destinations successfully. Release the held frames and
 retry both the refused compiler and the original NATIVE. Require identical
 assembly and diagnostics, unchanged input and saved output, and a second

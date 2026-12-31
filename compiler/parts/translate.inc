@@ -2,7 +2,7 @@
 // The zero-argument stream accepts one exact first-line request. Never
 // splice or renumber the source. AS owns the ordinary program record.
 static void object_role(void) {
-    const char *request = "#pragma megados role program";
+    const char *request = unit[0].request;
     unsigned i = 0;
     while (request[i] && i < length && source[i] == request[i]) { i += 1; }
     if (i < 7) return;  // No leading #pragma. Keep the legacy stream.
@@ -15,28 +15,51 @@ static void object_role(void) {
 }
 
 static void translate(void) {
+    struct translation *u = &unit[0];
+    struct function_ir *f = &body[0];
     object_role();
     next();
     emit(".text\n");
     while (!error && token != END) {
-        unsigned root = function();
-        if (!error && root) generate(root);
-        if (count > peak) peak = count;
-        count = 0;
+        function();
+        if (!error && f->root) generate(f);
+        if (f->count > u->peak) u->peak = f->count;
+        release_function();
     }
-    if (!exports) fail(length, "missing entry");
+    if (!u->exports) fail(length, "missing entry");
     if (!error) {
         report("source=");
         decimal(length, true);
         report(" assembly=");
         decimal(used, true);
         report(" peak_nodes=");
-        decimal(peak, true);
+        decimal(u->peak, true);
         report("\r\ncompiled\r\n");
     }
 }
 
-long stream_main(void) {
+// Only the live prefixes of the source, signatures, IR and staged
+// streams are readable. No release depends on the monitor reloading BSS.
+static void release_translation(void) {
+    struct translation *u = &unit[0];
+    release_function();
+    u->signatures = 0;
+    u->exports = 0;
+    u->labels = 0;
+    u->peak = 0;
+    length = 0;
+    pos = 0;
+    start = 0;
+    token = END;
+    number = 0;
+    number_type = NONE;
+    used = 0;
+    logged = 0;
+    error = nullptr;
+    bad = 0;
+}
+
+static long compile_stream(void) {
     if (!have_input() || !have_output() || !have_log()) return 2;
     long c = read_byte();
     while (c >= 0 && !error) {
@@ -69,4 +92,10 @@ long stream_main(void) {
         if (write_log_byte(diagnostics[j])) return 2;
     }
     return error ? 1 : 0;
+}
+
+long stream_main(void) {
+    long status = compile_stream();
+    release_translation();
+    return status;
 }

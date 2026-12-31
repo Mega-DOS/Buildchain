@@ -1,4 +1,4 @@
-// compiler/cc.c | Native C23 compiler, first translation unit.
+// compiler/parts | Native C23 compiler, one stream per translation.
 // One file keeps the Stage 0 build independent of host preprocessing.
 // See compiler/README.md. Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 typedef unsigned char uint8_t;
@@ -9,6 +9,19 @@ enum { END, NAME, NUMBER };
 enum { NONE, BOOL, CHAR, I8, U8, I16, U16, I32, U32, I64, U64 };
 enum { DEFINED, DECLARED, IMPORTED, EXPORTED };
 enum { LITERAL, CONVERT, PARAM, CALL, NEGATE, SELECT };
+
+// Stage 0 supports one initialized record table and one zero-filled
+// table of unsigned fields. Each has one owner here. All storage is
+// static, with one active stream and one active function at a time.
+struct translation {
+    char request[29];
+    unsigned signatures, exports, labels, peak;
+};
+static struct translation unit[] = {{.request = "#pragma megados role program", 0}};
+struct function_ir {
+    unsigned symbol, formal, count, expression_type, root;
+};
+static struct function_ir body[1];
 
 static uint8_t source[SOURCE];
 static uint8_t assembly[OUTPUT];

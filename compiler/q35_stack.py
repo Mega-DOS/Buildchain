@@ -63,9 +63,9 @@ def observe(boot, folder, row, top, reserve, case, dest):
         stream.seek(offset)
         data = stream.read()
     sample = row[case] = read_trace(data, top, reserve)
-    # The first call arrives after 224 bytes and its own return address.
+    # The first call arrives after 304 bytes and its own return address.
     # Each nested expression and atom pair consumes another 80 + 64.
-    require(sample["expression_entries"] == [232 + 144*i for i in range(DEPTH + refused)],
+    require(sample["expression_entries"] == [312 + 144*i for i in range(DEPTH + refused)],
             "Missing or unexpected compiler call depth")
     sample.update(offset=offset, trace=identity(data), source=identity(source))
     log = get(port, "LOG", folder / (case + ".log"))
@@ -168,7 +168,7 @@ def compiler_stack(boot):
     row = boot.record["compiler_stack"] = dict(static_bytes=bound, reserve_bytes=reserve)
     output, log = observe(boot, folder, row, top, reserve, "fit", "SAVED")
     observe(boot, folder, row, top, reserve, "over", "BAD")
-    require(row["fit"]["observed_bytes"] == bound and row["over"]["observed_bytes"] == 3840,
+    require(row["fit"]["observed_bytes"] == bound and row["over"]["observed_bytes"] == 3920,
             "Compiler RSP disagrees with reviewed bound")
     row["pressure"] = {}
     page_boundary(boot, folder, row["pressure"], image, output, log)

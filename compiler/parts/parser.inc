@@ -1,8 +1,10 @@
 
 static unsigned expression(unsigned min);
 static unsigned atom(void) {
+    unsigned at = start;
     if (token == NUMBER) {
-        unsigned literal = node(LITERAL, number_type, number);
+        unsigned literal = node(LITERAL, number_type, at);
+        if (literal) arg[literal] = number;
         next();
         return literal;
     }
@@ -13,13 +15,20 @@ static unsigned atom(void) {
     }
     if (take('-')) {
         unsigned v = expression(5);
-        unsigned t = promote(type[v]);
-        return node(NEGATE, t, convert(v, t));
+        v = convert(v, promote(type[v]));
+        unsigned neg = node(NEGATE, type[v], at);
+        if (neg) arg[neg] = v;
+        return neg;
     }
-    if (accept("true")) return node(LITERAL, BOOL, 1);
-    if (accept("false")) return node(LITERAL, BOOL, 0);
-    unsigned at = name();
-    if (params[current] && same(at, formal)) return node(PARAM, params[current], 0);
+    if (word("true") || word("false")) {
+        unsigned flag = node(LITERAL, BOOL, at);
+        if (flag && word("true")) arg[flag] = 1;
+        next();
+        return flag;
+    }
+    at = name();
+    unsigned current = body[0].symbol;
+    if (params[current] && same(at, body[0].formal)) return node(PARAM, params[current], at);
     unsigned fn = lookup(at);
     if (!fn || fn == current) {
         fail(at, "unknown name");
@@ -33,10 +42,7 @@ static unsigned atom(void) {
         if (token == ',') fail(start, "too many arguments");
     } else if (token != ')') fail(start, "too many arguments");
     need(')');
-    unsigned id = node(CALL, results[fn], input);
-    right[id] = fn;
-    other[id] = at;
-    return id;
+    return call(at, fn, input);
 }
 
 static unsigned priority(unsigned kind) {
@@ -53,22 +59,35 @@ static unsigned expression(unsigned min) {
     unsigned a = atom();
     while (!error && priority(token) >= min) {
         unsigned kind = token;
+        unsigned at = start;
         next();
         if (kind == '?') {
             unsigned yes = expression(1);
             need(':');
             unsigned no = expression(1);
-            a = conditional(a, yes, no);
+            unsigned choice = alternatives(at, yes, no);
+            if (choice) arg[choice] = a;
+            a = choice;
         } else {
             unsigned b = expression(priority(kind) + 1);
-            a = binary(kind, a, b);
+            unsigned t = common(type[a], type[b]);
+            a = convert(a, t);
+            b = convert(b, t);
+            unsigned id = node(kind, t, at);
+            if (id) {
+                arg[id] = a;
+                right[id] = b;
+            }
+            a = id;
         }
     }
     depth = depth - 1;
     return a;
 }
 
-static unsigned function(void) {
+static void function(void) {
+    struct translation *u = &unit[0];
+    struct function_ir *f = &body[0];
     bool local = accept("static");
     if (!local && word("extern")) next();
     unsigned result_type = integer();
@@ -81,24 +100,24 @@ static unsigned function(void) {
     if (!accept("void")) {
         parameter = integer();
         if (token != ')') {
-            formal = name();
+            f->formal = name();
             named = true;
         }
     }
     need(')');
     bool prototype = take(';');
-    if (error) return 0;
+    if (error) return;
     if (previous && (result_type != results[previous] || parameter != params[previous])) {
         fail(at, "incompatible declaration");
-        return 0;
+        return;
     }
     if (main_function) {
         if (local || result_type != I64 || parameter) fail(at, "invalid entry");
-        if (prototype) return 0;
+        if (prototype) return;
     } else if (prototype) {
         if (local) fail(at, "unsupported static prototype");
         // A compatible redeclaration does not consume another signature.
-        if (previous) return 0;
+        if (previous) return;
     }
     if (previous) {
         if (linkage[previous] == DEFINED || linkage[previous] == EXPORTED)
@@ -106,25 +125,26 @@ static unsigned function(void) {
         if (local) fail(at, "conflicting linkage");
         // AS cannot turn a previously emitted .extern into a definition.
         if (linkage[previous] == IMPORTED) fail(at, "definition after import unsupported");
-    } else if (signatures == FUNCTIONS - 1) fail(at, "function limit");
-    if (error) return 0;
-    if (!previous) signatures += 1;
-    current = previous ? previous : signatures;
-    names[current] = at;
+    } else if (u->signatures == FUNCTIONS - 1) fail(at, "function limit");
+    if (error) return;
+    if (!previous) u->signatures = u->signatures + 1;
+    unsigned current = previous ? previous : u->signatures;
+    f->symbol = current;
+    bind_name(current, at);
     results[current] = result_type;
     params[current] = parameter;
     if (prototype) {
         linkage[current] = DECLARED;
-        return 0;
+        return;
     }
     linkage[current] = local ? DEFINED : EXPORTED;
-    if (!local) exports += 1;
+    if (!local) u->exports = u->exports + 1;
     if (parameter && !named) fail(at, "missing parameter name");
     need('{');
     keyword("return");
     unsigned result = expression(1);
     need(';');
     need('}');
-    expression_type = type[result];
-    return convert(result, results[current]);
+    f->expression_type = type[result];
+    f->root = convert(result, results[current]);
 }

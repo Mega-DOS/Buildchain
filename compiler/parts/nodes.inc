@@ -1,46 +1,62 @@
 
-// Bounded per-function IR. Node zero propagates a failed parse. A node
-// owns up to three operands. CALL stores its callee index in right[]
-// and its physical source offset in other[].
-static uint64_t op[NODES];
-static uint64_t type[NODES];
+// The live prefix 1..body[0].count belongs to one function. Every row
+// has an operation, resolved type and physical source byte. CALL uses
+// arg for its converted operand (zero for void) and right for a signature.
+// SELECT uses all three operands. Slot zero is read-only failure state.
+static uint8_t op[NODES];
+static uint8_t type[NODES];
+static uint64_t origin[NODES];
 static uint64_t arg[NODES];
 static uint64_t right[NODES];
 static uint64_t other[NODES];
-static unsigned count;
-static unsigned peak;
 static unsigned depth;
-static unsigned labels;
 
-static unsigned node(unsigned kind, unsigned result, unsigned value) {
-    if (count == NODES - 1) fail(start, "IR limit");
+static void release_function(void) {
+    struct function_ir *f = &body[0];
+    f->symbol = 0;
+    f->formal = 0;
+    f->count = 0;
+    f->expression_type = NONE;
+    f->root = 0;
+    depth = 0;
+}
+
+static unsigned node(unsigned kind, unsigned result, unsigned at) {
+    struct function_ir *f = &body[0];
+    if (f->count == NODES - 1) fail(at, "IR limit");
     if (error) return 0;
-    count += 1;
-    op[count] = kind;
-    type[count] = result;
-    arg[count] = value;
-    right[count] = 0;
-    other[count] = 0;
-    return count;
-}
-static unsigned convert(unsigned id, unsigned target) {
-    if (type[id] == target) return id;
-    return node(CONVERT, target, id);
-}
-static unsigned binary(unsigned kind, unsigned a, unsigned b) {
-    unsigned t = common(type[a], type[b]);
-    unsigned left = convert(a, t);
-    unsigned rhs = convert(b, t);
-    unsigned id = node(kind, t, left);
-    right[id] = rhs;
+    unsigned id = f->count + 1;
+    f->count = id;
+    op[id] = kind;
+    type[id] = result;
+    origin[id] = at;
+    arg[id] = 0;
+    right[id] = 0;
+    other[id] = 0;
     return id;
 }
-static unsigned conditional(unsigned test, unsigned yes, unsigned no) {
+static unsigned convert(unsigned id, unsigned target) {
+    if (!id || type[id] == target) return id;
+    unsigned result = node(CONVERT, target, origin[id]);
+    if (result) arg[result] = id;
+    return result;
+}
+static unsigned call(unsigned at, unsigned fn, unsigned input) {
+    unsigned id = node(CALL, results[fn], at);
+    if (id) {
+        arg[id] = input;
+        right[id] = fn;
+    }
+    return id;
+}
+static unsigned alternatives(unsigned at, unsigned yes, unsigned no) {
     unsigned t = common(type[yes], type[no]);
-    unsigned a = convert(yes, t);
-    unsigned b = convert(no, t);
-    unsigned id = node(SELECT, t, test);
-    right[id] = a;
-    other[id] = b;
+    yes = convert(yes, t);
+    no = convert(no, t);
+    unsigned id = node(SELECT, t, at);
+    if (id) {
+        right[id] = yes;
+        other[id] = no;
+    }
     return id;
 }

@@ -49,6 +49,10 @@ CALLS = {
 }
 
 
+# 63 int literals and 62 additions. Parentheses keep each arm shallow.
+TREE = b"+".join([b"(" + b"+".join([b"1"] * 9) + b")"] * 7)
+
+
 def refusals():
     """Fail after a valid function has already reached private assembly."""
     prefix = b"extern long reference(int);\r\nstatic int prior(void) { return 3; }\r\n"
@@ -62,6 +66,11 @@ def refusals():
                                   ("extra", b"1,2", b",", "too many arguments")):
         source = prefix + main + args + b"); }"
         yield label, source, source.index(bad, len(prefix + main)), why
+    # 127 rows before the implicit argument conversion. Blame its operand,
+    # even with earlier completed functions and a later declaration.
+    source = (prefix.replace(b"reference(int)", b"reference(long)") + main
+              + b"-(-(" + TREE + b"))); }\r\nint later(void);")
+    yield "argument-ir", source, source.index(b"-(-("), "IR limit"
 
 
 def limits():
@@ -77,9 +86,8 @@ def limits():
     declarations = b"".join(b"int f%d(void);\n" % i for i in range(29))
     yield "function limit", declarations + caller, b"int f29(void);\n" + declarations + caller
     # 63 leaves and 62 additions, one CALL and one return conversion.
-    tree = b"+".join([b"(" + b"+".join([b"1"] * 9) + b")"] * 7)
     unit = b"int f(int);long program_main(void){return f(%s);}"
-    yield "IR limit", unit % tree, unit % (b"-" + tree)
+    yield "IR limit", unit % TREE, unit % (b"-" + TREE)
 
     def nested(kind, literal, n):
         return (kind + b" f(" + kind + b");long program_main(void){return "

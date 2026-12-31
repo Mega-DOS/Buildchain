@@ -2,9 +2,9 @@
 // AMD64. Every expression leaves its type's canonical value in RAX.
 // Each live left operand gets a fixed slot, so RSP stays aligned at calls.
 static void symbol(unsigned index, bool log) {
-    unsigned at = names[index];
-    unsigned n = span(at);
-    for (unsigned i = 0; i < n; ++i) put(source[at+i], log);
+    unsigned at = index * 32;
+    unsigned n = spellings[at];
+    for (unsigned i = 0; i < n; ++i) put(spellings[at+1+i], log);
 }
 static void canonical(unsigned t) {
     if (t == CHAR) t = I8;
@@ -43,7 +43,7 @@ static void immediate(unsigned value) {
 static void lower(unsigned id, unsigned live) {
     if (error) return;
     if (depth == DEPTH) {
-        fail(names[current], "expression depth");
+        fail(origin[id], "expression depth");
         return;
     }
     depth += 1;
@@ -65,8 +65,9 @@ static void lower(unsigned id, unsigned live) {
         if (t == BOOL) emit(" movzbq %al, %rax\n");
         else canonical(t);
     } else if (kind == SELECT) {
-        unsigned first = labels;
-        labels += 2;
+        struct translation *u = &unit[0];
+        unsigned first = u->labels;
+        u->labels = first + 2;
         lower(a, live);
         emit(" testq %rax, %rax\n je ");
         label(first);
@@ -96,7 +97,7 @@ static void lower(unsigned id, unsigned live) {
         if (kind == '+') emit(" addq %rcx, %rax\n");
         else if (kind == '-') emit(" subq %rcx, %rax\n");
         else if (kind == '*') emit(" imulq %rcx, %rax\n");
-        else fail(names[current], "unknown IR node");
+        else fail(origin[id], "unknown IR node");
         canonical(t);
     }
     depth = depth - 1;

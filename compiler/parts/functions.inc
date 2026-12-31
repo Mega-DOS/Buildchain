@@ -12,7 +12,7 @@ static void describe(unsigned t) {
     else if (t == U64) report("unsigned long");
 }
 
-static void record_call(unsigned id) {
+static void record_call(unsigned current, unsigned id) {
     unsigned fn = right[id];
     report("source-call ");
     symbol(current, true);
@@ -31,16 +31,17 @@ static void record_call(unsigned id) {
     report("external ");
     symbol(fn, true);
     report(" byte=");
-    decimal(other[id], true);
+    decimal(origin[id], true);
     report(" argument=");
-    if (params[fn]) describe(params[fn]);
+    if (arg[id]) describe(type[arg[id]]);
     else report("none");
     report(" result=");
-    describe(results[fn]);
+    describe(type[id]);
     report("\r\n");
 }
 
-static void generate(unsigned root) {
+static void generate(const struct function_ir *f) {
+    unsigned current = f->symbol;
     // A helper's object carries its own export and no invented entry.
     if (linkage[current] == EXPORTED) {
         emit(".globl ");
@@ -50,15 +51,15 @@ static void generate(unsigned root) {
     // Every binary node can hold at most one pending word. Reserve that
     // conservative bound for the function, plus one slot for its parameter.
     unsigned slots = params[current] ? 1 : 0;
-    for (unsigned i = 1; i <= count; ++i) {
+    for (unsigned i = 1; i <= f->count; ++i) {
         if (op[i] == '+' || op[i] == '-' || op[i] == '*') slots += 1;
-        if (op[i] == CALL) record_call(i);
+        if (op[i] == CALL) record_call(current, i);
     }
     unsigned frame = (slots + 1) / 2 * 16;
     report("function ");
     symbol(current, true);
     report(" expression=");
-    describe(expression_type);
+    describe(f->expression_type);
     report(" frame=");
     decimal(frame, true);
     report(" result=INTEGER argument=");
@@ -77,6 +78,6 @@ static void generate(unsigned root) {
         else canonical(params[current]);
         emit(" movq %rax, -8(%rbp)\n");
     }
-    lower(root, params[current] ? 1 : 0);
+    lower(f->root, params[current] ? 1 : 0);
     emit(" leave\n retq\n");
 }

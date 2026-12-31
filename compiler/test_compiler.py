@@ -29,6 +29,8 @@ class Compiler(BootstrapTools):
         cls.source = cls.work / "cc.c"
         source_parts.write_source(cls.source)
         super().build_tools(flags)
+        subprocess.run([*flags, "-I", cls.work, HERE / "check_ir.c",
+                        "-o", cls.work / "check-ir"], check=True)
 
     def image(self, assembly):
         obj, _ = self.invoke("as", assembly, 128 * 1024)
@@ -61,9 +63,9 @@ class Compiler(BootstrapTools):
 
     def test_compiler_stack_bound_and_nested_input(self):
         assembly, _ = self.invoke("cc", self.source.read_bytes(), 448 * 1024)
-        self.assertEqual(compiler_bound(assembly, 3872), 3872)
+        self.assertEqual(compiler_bound(assembly, 3952), 3952)
         with self.assertRaisesRegex(ValueError, "stack budget"):
-            compiler_bound(assembly, 3871)
+            compiler_bound(assembly, 3951)
         with self.assertRaisesRegex(ValueError, "review"):
             compiler_bound(assembly.replace(b"subq $16", b"subq $32", 1), 16384)
         source = nested_call(DEPTH)
@@ -79,9 +81,9 @@ class Compiler(BootstrapTools):
                     + f"RIP={pc:016x} RFL=0 CPL=3 II=0\nEFER=0000000000000d00\n".encode())
 
         entry, top = 0x40001000, 0x4001b000
-        start, deep, end = sample(entry, top), sample(entry+48, top-3872), sample(entry+5, top)
+        start, deep, end = sample(entry, top), sample(entry+48, top-3952), sample(entry+5, top)
         good = start+deep+end
-        self.assertEqual(read_trace(good, top, 4096)["observed_bytes"], 3872)
+        self.assertEqual(read_trace(good, top, 4096)["observed_bytes"], 3952)
         for bad in (b"", start+end, deep+end, start+deep, good[:-1], good+good,
                     start+sample(entry+TEXT_BYTES, top-8)+end, start+sample(entry+48, top-7)+end,
                     good.replace(b"RAX=0", b"RAX=X"), start+deep+sample(entry+5, top-8),
@@ -123,6 +125,50 @@ class Compiler(BootstrapTools):
         _, short = self.invoke("bootstrap", source, 32768, len(log)-1, 2)
         self.assertEqual(short, log[:-1])
         self.assertEqual(self.invoke("bootstrap", source, 32768), original)
+
+    def test_resolved_call_no_longer_requires_source(self):
+        caller = ordinary.REQUEST + ordinary.CALLER
+        normal, evidence = self.invoke("bootstrap", caller, 32768)
+        observed = subprocess.run([self.work / "check-ir", caller], capture_output=True,
+                                  timeout=10, check=True)
+        self.assertEqual(observed.stdout, normal)
+        self.assertEqual(observed.stderr, evidence[:evidence.index(b"source=")])
+        self.assertIn(b"external helper byte=85 argument=long result=long\r\n", observed.stderr)
+        obj, _ = self.invoke("as", observed.stdout, 4096)
+        self.assertEqual(obj, ordinary.expected_object(ordinary.CALL, RECORD))
+
+    def test_last_spelling_uses_all_31_bytes(self):
+        prefix = b"".join(b"int f%d(void);" % n for n in range(29))
+        imported, exported = b"n"*30 + b"a", b"n"*30 + b"b"
+        prefix += b"long " + imported + b"(void);long "
+        body = b"(void){return " + imported + b"();}"
+        asm, _ = self.invoke("bootstrap", prefix + exported + body, 4096)
+        self.assertIn(b".globl " + exported + b"\n.extern " + imported + b"\n", asm)
+        self.assertIn(b" call " + imported + b"\n", asm)
+        self.assertEqual(self.invoke("bootstrap", prefix + exported + b"x" + body, 4096, 4096, 1),
+                         (b"", b"byte %d - identifier limit\r\n" % len(prefix)))
+
+    def test_success_failure_and_retry_in_one_process(self):
+        caller = ordinary.REQUEST + ordinary.CALLER
+        other = (b"int helper(int x){return x ? x : 7;}\n"
+                 b"long program_main(void){return helper(0);}")
+        undeclared = ordinary.CALLER.split(b"\n", 1)[1]
+        fit, over = next((a, b) for why, a, b in limits() if why == "IR limit")
+        sequence = [(caller, 0), (undeclared, 1), (other, 0), (fit, 0), (over, 1), (fit, 0)]
+        sequence += [(src, 1) for _, src, _, _ in refusals()]
+        sequence += [(other, 0), (caller, 1, 263), (caller, 2, 264, 5), (caller, 0)]
+        # Compare every result and status with an independent fresh invocation.
+        args = [self.work / "check-ir"]
+        output, log = bytearray(), bytearray()
+        for source, status, *room in sequence:
+            capacity = room[0] if room else 32768
+            diagnostics = room[1] if len(room) == 2 else 4096
+            args.extend([f"{capacity},{diagnostics}", source])
+            asm, messages = self.invoke("bootstrap", source, capacity, diagnostics, status)
+            output.extend(asm)
+            log.extend(messages + b"exit %d\n" % status)
+        actual = subprocess.run(args, capture_output=True, timeout=10, check=True)
+        self.assertEqual((actual.stdout, actual.stderr), (output, log))
 
     def test_ir_reclaimed_for_each_function_and_bounded_within_one(self):
         expr = b" + ".join([b"1"]*10)
@@ -244,6 +290,10 @@ class Compiler(BootstrapTools):
                 out, message = self.invoke("bootstrap", refused, 65536, 4096, 1)
                 self.assertFalse(out)
                 self.assertRegex(message, rb"^byte \d+ - " + why.encode() + rb"\r\n$")
+                if why == "IR limit":
+                    self.assertEqual(message, b"byte %d - IR limit\r\n" % refused.rindex(b"f("))
+                if why == "expression depth":
+                    self.assertEqual(message, b"byte %d - expression depth\r\n" % refused.index(b"1"))
                 self.assertEqual(self.invoke("bootstrap", fit, len(asm), len(log)), (asm, log))
 
     def test_ordinary_object_request_and_link(self):

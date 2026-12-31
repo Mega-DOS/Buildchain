@@ -12,9 +12,9 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 PARTS = HERE / "parts"
 OUTPUT = HERE.parent / ".build/compiler/cc.c"
-# Reviewed compiler/cc.c at 94743ce83a9f0bf731bce2671b33a26fcac2fd4c.
-SIZE = 21763
-SHA256 = "a9a98e3f03df0e7919e0156c686ba1d3a3947547fda72ec3c63e494470eed7da"
+# Complete translation unit consumed by the reviewed Stage 0 tools.
+SIZE = 24157
+SHA256 = "fbffe53042939be1d8fe1c5e188471caa3eedc5546e3a68ae4ccad5cb8e8acd0"
 
 
 def read_part(path, limit):

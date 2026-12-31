@@ -1,16 +1,11 @@
 
-// A name is a span in the original input. Only function signatures survive
-// the closing brace. A definition can reuse a prototype's earlier slot,
-// so keep the signature count separate from the function being parsed.
+// The front end compares spans in the original input. Each signature
+// also owns its counted spelling so emission needs no lexer or source.
 static uint64_t names[FUNCTIONS];
+static uint8_t spellings[FUNCTIONS * 32];
 static uint64_t results[FUNCTIONS];
 static uint64_t params[FUNCTIONS];
 static uint64_t linkage[FUNCTIONS];
-static unsigned signatures;
-static unsigned current;
-static unsigned formal;
-static unsigned exports;
-static unsigned expression_type;
 
 static bool reserved(void) {
     static const uint8_t words[] =
@@ -54,8 +49,14 @@ static bool same(unsigned a, unsigned b) {
     return true;
 }
 static unsigned lookup(unsigned at) {
-    for (unsigned i = 1; i <= signatures; ++i) {
+    for (unsigned i = 1; i <= unit[0].signatures; ++i) {
         if (same(names[i], at)) return i;
     }
     return 0;
+}
+static void bind_name(unsigned index, unsigned at) {
+    names[index] = at;
+    unsigned n = span(at);
+    spellings[index*32] = n;
+    for (unsigned i = 0; i < n; ++i) spellings[index*32+1+i] = source[at+i];
 }

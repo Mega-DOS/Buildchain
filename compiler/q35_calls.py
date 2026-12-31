@@ -63,6 +63,14 @@ def boundaries(boot, folder, record):
         record[name] = {"fit": identity(fit), "assembly": identity(asm), "evidence": log.decode(),
                         "refused": identity(refused), "diagnostic": message.decode()}
         drop(boot.port, "FIT", "BAD")
+        if why == "IR limit":
+            # The 128th node converts the call result after consuming '}'.
+            at = refused.rindex(b"f(")
+            require(message == f"byte {at} - IR limit\r\n".encode(), "Wrong return conversion site")
+            retry = translate(boot, folder / "IR-retry", fit, "RETRY")
+            require(retry == (asm, log), "IR retry changed output")
+            record[name]["retry"] = identity(retry[0])
+            drop(boot.port, "RETRY")
 
 
 def external_calls(boot):
