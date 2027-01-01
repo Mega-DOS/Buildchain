@@ -13,6 +13,8 @@ import signal
 import subprocess
 import sys
 
+from charmap_storage import check_capacity
+
 # Keep this independent of compiler IR and of the installed archive index.
 TUI = {"tui_init", "tui_clear", "tui_label", "tui_cursor"}
 FIELD = {"field_begin", "field_edit", "field_finish", "field_insert", "field_next"}
@@ -77,24 +79,6 @@ def check_providers(work, program, trace):
                  for line in trace.splitlines() if ": definition of " in line or ": reference to " in line]
         if sorted(lines) != sorted(expected):
             raise ValueError(f"Unexpected direct link trace: {trace}")
-
-
-def check_capacity(flags, work, providers):
-    # Redirect the init call only. The installed code decides whether it fits.
-    cc = flags[0]
-    caller = work / "charmap.o"
-    options = ["-Wl,--wrap=tui_init"]
-    if sys.platform == "darwin":
-        caller = work / "capacity-client.o"
-        subprocess.run([*flags, "-Dtui_init=__wrap_tui_init", "-c",
-                        work / "charmap.c", "-o", caller], check=True)
-        options = ["-D__real_tui_init=tui_init"]
-    test = work / "capacity"
-    subprocess.run([*flags, *options, caller, work / "glyph_column.o",
-                    Path(__file__).with_name("charmap_capacity.c"), *providers, "-o", test],
-                   check=True)
-    subprocess.run([test], check=True)
-    print("Real client destination: 2000 cells, 1999 refused with frame intact, 2000 reproduced")
 
 
 def bounded_link(command, output, limit, image):

@@ -59,13 +59,54 @@ the driver also checks the linker's definition and reference records in
 one. A separate observed link checks the label arguments before clipping,
 the cursor, all 2,000 cells and the record copies.
 
+## Inspect storage at the first call
+
+The [driver](charmap_storage.py) checks that AMD64 Clang passes
+`&screen, 80, 25, cells, 2000` to `tui_init`. Both globals must be
+private, writable and zero-initialized. Compare `charmap.ll` with
+`shifted.ll` in the evidence directory. Adding one cell leaves the
+argument types intact but displaces the start by 12 bytes. This case
+stops at compilation before any access through the shifted pointer.
+
+| Local object | Bytes | Required type alignment | Observed AMD64 Clang alignment |
+| --- | ---: | ---: | ---: |
+| screen | 32 | 8 | 8 |
+| cells | 24,000 | 4 | 16 |
+
+On Linux, inspect `charmap-amd64.symbols` and `capacity.symbols` for
+the local BSS symbols and sizes in the freestanding object and the
+host test image. The driver uses `readelf` on Linux to match both
+AMD64 object symbols to the same writable, allocated `.bss` section.
+See `charmap-amd64.sections` for the section size and alignment. Both
+objects must be aligned, disjoint and entirely inside that section.
+
+On Linux the [observer](charmap_capacity.c) wraps the original client
+object's import. The driver supplies both symbol offsets from
+`program_main` so the observer can identify the real addresses even
+if the image moves. Darwin uses a separate caller build with just that
+import redirected and checks host IR for sizes omitted by its `nm`.
+
+The observer checks both addresses, alignment, disjoint ranges and the
+dimensions and capacity before reading storage. On first use it checks
+all 24,032 bytes for zero, writes and reads a pattern, restores zero
+and calls the installed library. A dirty last cell, a dirty descriptor
+or initialization through a substitute screen can still produce the
+right glyph. The observer rejects each. It also rejects a substitute
+grid, overlap and a capacity of 2,001.
+
 ## Test both limits
 
-The [capacity fixture](charmap_capacity.c) calls the real client three
-times. It forwards the original 2,000-cell capacity, reduces it to 1,999
-for the second call and restores it for the third. The library must refuse
-the short destination. The client must return −1 with its previous cells
-and screen descriptor intact. The retry must reproduce the frame.
+The driver rejects a private 1,999-cell allocation (23,988 bytes)
+before launching that client. The running observer always uses the
+full 2,000-cell allocation (24,000 bytes).
+
+The driver launches the saved observer twice in fresh processes. Each
+process calls the client three times on the same objects. Only the first
+call starts at zero. The next two must present the saved frame and
+descriptor. On the second call the observer reduces the capacity argument
+to 1,999 while passing the same array to the library. The client must
+return −1 with every byte intact. The third call restores the capacity
+to 2,000 and must reproduce the frame.
 
 On Linux the test also sets the child process file size limit to one
 byte below the measured executable size. A linker can return zero after

@@ -14,6 +14,7 @@ import sys
 from tempfile import mkdtemp
 
 from charmap_link import check_direct
+from charmap_storage import check_amd64
 
 HERE = Path(__file__).resolve().parent
 # Independently expected System V AMD64 integer-class arguments, in order.
@@ -236,6 +237,7 @@ def check(core, work):
         subprocess.run([*amd64, "-S", "-emit-llvm", local, "-o", work / (name + ".ll")], check=True)
     subprocess.run([*amd64, "-S", work / "charmap.c", "-o", work / "charmap.s"], check=True)
     ir = (work / "charmap.ll").read_text()
+    check_amd64(amd64, work, ir)
     calls = re.findall(r"\bcall (.*?) @(\w+)\(([^)]*)\)", ir)
     actual = [(name, result, " ".join(a.split()[0] for a in args.split(", ")))
               for result, name, args in calls]
