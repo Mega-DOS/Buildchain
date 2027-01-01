@@ -79,10 +79,11 @@ in narrow results.
 ## Export a CHARMAP helper
 
 [Buildchain #26](https://github.com/Mega-DOS/Buildchain/issues/26) starts
-with Core's [public TUI header](https://github.com/Mega-DOS/Core/blob/de52aabbdefd973c2805b44f93e44e19fb45323e/executive/include/public/md/executive/tui.h)
-and [second client](https://github.com/Mega-DOS/Core/blob/de52aabbdefd973c2805b44f93e44e19fb45323e/executive/test/tui_second.c).
-For a host reference, build the archive in that Core revision and run
-the [client check](test_charmap.py) from Buildchain.
+with Core's [public TUI header](https://github.com/Mega-DOS/Core/blob/8c8b02a5559bbc1472aa68ae68471d8ff81b5167/executive/include/public/md/executive/tui.h)
+and [second client](https://github.com/Mega-DOS/Core/blob/8c8b02a5559bbc1472aa68ae68471d8ff81b5167/executive/test/tui_second.c).
+Use that revision's [standalone installer](https://github.com/Mega-DOS/Core/blob/8c8b02a5559bbc1472aa68ae68471d8ff81b5167/tui/tools/build.py).
+Run the [client check](test_charmap.py) from Buildchain to compare the
+archive with a [direct link](charmap_link.md) of the required members.
 
 ```sh
 make -C ../Core tui
@@ -772,9 +773,10 @@ calls and definitions with either property. Definitions require names
 for all parameters. Pointer arguments preserve the tag and may add
 `const` to the pointee. Literal zero can supply a null pointer.
 Pointers can serve as conditions. The first four arguments can be
-computed. AS can load R8 only from an immediate, so a fifth argument
-must be a literal from 0 to 2,147,483,647 for an int or long parameter
-of either signedness. CC refuses other cases before emission.
+computed. AS can load R8 only from an immediate. For an int or long
+parameter of either signedness, CC accepts a fifth argument if parsing
+produces a literal node from 0 to 2,147,483,647. This includes record
+layout queries folded to a literal. CC refuses other cases before emission.
 Each definition has an integer result, a final return and optional guarded returns.
 [FILTER](filter.md) adds a limited form of local declaration, fixed byte
 arrays, stores and non-nested loops. The entry is
