@@ -48,13 +48,13 @@ static unsigned atom(void) {
         return 0;
     }
     need('(');
-    if (!results[fn]) fail(at, "unsupported void call");
     uint64_t types = params[fn];
-    if (by_value(types)) fail(at, "unsupported record argument");
+    if (unsupported_record(types, false)) fail(at, "unsupported record argument");
     unsigned input = 0;
     while (types && !error) {
         if (token == ')') { fail(start, "too few arguments"); return 0; }
-        unsigned value = argument(expression(1), types, input);
+        unsigned value = argument((types & 255) > U64 && (types & 255) < 32
+                                  ? pair_literal(types & 255) : expression(1), types, input);
         input = append_argument(input, value);
         types = types >> 8;
         if (types) {
@@ -83,6 +83,11 @@ static unsigned expression(unsigned min) {
     // needs the other's frame at maximum expression depth.
     unsigned a = word("sizeof") || word("alignof") || word("__builtin_offsetof")
                  ? layout_query() : token == '&' ? address_of() : atom();
+    if (!min) {
+        depth = depth - 1;
+        return a;
+    }
+    if (type[a] == NONE) fail(origin[a], "unsupported void call");
     if (!error && token == 128) a = member(a, false);
     while (!error && priority(token) >= min) {
         unsigned kind = token;

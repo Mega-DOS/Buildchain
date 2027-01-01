@@ -90,6 +90,12 @@ static void lower(unsigned id, unsigned live) {
     unsigned b = right[id];
     unsigned t = type[id];
     if (kind == LITERAL) immediate(a);
+    else if (kind == '{') {
+        immediate(b);
+        emit(" shlq $32, %rax\n movq %rax, %rcx\n");
+        immediate(a);
+        emit(" addq %rcx, %rax\n");
+    }
     else if (kind == '&') {
         emit(" leaq ");
         object_label(a);
@@ -186,7 +192,9 @@ static void lower_statements(const struct function_ir *f) {
     struct translation *u = &unit[0];
     unsigned loop = 0;
     for (unsigned i = 1; i <= f->count; ++i) {
-        if (op[i] == '=') {
+        if (op[i] == CALL && type[i] == NONE) {
+            lower(i, f->slots);
+        } else if (op[i] == '=') {
             lower(arg[i], f->slots);
             emit(" movq %rax, ");
             slot(right[i]);

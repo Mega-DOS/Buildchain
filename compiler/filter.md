@@ -165,11 +165,12 @@ the caller 80 and the helper 32, including return addresses and saved
 registers. The raw byte stubs take eight in place of the helper. RSP
 remains 16-byte aligned at each call. The expected instructions use no
 red zone. This is a static bound for FILTER. The separate [compiler
-stack trace](README.md#measure-the-compiler-stack) reaches 4,032 bytes
-in NATIVE. The guest reserves 29 frames for NATIVE, 248 for ordinary AS,
-140 for ordinary LD and eight each for FILTER and the probe. The private
-zero-filled page costs one frame. Named buffers peak at 671,744
-bytes during bootstrap and 184,320 during the ordinary trials.
+stack trace](README.md#measure-the-compiler-stack) checks a 4,032-byte
+bound in NATIVE. The [current compiler image](ir.md#cost) requires
+39 frames. The original FILTER measurements used 29 frames for NATIVE,
+248 for ordinary AS, 140 for ordinary LD and eight each for FILTER and
+the probe. The private zero-filled page costs one frame. Named buffers
+peaked at 671,744 bytes during bootstrap and 184,320 during those trials.
 
 Run both programs on empty input, all 256 values and a 4,099-byte input
 ending with the sample. Check missing grants and a one-byte-short output.

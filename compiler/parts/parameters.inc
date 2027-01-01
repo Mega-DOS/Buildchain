@@ -1,7 +1,7 @@
 
 // Signature bytes run from the low end of params[fn], one per position.
 // NONE terminates the list. Reuse the field type codes for complete tags,
-// pointers and const pointees. A by-value record is declaration-only.
+// pointers and const pointees.
 // Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 static unsigned parameter_type(void) {
     bool qualified = accept("const");
@@ -55,20 +55,49 @@ static uint64_t parameter_list(void) {
     return types;
 }
 
-static bool by_value(uint64_t types) {
+// Only a pair of unsigned int fields is supported by value at a call.
+// These occupy bytes 0..3 and 4..7 of one SysV INTEGER eightbyte.
+static bool unsupported_record(uint64_t types, bool definition) {
     while (types) {
         unsigned t = types & 255;
-        if (t > U64 && t < 32) return true;
+        if (t > U64 && t < 32) {
+            unsigned row = (t - U64 - 1) * 5;
+            unsigned i = records[row+1];
+            if (definition || records[row+2] != i + 6 ||
+                records[i+2] != U32 || records[i+5] != U32) return true;
+        }
         types = types >> 8;
     }
     return false;
 }
 
 static void definition_parameters(unsigned at, uint64_t types) {
-    if (by_value(types)) fail(at, "unsupported record parameter");
+    if (unsupported_record(types, true)) fail(at, "unsupported record parameter");
     for (unsigned i = 1; i <= body[0].parameters; ++i) {
         if (local_names[i] == length) fail(at, "missing parameter name");
     }
+}
+
+// Parse only in a record argument position. Check the exact expected
+// tag, then keep both unsigned words on one typed row.
+static unsigned pair_literal(unsigned t) {
+    unsigned id = node('{', t, start);
+    if (!id) return 0;
+    need('(');
+    keyword("struct");
+    if (token != NAME || !same(records[(t-U64-1)*5], start))
+        fail(start, "incompatible record");
+    need(NAME);
+    need(')');
+    need('{');
+    arg[id] = number;
+    need(NUMBER);
+    need(',');
+    right[id] = number;
+    need(NUMBER);
+    if (token == ',') next();
+    need('}');
+    return id;
 }
 
 // Conversion and list construction run separately at the deepest parser

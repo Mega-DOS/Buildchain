@@ -109,6 +109,27 @@ evaluating argument one. Only then does it populate the remaining
 registers. A nested call can overwrite all volatile registers without
 losing an earlier computed value.
 
+### Pass two unsigned fields
+
+The [parameter checker](parts/parameters.inc) accepts a compound literal
+only at an argument position with a matching complete tag. The record
+must have exactly two `unsigned int` members. The `{` row holds the tag
+type and the byte offset of the opening parenthesis. Its `arg` and
+`right` columns hold the two 32-bit magnitudes directly. Neither column
+names another row. This fits the existing IR and adds no array.
+
+On AMD64 `lower` shifts the zero-extended second word left by 32 bits,
+saves it in RCX and adds the zero-extended first word. The result fills
+one INTEGER slot. In [`clear_grid`](style.py), CC spills this value to
+`-16(%rbp)`, reloads the screen from `-8(%rbp)` into RDI and sets RSI
+from the spill. The call displacement at text byte 55 has a REL32 to
+`tui_clear`. The following instruction loads 73 into RAX.
+
+Calls with result `NONE` are statements. The parser accepts one such
+call followed by a semicolon, and rejects a void result in any value
+position, including another call's arguments. The statement pass lowers
+each void call once in source order.
+
 ## Follow a static address
 
 In the [storage client](storage.py), `odd` occupies byte zero of BSS.
@@ -270,11 +291,22 @@ The separate `tui_init` caller uses 4,149 stream bytes, 711 assembly
 bytes, 361 log bytes, 19 peak IR rows and 48 caller stack bytes. Its
 468-byte object reserves 24,032 bytes of BSS.
 
-NATIVE occupies fifteen code pages, two read-only pages, one initialized
+The [first clear and wrapper](README.md#call-a-void-function) have these
+costs. Caller stack includes the return address and saved RBP. The
+reference executable adds 32 entry bytes and an eight-byte return
+address for the leaf, reaching 72 bytes including the wrapper. Its
+1,024-byte PE requests 16 KiB of stack and costs seven frames.
+
+| Caller | Stream | Assembly | Shared bytes left | Peak IR rows | COFF | Caller stack |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| CHARMAP through `tui_clear` plus test return | 4,138 | 802 | 36,020 | 21 | 492 | 48 |
+| `clear_grid` | 3,770 | 357 | 36,833 | 6 | 255 | 32 |
+
+NATIVE occupies sixteen code pages, two read-only pages, one initialized
 writable page and fourteen zero-filled pages. The 40 KiB array starts
 28 bytes into BSS, so it touches eleven of those pages at exact fit.
 A launch record, four committed stack pages and one leaf table bring
-the launch to 38 physical pages. The guard and PE header have no frame.
+the launch to 39 physical pages. The guard and PE header have no frame.
 The [stack check](README.md#measure-the-compiler-stack) covers the
 compiler's own 4,032-byte bound. The generated programs reserve 16 KiB
 each and use fixed call paths of 208 bytes for eight directories and

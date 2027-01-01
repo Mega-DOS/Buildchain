@@ -20,8 +20,8 @@ import charmap_proof as charmap
 import ordinary
 import source_parts
 from external import CALLS, inspect_call, limits, reference_image, refusals
-from compiler_stack import (DEPTH, IMAGE, TEXT_BYTES, compiler_bound, fixed_bound, fixed_pair,
-                            nested_call, read_trace)
+from compiler_stack import (DEPTH, ENTRY, EXPRESSION, IMAGE, TEXT_BYTES, compiler_bound,
+                            fixed_bound, fixed_pair, nested_call, read_trace)
 import model
 import workspace
 from workspace_host import WorkspaceChecks
@@ -92,13 +92,79 @@ class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
         start, deep, end = sample(entry, top), sample(entry+48, top-4032), sample(entry+5, top)
         good = start+deep+end
         self.assertEqual(read_trace(good, top, 4096)["observed_bytes"], 4032)
-        for bad in (b"", start+end, deep+end, start+deep, good[:-1], good+good,
+        for bad in (b"", start+end, deep+end, start+deep, good[:-1], good+good, start+good,
                     start+sample(entry+TEXT_BYTES, top-8)+end, start+sample(entry+48, top-7)+end,
                     good.replace(b"RAX=0", b"RAX=X"), start+deep+sample(entry+5, top-8),
                     good.replace(b"CPL=3", b"CPL=0"), start+sample(entry+48, top+8)+end,
                     start+sample(entry+48, top-4104)+end, good.replace(b"RSP=", b"XXX=")):
             with self.subTest(data=bad), self.assertRaises(ValueError):
                 read_trace(bad, top, 4096)
+
+    def test_compiler_stack_trace_repeated_call_sample(self):
+        top = 0x40025000
+
+        def sample(pc, sp):
+            return (f"""RAX=0000000000000000 RBX=0000000000000001 RCX=0000000000000002 RDX=0000000000000003
+RSI=0000000000000004 RDI=0000000000000005 RBP=0000000000000006 RSP={sp:016x}
+R8 =0000000000000008 R9 =0000000000000009 R10=000000000000000a R11=000000000000000b
+R12=000000000000000c R13=000000000000000d R14=000000000000000e R15=000000000000000f
+RIP={pc:016x} RFL=00000202 [-------] CPL=3 II=0 A20=1 SMM=0 HLT=0
+ES =0000 0000000000000000 00000000 00000000
+CS =0033 0000000000000000 ffffffff 00affb00 DPL=3 CS64 [-RA]
+SS =002b 0000000000000000 ffffffff 00cff300 DPL=3 DS   [-WA]
+DS =0000 0000000000000000 00000000 00000000
+FS =0000 0000000000000000 00000000 00000000
+GS =0000 0000000000000000 00000000 00000000
+LDT=0000 0000000000000000 00000000 00008200 DPL=0 LDT
+TR =0018 0000000000100000 00000067 00008900 DPL=0 TSS64-avl
+GDT=     0000000000101000 00000037
+IDT=     0000000000102000 00000fff
+CR0=8001003b CR2=0000000000000000 CR3=0000000000103000 CR4=00000668
+DR0=0000000000000000 DR1=0000000000000000 DR2=0000000000000000 DR3=0000000000000000
+DR6=00000000ffff0ff0 DR7=0000000000000400
+CCS=0000000000000000 CCD=0000000000000012 CCO=EFLAGS
+EFER=0000000000000d00
+""").encode()
+
+        start = sample(ENTRY, top)
+        again = start.replace(b"CCD=0000000000000012", b"CCD=123456789abcdef0")
+        body = sample(ENTRY+48, top-8) + sample(EXPRESSION, top-392)
+        end = sample(ENTRY+5, top)
+        for repeats in range(3):
+            data = start + again*repeats + body + end
+            self.assertEqual(read_trace(data, top, 4096),
+                             dict(samples=4+repeats, entry_repeats=repeats, top=top,
+                                  lowest_rsp=top-392, observed_bytes=392, expression_entries=[392]))
+
+        def refuse(data):
+            with self.assertRaises(ValueError):
+                read_trace(data, top, 4096)
+
+        refuse(start + again[:100] + body + end)
+        for bad in (start+again, start+again+end, start+body+again+end, start+again+body+start+end,
+                    start+sample(ENTRY+1, top)+body+end, start+sample(ENTRY+1, top-8)+body+end,
+                    start+sample(ENTRY+48, top)+body+end, start+sample(ENTRY, top+8)+body+end,
+                    start+again+body+end+end, start+again+body+end+start, start+again+body,
+                    start+sample(ENTRY, top-8)+body+end, start+again+body+sample(ENTRY+5, top-8)):
+            refuse(bad)
+        for field in (b"RAX=", b"RBX=", b"RCX=", b"RDX=", b"RSI=", b"RDI=", b"RBP=",
+                      b"R8 =", b"R9 =", b"R10=", b"R11=", b"R12=", b"R13=", b"R14=", b"R15=",
+                      b"RFL=", b"FS =", b"CR3=", b"DR6=", b"CCS=", b"EFER="):
+            with self.subTest(field=field):
+                changed = again.replace(field+b"0", field+b"1")
+                self.assertNotEqual(changed, again)
+                refuse(start+changed+body+end)
+                refuse(start+again+changed+body+end)
+        for old, new in ((b"CCO=EFLAGS", b"CCO=ADDQ"), (b"CCD=0", b"CCD=x"),
+                         (b"CCD=0", b"CCD="), (b"RFL=0", b"RFL="), (b"R11=", b"R10="),
+                         (b"R15=0", b"R15=x"), (b"R8 =", b""), (b"II=0", b"II="),
+                         (b"CCS=", b"CCS=0000000000000000 CCS="), (b"CS =", b"DS =")):
+            with self.subTest(old=old, new=new):
+                bad = start.replace(old, new)
+                self.assertNotEqual(bad, start)
+                refuse(bad+bad+body+end)
+                refuse(bad+again+body+end)
+                refuse(start+bad+body+end)
 
     def test_first_error_has_one_physical_byte_location_and_no_assembly(self):
         prefix = b"long program_main(void) { return "

@@ -15,6 +15,54 @@ from workspace import SPACE
 
 
 class HeaderChecks:
+    def test_hexadecimal_type_and_boundaries(self):
+        for expr, expected in ((b"0xffffffff + 1", 0), (b"0X80000000", 2147483648),
+                               (b"0x00000000DeadBEefU", 3735928559), (b"0xFe - 1", 253),
+                               (b"0x7fffffff < -1", 0), (b"-0x1u", 4294967295)):
+            src = b"long program_main(void){return " + expr + b";}"
+            asm, _ = self.invoke("bootstrap", src, 32768)
+            self.assertEqual(model.run(asm)[0], expected)
+            self.assertIn(b"ret i64 %d" % expected, self.clang_ir(src))
+        for token, reason in ((b"0X", b"expected hex digit"), (b"0x10z", b"invalid integer suffix"),
+                              (b"0xE+1", b"invalid integer suffix"), (b"0x1uu", b"invalid integer suffix"),
+                              (b"0x100000000", b"literal overflow"), (b"010", b"octal literal unsupported")):
+            code = b"long f(void){return " + token + b";}"
+            stream = h.bundle(h.INCLUDE + h.SIMPLE, [(b"a", code)])
+            self.assertEqual(self.invoke("bootstrap", stream, 32768, 4096, 1),
+                             (b"", h.diagnostic(code.index(token), reason, b"a")))
+
+    def test_void_calls_and_unsigned_pairs(self):
+        decl = (b"struct P{unsigned x,y;};void mark(void);void step(int);"
+                b"void put(struct P,int,struct P);long see(struct P);")
+        pair = b"(struct P){0XFFFFFFFFu,2147483648,}"
+        code = (decl + b"long main_loop(long n){long k=n;mark();while(k){step(k);mark();k=k-1;}"
+                b"put(" + pair + b", 2, (struct P){3,4});return see(" + pair + b");}")
+        asm, log = self.invoke("bootstrap", code, 32768)
+        self.assertEqual(asm.count(b".extern mark\n"), 1)
+        self.assertEqual(asm.count(b" call mark\n"), 2)
+        self.assertIn(b"argument=record,int,record result=void", log)
+        self.assertIn(b"movq $-1, %rax\n movl %eax, %eax", asm)
+        self.assertIn(b"movq $-2147483648, %rax\n movl %eax, %eax", asm)
+        self.invoke("as", asm, 16384)
+        # Maximal parse depth still admits the two-word literal.
+        deep = decl + b"long f(void){return " + b"("*23 + b"see(" + pair + b")" + b")"*23 + b";}"
+        self.invoke("bootstrap", deep, 32768)
+        for tail, mark, reason in (
+                (b"return mark();", b"mark", b"unsupported void call"),
+                (b"step(mark());return 0;", b"mark", b"unsupported void call"),
+                (b"if(mark())return 1;return 0;", b"mark", b"unsupported void call"),
+                (b"long v=mark();return v;", b"mark", b"unsupported void call"),
+                (b"mark()+1;return 0;", b"+", b"unexpected token"),
+                (b"step();return 0;", b")", b"too few arguments"),
+                (b"mark(1);return 0;", b"1", b"too many arguments"),
+                (b"send(1,2,3,4," + pair + b");return 0;", b"(struct P)", b"unsupported fifth argument"),
+                (b"bad(0);return 0;", b"bad", b"unsupported record argument")):
+            pre = (decl + b"void send(int,int,int,int,struct P);struct Q{unsigned a;int b;};"
+                   b"void bad(struct Q);long f(void){")
+            self.assertEqual(self.invoke("bootstrap", pre + tail + b"}", 32768, 4096, 1),
+                             (b"", h.diagnostic(len(pre) + tail.index(mark), reason)))
+        self.assertEqual(self.invoke("bootstrap", code, len(asm), len(log)), (asm, log))
+
     def test_storage_capacity_conflicts_and_retry(self):
         main = h.INCLUDE + b"long program_main(void){return !&a15;}"
         good = h.bundle(main, [(b"a", storage.TAGS + storage.objects(16))])

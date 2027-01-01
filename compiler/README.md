@@ -151,7 +151,7 @@ input the compiler needs next. Offsets are zero-based within that file.
 | --- | ---: | --- |
 | Public header | 4,545 | Header byte 300, missing `stddef.h` |
 | Also `stddef.h` | 4,585 | Header byte 320, missing `stdint.h` |
-| Also `stdint.h` | 4,647 | CHARMAP byte 428, `unsupported void call` |
+| Also `stdint.h` | 4,647 | CHARMAP byte 492, `expected identifier` |
 
 The two standard header inputs are **test declarations** for the three
 LP64 names used by this public header. They define `size_t` as unsigned
@@ -159,10 +159,12 @@ long, `int32_t` as int and `uint32_t` as unsigned int. C23 supplies
 `bool`. CC reads all eight structures, three enums and twelve public
 prototypes through `tui_entry`. It returns to CHARMAP, reads the
 `glyph_column` prototype, reserves storage for both the cell array and
-screen, and processes the guarded call to `tui_init`. The next statement
-calls `tui_clear`. CC refuses the void call at its name before trying the
-style compound literal. The client still needs aggregate arguments, string
-and compound literals, local structures and general field access.
+screen, and processes the guarded call to `tui_init`. At byte 428 it
+passes the screen pointer and style to [`tui_clear`](#call-a-void-function).
+At byte 492 the local declaration `int x = glyph_column(3)` starts with
+a type spelling the local parser does not yet accept. The client also
+needs local structures, strings, wider aggregate arguments and general
+field access.
 
 **Input for this experiment.** The monitor supplies just one counted
 stream. Append bytes `1E 48 0A` to the original main file to enable
@@ -355,7 +357,7 @@ the original `tui_init` relocation and caller bytes with the full header.
 
 [CC](parts/storage.inc) accepts a single named object or fixed array per
 file-scope `static struct` declaration. Use an earlier complete tag and
-a positive decimal extent. Omit the initializer or write `= {}` or
+a positive integer literal extent. Omit the initializer or write `= {}` or
 `= {0}`. Matching tentative declarations share storage. One explicit
 definition is allowed. An object cannot share its file-scope identifier
 with a function, typedef or enumerator.
@@ -368,7 +370,7 @@ Only referenced local labels need COFF symbols. LD gives the resulting
 section writable zero-filled memory without adding file payload.
 
 Pass `&screen`, `cells` or `&cells[1999]` to the matching record pointer
-parameter. A subscript must be an in-range decimal literal. CC refuses
+parameter. A subscript must be an in-range integer literal. CC refuses
 `&cells`, whose type would be a pointer to the array. A parameter may
 read or assign one direct `int` or `long` field of either signedness with
 `->`. Supply a valid pointer to a live record. Stores through a const
@@ -401,6 +403,57 @@ A second function receives the pointers in reverse order. Expect
 image, preserve the assembly and executable across twelve refusals, run
 the saved image again and require a byte-identical retry. See
 `headers.storage` and `builds["headers/storage/client"]`.
+
+### Call a void function
+
+CC accepts direct calls to declared void functions as statements.
+The [wrapper](style.py) uses the original public header and the two
+supplied integer headers. Its two colors differ from CHARMAP's.
+
+~~~c
+long clear_grid(struct tui_screen *s) {
+    tui_clear(s, (struct tui_style){0x123456, 0xabcdef});
+    return 73;
+}
+~~~
+
+The first four argument positions can take a compound literal
+of a named structure with exactly two `unsigned int` fields, including
+typedefs for that type. Use the declared tag and two positional integer
+literals, with an optional trailing comma. Each field can use all 32 bits.
+This [one-word argument](ir.md#pass-two-unsigned-fields) occupies one
+integer register. A pointer or a different tag with the same layout fails.
+A void call cannot supply a value.
+
+The lexer accepts `0x` or `0X` and either case of hex digits. A magnitude
+above `INT_MAX` has type `unsigned int` in hexadecimal and `long` in
+decimal. An explicit `u` or `U` selects `unsigned int` in either base.
+Insert whitespace before a plus or minus immediately following a hex
+digit `e` or `E` to keep the operator separate.
+
+From Buildchain on an AMD64 ELF host with linker `--wrap` support, run
+
+~~~sh
+MD_CORE=../Core-cc65 python3 -B compiler/test_style.py --core ../Core
+~~~
+
+The [host test](test_style.py) keeps the original client through the
+first clear and appends a test return. It checks the exact initialized
+screen and cell pointers, ink `0xaabbcc` and paper `0x101020`. The wrapper
+receives a different screen above 4 GiB with the cursor visible. Both calls forward
+to Core's real TUI. Each must hide the cursor and write a space and both
+colors to all 2,000 cells. The test compares CC's assembly with a separate
+C build and exercises pointer truncation, wrong colors and a wrong return.
+
+The [Q35 harness](q35_headers.py) asks guest CC and AS for both callers
+and checks the COFF against the host-tested objects. For the wrapper,
+the existing host reference link supplies an assembly entry and callee.
+The entry reserves 32 bytes and passes their address. The callee expects
+that address in RDI and `0x00abcdef00123456` in RSI. It counts the call
+and leaves −2 in RAX. The wrapper must still return **73**. The harness
+retains the assembly and executable through eight refusals, reruns the
+saved image and compares the retry through the link. See `headers.style`.
+The native TUI library link and full CHARMAP run remain open.
 
 ## Request ordinary program objects
 
@@ -535,18 +588,18 @@ wc -c .build/compiler/cc.c
 shasum -a 256 .build/compiler/cc.c
 ```
 
-The result is 59,848 bytes with SHA-256
-`2aa5d50d1490a238eda4f952916fe5f255d35f6a33b1bc5cd56d33af60720cec`.
-The largest part is 6,916 bytes. The host holds the parts and joined
-bytes together during assembly, 119,696 payload bytes plus metadata and
-interpreter overhead. During file publication the new copy needs 59,848
+The result is 62,368 bytes with SHA-256
+`98b50412a8461c93d33b541033298b533147b4c528b66f97ffeebaf67f72e95f`.
+The largest part is 7,170 bytes. The host holds the parts and joined
+bytes together during assembly, 124,736 payload bytes plus metadata and
+interpreter overhead. During file publication the new copy needs 62,368
 bytes beside any retained output. A streaming implementation can fill the
 destination directly with a bounded copy buffer. On Q35 the host uploads
-the checked stream once. The guest receives one 60 KiB page-rounded
+the checked stream once. The guest receives one 64 KiB page-rounded
 source buffer. This test does not run a guest file collector.
 
-Stage 0 uses 393,582 of 507,904 arena bytes for the source and 333,734
-assembly bytes. AS produces 80,096 bytes and LD produces a 65,024-byte
+Stage 0 uses 413,140 of 507,904 arena bytes for the source and 350,772
+assembly bytes. AS produces 84,193 bytes and LD produces a 68,096-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
 exact instruction stream. The static bound is 4,032 bytes.
 
@@ -656,7 +709,7 @@ the same compiler instance after a failed translation.
 | Structure fields and enum constants | 64 of each per translation |
 | Static record objects including arrays | 16, with 786,432 bytes of BSS including padding |
 | Identifier | 31 bytes |
-| Decimal literal magnitude | 4,294,967,295 |
+| Decimal or hexadecimal literal magnitude | 4,294,967,295 |
 | Distinct function signatures, including the entry | 31 |
 | IR per function, including statement rows | 127 nodes |
 | Parameters per signature | 5 |
@@ -769,8 +822,8 @@ saved frame pointer and the fixed allocation in each prologue. The stream
 entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
-The 58,592-byte code section starts at 0x40001000. The first instruction
-of `expression` is at 0x4000B087. The splice check uses a 32-byte frame
+The 61,877-byte code section starts at 0x40001000. The first instruction
+of `expression` is at 0x4000BB53. The splice check uses a 32-byte frame
 and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
 including its return slot and saved RBP. Its calls from `put` and
 `compile_stream` leave the deepest path unchanged.
@@ -793,6 +846,9 @@ step and accounting for that final refusal path.
 The argument conversion path from `atom` is also bounded by 192 bytes.
 `argument`, `convert`, `node` and `fail` cost 48 + 48 + 64 + 32.
 List construction starts only after conversion returns.
+For a compound literal, `pair_literal` costs 48 bytes. Its tag comparison
+costs another 144 through `same`, `span` and a character test. Its token
+path also costs 144 through `need`, `next`, `trivia` and `peek`.
 The innermost `layout_query` has the same 64-byte frame as `atom`.
 Its `find_tag` and `find_field` calls each cost 48 bytes, like `lookup`
 and `enumerator`. The address and field parsers each cost 64 bytes and
@@ -815,8 +871,8 @@ the compiler's code. Starting with `long f(void);`, the entry returns
 control 392 bytes below the initial stack top. Each nested call arrives
 another 144 bytes lower. The 24th reaches the identifier comparison.
 One more pair of parentheses produces `byte 68 - nesting limit` and no
-usable assembly. Expect 4,000 bytes on that run. It refuses the input before
-the deepest name lookup.
+usable assembly. Expect 3,984 bytes on that run. It reaches `take`, `next`,
+`trivia` and `peek` (144 bytes) before refusing the next expression.
 
 Read `compiler.trace` at the offsets and lengths recorded under
 `compiler_stack.fit` and `compiler_stack.over`. The observer checks the
@@ -825,17 +881,26 @@ reports the lowest RSP seen at translation-block boundaries. The successful
 case must reach the independently computed upper bound. Sampling alone gives
 only a lower bound. Trace lengths and sample counts can vary by run.
 
+`samples` counts every CPU record. `entry_repeats` counts extra samples
+of LD's initial CALL before the first change of PC. The raw bytes, lengths
+and hashes include all of them. Only that CALL and the final INT may have
+RSP at the initial top. For a repeat, both complete AMD64 dumps must agree
+on all registers, flags and other fields. With `CCO=EFLAGS` the observer
+allows only the value of QEMU's internal `CCD` operand to differ. The
+samples alone cannot establish why the PC repeated. A later entry, a
+second exit or a change in the required call depths fails the check.
+
 ### Refuse one page short
 
-Two temporary copies of the same 65,024-byte compiler differ from the
+Two temporary copies of the same 68,096-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
-64 bytes beyond the static bound. This compiler needs 35 frames
+64 bytes beyond the static bound. This compiler needs 36 frames
 including the image, launch record, stack and leaf table. An 8 KiB request
-needs 36. The normal 16 KiB request needs 38.
+needs 37. The normal 16 KiB request needs 39.
 
 Suspend the smaller compiler, hold the remaining physical frames and abort
-it to return exactly 35 frames. The monitor must refuse the 36-frame launch
-without changing buffer or frame ownership. The 35-frame launch then uses
+it to return exactly 36 frames. The monitor must refuse the 37-frame launch
+without changing buffer or frame ownership. The 36-frame launch then uses
 the same input and destinations successfully. Release the held frames and
 retry both the refused compiler and the original NATIVE. Require identical
 assembly and diagnostics, unchanged input and saved output, and a second
@@ -846,7 +911,7 @@ figures in `compiler_stack.pressure` for compiler costs.
 ## Implementation gaps
 
 This is the first working path toward [C23](https://github.com/Mega-DOS/Design/blob/main/docs/adr/0002-restricted-c.md).
-It handles ASCII input, decimal integers with optional unsigned suffix,
+It handles ASCII input, decimal and hexadecimal integers with optional unsigned suffix,
 `true`, `false`, parentheses, unary minus, logical negation, addition, subtraction,
 multiplication, less-than comparisons, conditional expressions and calls
 to earlier helpers.
@@ -858,8 +923,9 @@ Compatible declarations share a
 signature. AS receives one `.extern` per referenced helper. A conflicting
 declaration points to the later name. A missing or extra argument points
 to the closing parenthesis, extra comma or unexpected first argument.
-Only prototypes may return void or take records by value. CC refuses
-calls and definitions with either property. Definitions require names
+Only prototypes may return void or take records by value. Calls support
+[void statements and two-field literals](#call-a-void-function).
+Definitions require names
 for all parameters. Pointer arguments preserve the tag and may add
 `const` to the pointee. Literal zero can supply a null pointer.
 Pointers can serve as conditions. The first four arguments can be
@@ -878,7 +944,7 @@ general address-taking and dereference, pointer arithmetic, more integer ranks
 and literal forms, shifts, division, remainder, comparisons other than `<`,
 bitwise operations, logical conjunction and disjunction,
 general statements and declarations, more arguments, general preprocessing,
-aggregate values, floating point and definitions after an emitted import
+general aggregate values, floating point and definitions after an emitted import
 remain open.
 Diagnostics currently identify the first error by zero-based physical byte
 offset. Broader diagnostic coverage and the later self-build milestones remain

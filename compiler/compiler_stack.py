@@ -9,12 +9,12 @@ import re
 
 DEPTH = 24
 ENTRY = 0x40001000
-EXPRESSION = 0x4000B087
-TEXT_BYTES = 58592
+EXPRESSION = 0x4000BB53
+TEXT_BYTES = 61877
 # The two recursion guards, direct transfers and handwritten stream runtime
 # below are assumptions about these exact CC instructions. Review changes.
-ASSEMBLY = "002e58856c7d05df19b9885bf664b44a671e7010a289ed2c3627c3c0d0287bcf"
-IMAGE = "1f350eb349eb6fc3d37453b51062449a7dfc06c1f95cf16771c16d6de08bb638"
+ASSEMBLY = "0e5f57ac3c2c7f166f4f1abec8983ae1dc695014aae460ea4522e6b649361b85"
+IMAGE = "4a3f05468bc01f872c0a0458c82eb63e29615054f38832e2df929c8c8b57ca7a"
 
 
 def nested_call(levels):
@@ -71,17 +71,47 @@ def compiler_bound(assembly, budget):
     return fixed_bound(functions, budget, runtime)
 
 
+def _entry_state(block):
+    """Require the complete AMD64 CPU dump before comparing two CALL samples."""
+    # read_trace splits just after RAX=. Validate both records, even if the
+    # same field is missing or damaged in both. With CCO=EFLAGS the dump
+    # gives the flags explicitly. Only the internal CCD operand may differ.
+    q = r"[0-9a-f]{16}"
+    d = r"[0-9a-f]{8}"
+    segment = rf"[0-9a-f]{{4}} {q} {d} {d}"
+    layout = (rf"{q} RBX={q} RCX={q} RDX={q}\n"
+              rf"RSI={q} RDI={q} RBP={q} RSP={q}\n"
+              rf"R8 ={q} R9 ={q} R10={q} R11={q}\n"
+              rf"R12={q} R13={q} R14={q} R15={q}\n"
+              rf"RIP={q} RFL={d} \[[D-][O-][S-][Z-][A-][P-][C-]\] "
+              r"CPL=3 II=[01] A20=[01] SMM=[01] HLT=[01]\n"
+              rf"ES ={segment}\n"
+              rf"CS ={segment} DPL=3 CS64 \[[C-][R-][A-]\]\n"
+              rf"SS ={segment} DPL=3 DS +\[[E-][W-][A-]\]\n"
+              rf"DS ={segment}\nFS ={segment}\nGS ={segment}\n"
+              rf"LDT={segment} DPL=[0-3] LDT\nTR ={segment} DPL=[0-3] TSS64-avl\n"
+              rf"GDT= +{q} {d}\nIDT= +{q} {d}\n"
+              rf"CR0={d} CR2={q} CR3={q} CR4={d}\n"
+              rf"DR0={q} DR1={q} DR2={q} DR3={q} ?\nDR6={q} DR7={q}\n"
+              rf"CCS={q} CCD=({q}) CCO=EFLAGS\nEFER={q}")
+    match = re.fullmatch(layout.encode(), block)
+    if not match:
+        raise ValueError("Incomplete or malformed compiler entry sample")
+    return block[:match.start(1)], block[match.end(1):]
+
+
 def read_trace(data, top, reserve):
     """Read QEMU CPU records for one run, from LD's CALL through its INT."""
     if not data.startswith(b"RAX=") or not data.endswith(b"\n"):
         raise ValueError("Missing or truncated CPU trace")
-    low, count = top, 0
+    low, count, repeats = top, 0, 0
+    first = None
     entries = []
     done = False
     for block in data[4:].split(b"\nRAX="):
         stack = re.findall(rb"\bRSP=([0-9a-f]{16})\b", block)
         code = re.findall(rb"(?m)^RIP=([0-9a-f]{16}) .* CPL=3 ", block)
-        if (done or not re.match(rb"[0-9a-f]{16}\b", block)
+        if (done or b"RAX=" in block or not re.match(rb"[0-9a-f]{16}\b", block)
                 or len(stack) != 1 or len(code) != 1 or block.count(b"RIP=") != 1
                 or block.count(b"RSP=") != 1 or block.count(b"EFER=") != 1
                 or not re.search(rb"\nEFER=[0-9a-f]{16}$", block)):
@@ -89,16 +119,29 @@ def read_trace(data, top, reserve):
         pc, sp = int(code[0], 16), int(stack[0], 16)
         if not ENTRY <= pc < ENTRY + TEXT_BYTES or not top-reserve <= sp <= top or sp % 8:
             raise ValueError("Compiler PC or stack outside image")
-        if (pc == ENTRY) != (count == 0) or pc in (ENTRY, ENTRY+5) and sp != top:
+        # Only LD's five-byte CALL and the INT after its return can have
+        # the initial RSP. A PC inside the CALL cannot indicate progress.
+        if (not count and pc != ENTRY) or ENTRY < pc < ENTRY+5:
+            raise ValueError("Wrong compiler entry")
+        if (pc in (ENTRY, ENTRY+5)) != (sp == top):
             raise ValueError("Wrong compiler entry or unbalanced return")
+        # Once any other PC is seen, even an identical sample at the
+        # initial top would be a new entry.
+        if not count:
+            first = block
+        elif pc != ENTRY:
+            first = None
+        elif first is None or _entry_state(block) != _entry_state(first):
+            raise ValueError("Unexpected compiler reentry or changed entry state")
+        else:
+            repeats += 1
         low = min(low, sp)
-        # A timer interrupt may resume the same instruction before it
-        # executes. Count distinct activations in this single nested call.
+        # Count distinct activations in this single nested call.
         if pc == EXPRESSION and (not entries or entries[-1] != top-sp):
             entries.append(top-sp)
         done = pc == ENTRY+5
         count += 1
     if not done or low == top:
         raise ValueError("Incomplete compiler run")
-    return dict(samples=count, top=top, lowest_rsp=low, observed_bytes=top-low,
-                expression_entries=entries)
+    return dict(samples=count, entry_repeats=repeats, top=top, lowest_rsp=low,
+                observed_bytes=top-low, expression_entries=entries)

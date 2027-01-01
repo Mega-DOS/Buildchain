@@ -36,6 +36,10 @@ static unsigned statements(void) {
                 if (ready[i] == 2) ready[i] = 0;
             }
             loop = 0;
+        } else if (token == NAME && !local_index(at) && lookup(at) && !results[lookup(at)]) {
+            // Precedence zero parses a standalone call, never a value.
+            if (!expression(0)) return 0;
+            need(';');
         } else {
             unsigned cell = 0;
             if (!loop && (word("long") || word("unsigned") || (token == NAME && alias_type(at)))) {
@@ -53,8 +57,6 @@ static unsigned statements(void) {
             } else {
                 at = name();
                 unsigned index = local_index(at);
-                if (!index && token == '(' && lookup(at) && !results[lookup(at)])
-                    fail(at, "unsupported void call");
                 if (index && index <= f->parameters && token == 128) {
                     cell = member(load_local(index, at), true);
                     need('=');

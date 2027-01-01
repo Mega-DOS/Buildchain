@@ -7,11 +7,13 @@ import headers as h
 import parameters
 import records
 import storage
+import style
+from external import reference_image
 from q35_calls import translate
-from test.q35.execution.check_compiler import get
+from test.q35.execution.check_compiler import get, put
 from test.q35.execution.check_streams import command
 from test.q35.execution.compiler_output import proof_reply
-from test.q35.execution.toolchain import drop, identity
+from test.q35.execution.toolchain import drop, identity, program_stack
 from test.q35.startup.check_guest import require
 from tools.build.ports import ROOT
 
@@ -74,6 +76,49 @@ def wrapper(boot, folder, entries, source=parameters.WRAPPER):
     return dict(source=identity(stream), s=identity(asm), obj=identity(obj), evidence=log.decode())
 
 
+def style_checks(boot, record):
+    """Use native CC and AS, then the existing external-call reference link."""
+    root = boot.folder / "headers/style"
+    root.mkdir()
+    main, entries = h.public_files(ROOT)
+    port = boot.port
+
+    def assemble(folder, src, dest):
+        stream = h.bundle(src, entries)
+        asm, log = translate(boot, folder, stream, dest)
+        command(port, "create OBJ 16K")
+        command(port, "create LOG 512")
+        boot.run(f"run AS {dest} OBJ LOG")
+        obj = get(port, "OBJ", folder / "unit.obj")
+        require(get(port, "LOG", folder / "AS.log") == b"assembled\r\n", "Wrong clear AS log")
+        style.check_caller(src, log, obj)
+        drop(port, "OBJ", "LOG")
+        return dict(source=identity(stream), s=identity(asm), obj=identity(obj), evidence=log.decode(),
+                    workspace_bytes=len(stream) + len(asm))
+
+    record["prefix"] = assemble(root / "prefix", style.prefix(main), "ASM")
+    drop(port, "ASM")
+    record["wrapper"] = assemble(root / "wrapper", style.WRAPPER, "SAVED")
+    image = reference_image(root / "wrapper", style.ENTRY)
+    record.update(reference=identity(style.ENTRY.encode()), exe=identity(image), refusals={})
+    program_stack(image, record, "clear_grid")
+    put(port, "GOOD", image)
+    boot.run("run GOOD", proof_reply(73))
+    for name, source, expected in style.refusals(entries):
+        _, log = translate(boot, root / name, source, "BAD", expected)
+        record["refusals"][name] = dict(source=identity(source), diagnostic=log.decode())
+        drop(port, "BAD")
+    require(identity(get(port, "SAVED", root / "retained.s")) == record["wrapper"]["s"] and
+            get(port, "GOOD", root / "retained.exe") == image, "Damaged saved clear caller")
+    boot.run("run GOOD", proof_reply(73))
+    retry = assemble(root / "retry", style.WRAPPER, "ASM")
+    require(retry == record["wrapper"] and reference_image(root / "retry", style.ENTRY) == image,
+            "Clear retry changed output")
+    drop(port, "SAVED", "GOOD", "ASM")
+    record.update(exit=73, recovered_exit=73, retry=retry)
+    print("Clear wrapper returned 73 before and after", len(record["refusals"]), "refusals")
+
+
 def header_checks(boot, proof):
     root = boot.folder / "headers"
     record = boot.record["headers"] = dict(inputs="fixture stream")
@@ -111,6 +156,8 @@ def header_checks(boot, proof):
     product = root / "storage/client"
     storage.check_image((product / "unit.exe").read_bytes(), (product / "unit.obj").read_bytes())
     static["wrapper"] = wrapper(boot, "headers/storage", entries, source)
+    record["style"] = {}
+    style_checks(boot, record["style"])
 
     # The reviewed AS predates ordinary objects. Check the unmodified
     # production CC output against the earlier ordinary and FILTER bytes.

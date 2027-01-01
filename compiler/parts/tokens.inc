@@ -46,6 +46,36 @@ static bool letter(unsigned c) {
 }
 static bool digit(unsigned c) { return c >= '0' && c <= '9'; }
 
+static void decimal_digits(void) {
+    while (digit(peek()) && !error) {
+        unsigned d = peek() - '0';
+        if (number > (4294967295u - d) / 10) fail(start, "literal overflow");
+        else number = number * 10 + d;
+        pos += 1;
+    }
+    number_type = number > 2147483647 ? I64 : I32;
+}
+
+static void hexadecimal(void) {
+    pos += 2;
+    bool more = true;
+    while (pos < limit && more && !error) {
+        unsigned c = peek();
+        if (digit(c)) c = c - '0';
+        else if (c >= 'a' && c <= 'f') c = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') c = c - 'A' + 10;
+        else { more = false; continue; }
+        if (number > 268435455) fail(start, "literal overflow");
+        else number = number * 16 + c;
+        pos += 1;
+    }
+    if (pos == start + 2) fail(start, "expected hex digit");
+    // A sign immediately after E belongs to the same preprocessing number.
+    if ((peek() == '+' || peek() == '-') &&
+        (workspace[pos-1] == 'e' || workspace[pos-1] == 'E'))
+        fail(start, "invalid integer suffix");
+    number_type = number > 2147483647 ? U32 : I32;
+}
 
 static void next(void) {
     token = END;
@@ -65,13 +95,9 @@ static void next(void) {
         if (c == '0' && pos + 1 < limit && digit(workspace[pos+1])) {
             fail(start, "octal literal unsupported");
         }
-        while (digit(peek()) && !error) {
-            unsigned d = peek() - '0';
-            if (number > (4294967295u - d) / 10) fail(start, "literal overflow");
-            else number = number * 10 + d;
-            pos += 1;
-        }
-        number_type = number > 2147483647 ? I64 : I32;
+        if (c == '0' && pos + 1 < limit &&
+            (workspace[pos+1] == 'x' || workspace[pos+1] == 'X')) hexadecimal();
+        else decimal_digits();
         if (peek() == 'u' || peek() == 'U') {
             pos += 1;
             number_type = U32;

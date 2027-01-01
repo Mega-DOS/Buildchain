@@ -127,5 +127,5 @@ def public_inputs(core):
     path = entries[0][0]
     for n, name, at in ((1, "stddef", 300), (2, "stdint", 320)):
         yield name, bundle(main, entries[:n]), diagnostic(at, b"missing header", path)
-    # Both storage declarations and the first guarded call are accepted.
-    yield "clear", bundle(main, entries), diagnostic(428, b"unsupported void call")
+    # Through the first clear. Plain int local declarations are next.
+    yield "column", bundle(main, entries), diagnostic(492, b"expected identifier")

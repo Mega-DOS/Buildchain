@@ -1,6 +1,7 @@
 
 static void describe(unsigned t) {
-    if (t == BOOL) report("bool");
+    if (t == NONE) report("void");
+    else if (t == BOOL) report("bool");
     else if (t == CHAR) report("char");
     else if (t == I8) report("signed char");
     else if (t == U8) report("unsigned char");
@@ -15,6 +16,7 @@ static void describe(unsigned t) {
     else if (t == CHAR + 32) report("char *");
     else if (t >= 96) report("const record *");
     else if (t >= 32) report("record *");
+    else report("record");
 }
 
 static void describe_parameters(uint64_t types, bool abi) {
