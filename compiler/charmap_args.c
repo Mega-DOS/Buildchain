@@ -6,6 +6,8 @@
 #include <md/executive/tui.h>
 
 long program_main(void);
+int check_records(struct tui_rect, struct tui_text, struct tui_style, struct tui_cell,
+                  struct tui_screen, const char *, struct tui_cell *);
 extern typeof(tui_label) __real_tui_label;
 extern typeof(tui_cursor) __real_tui_cursor;
 
@@ -56,5 +58,14 @@ int main(void) {
         } else if (cell->scalar != ' ' || cell->style.ink != 0xaabbcc ||
                    cell->style.paper != 0x101020) return 18;
     }
-    return result == 0x250c ? 0 : 19;
+    if (result != 0x250c) return 19;
+
+    // Use unequal extents and a count wider than 32 bits only for the
+    // separate ABI probe. This synthetic span is never read or sent to TUI.
+    struct tui_screen snapshot = *screen;
+    const char *bytes = "abc";
+    return check_records((struct tui_rect){-17, 6, 4, 3},
+                         (struct tui_text){bytes, 0x100000003ULL},
+                         screen->cells[167].style, screen->cells[167], snapshot,
+                         bytes, screen->cells);
 }

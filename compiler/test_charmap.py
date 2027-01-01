@@ -42,13 +42,18 @@ def check_arguments(flags, work, library):
                    check=True)
     helper = work / "glyph_column.o"
 
-    def observe(name, expected):
-        obj = work / (name + ".o")
+    def observe(name, expected, *, retry=False, probe=None):
+        caller = "charmap" if probe else name
+        abi = work / ("charmap_abi-retry.o" if retry else "charmap_abi.o")
+        obj = work / (caller + ".o")
         if redirect:
-            obj = work / (name + "-redirect.o")
-            subprocess.run([*flags, *redirect, "-c", work / (name + ".c"), "-o", obj], check=True)
-        program = work / (name + "-observed")
-        subprocess.run([cc, *wrap_flags, obj, helper, observer, library, "-o", program], check=True)
+            obj = work / (caller + "-redirect.o")
+            if not obj.exists():
+                subprocess.run([*flags, *redirect, "-c", work / (caller + ".c"), "-o", obj],
+                               check=True)
+        program = work / (name + ("-observed-retry" if retry else "-observed"))
+        subprocess.run([cc, *wrap_flags, obj, helper, probe or observer, abi, library, "-o", program],
+                       check=True)
         result = subprocess.run([program])
         if result.returncode != expected:
             raise ValueError(f"{name}: expected observer status {expected}, got {result.returncode}")
@@ -56,6 +61,7 @@ def check_arguments(flags, work, library):
 
     observe("charmap", 0)
     print("Verified e2 94 8c, length 3, rect (7,2,1,1), style 101020/ffe280, cursor (7,2), 2000 cells")
+    print("LP64 record copies passed, rect (-17,6,4,3), count 0x100000003, rendered cell and screen")
     source = (work / "charmap.c").read_text()
     # Change only private test copies. A four-byte count includes the literal's
     # terminating NUL, so even the overcount stays within the source object.
@@ -85,6 +91,67 @@ def check_arguments(flags, work, library):
             subprocess.run([direct], check=True)
             print(f"{name}: ordinary result still passes")
         observe(name, status)
+
+    # Keep the real application unchanged and vary only the extra call.
+    source = (HERE / "charmap_args.c").read_text()
+    for name, old, new, status in (
+            ("copy-rect", "-17, 6, 4, 3", "-17, 6, 3, 4", 20),
+            ("copy-text", "0x100000003ULL", "3", 21),
+            ("copy-style", "cells[167].style,", "cells[166].style,", 22),
+            ("copy-cell", "cells[167], snapshot", "cells[166], snapshot", 23),
+            ("copy-screen", "snapshot = *screen;", "snapshot = *screen; snapshot.cursor_y = 7;", 24)):
+        if source.count(old) != 1:
+            raise ValueError(f"{name}: expected a unique probe edit")
+        src = work / (name + ".c")
+        obj = work / (name + ".o")
+        src.write_text(source.replace(old, new))
+        subprocess.run([*flags, *observer_flags, "-c", src, "-o", obj], check=True)
+        observe(name, status, probe=obj)
+    return observe
+
+
+def check_layout(flags, work, header, program, before):
+    """Reject altered private headers before linking or running incompatible calls."""
+    original = (work / "include" / header).read_text()
+    # The first five keep both size and alignment. Packing just the style
+    # keeps its size and offsets too. Use the existing LP64 assertions for
+    # those six cases and the separate field type checks for the last two.
+    for name, old, new, check, diagnostic in (
+            ("text-order", "const char *bytes; size_t length;", "size_t length; const char *bytes;",
+             "check_charmap", "offsetof(struct tui_text, bytes)"),
+            ("style-order", "ink, paper", "paper, ink",
+             "check_charmap", "offsetof(struct tui_style, ink)"),
+            ("rect-order", "x, y, width, height", "x, y, height, width",
+             "check_charmap", "offsetof(struct tui_rect, width)"),
+            ("cell-order", "uint32_t scalar; struct tui_style style;",
+             "struct tui_style style; uint32_t scalar;",
+             "check_charmap", "offsetof(struct tui_cell, scalar)"),
+            ("screen-order", "int32_t cursor_x, cursor_y;", "int32_t cursor_y, cursor_x;",
+             "check_charmap", "offsetof(struct tui_screen, cursor_x)"),
+            ("style-packed", "struct tui_style {", "struct __attribute__((packed)) tui_style {",
+             "check_charmap", "alignof(struct tui_style)"),
+            ("text-short", "const char *bytes; size_t length;", "const char *bytes; uint32_t length;",
+             "charmap_abi", "tui_text.length"),
+            ("rect-unsigned", "int32_t x, y, width, height", "uint32_t x, y, width, height",
+             "charmap_abi", "tui_rect.x")):
+        if original.count(old) != 1:
+            raise ValueError(f"{name}: expected a unique header edit")
+        folder = work / name
+        changed = folder / header
+        changed.parent.mkdir(parents=True)
+        changed.write_text(original.replace(old, new))
+        trial = folder / (check + ".o")
+        failed = subprocess.run([flags[0], "-I", folder, *flags[1:], "-c",
+                                 work / (check + ".c"), "-o", trial],
+                                text=True, capture_output=True)
+        (folder / "compile.log").write_text(failed.stderr)
+        if (failed.returncode <= 0 or trial.exists() or
+                "static assertion failed" not in failed.stderr or diagnostic not in failed.stderr):
+            raise ValueError(f"{name}: expected layout refusal for {diagnostic}: {failed.stderr}")
+        if program.read_bytes() != before:
+            raise ValueError(f"{name}: changed saved image")
+        subprocess.run([program], check=True)
+        print(f"{name}: refused {diagnostic}, saved CHARMAP unchanged and runnable")
 
 
 def foreign_archive(core, work, cc):
@@ -120,7 +187,7 @@ def check(core, work):
     flags = [cc, "-std=c23", "-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding",
              "-nostdinc", "-isystem", Path(builtins) / "include", "-I", include]
     amd64 = [*flags, "-target", "x86_64-unknown-none-elf", "-mno-red-zone", "-fno-stack-protector"]
-    sources = ["charmap", "glyph_column", "check_charmap", "tui_second"]
+    sources = ["charmap", "glyph_column", "check_charmap", "tui_second", "charmap_abi"]
     for name in sources:
         src = (core / "executive/test" if name == "tui_second" else HERE) / (name + ".c")
         local = work / src.name
@@ -147,8 +214,9 @@ def check(core, work):
     program = work / "charmap"
     subprocess.run([*link, library, "-o", program], check=True)
     subprocess.run([program], check=True)
-    check_arguments(flags, work, library)
     before = program.read_bytes()
+    observe = check_arguments(flags, work, library)
+    check_layout(flags, work, header, program, before)
     # Failed links use a new destination. Keep the working file runnable.
     truncated = work / "truncated.a"
     truncated.write_bytes(library.read_bytes()[:24])
@@ -173,13 +241,22 @@ def check(core, work):
             raise ValueError("Changed saved image")
         subprocess.run([program], check=True)
         print(f"{reason}: refused, saved CHARMAP unchanged and runnable")
-    subprocess.run([*link, library, "-o", work / "retry"], check=True)
+    # Compile both checks again with the unmodified installed header.
+    for name in ("check_charmap", "charmap_abi"):
+        obj = work / (name + "-retry.o")
+        subprocess.run([*flags, "-c", work / (name + ".c"), "-o", obj], check=True)
+        if obj.read_bytes() != (work / (name + ".o")).read_bytes():
+            raise ValueError(f"{name}: changed object on valid retry")
+    observe("charmap", 0, retry=True)
+    subprocess.run([*link[:-1], work / "check_charmap-retry.o", library, "-o", work / "retry"],
+                   check=True)
     subprocess.run([work / "retry"], check=True)
     if program.read_bytes() != before:
         raise ValueError("Retry changed saved image")
-    print("Valid retry passed")
+    print("Valid retry passed with identical LP64 checker objects")
     for path in [include / header, library, foreign, *(work / (name + ".o") for name in sources),
-                 work / "charmap_args.o", program, work / "charmap-observed", work / "retry"]:
+                 work / "charmap_args.o", program, work / "charmap-observed", work / "retry",
+                 work / "charmap-observed-retry"]:
         data = path.read_bytes()
         label = path.relative_to(work) if path.is_relative_to(work) else path
         print(label, len(data), sha256(data).hexdigest())
