@@ -4,7 +4,7 @@
 typedef unsigned char uint8_t;
 typedef unsigned long uint64_t;
 
-enum { SOURCE = 8192, OUTPUT = 32768, NODES = 128, FUNCTIONS = 32, DEPTH = 24 };
+enum { SPACE = 40960, OUTPUT = 32768, NODES = 128, FUNCTIONS = 32, DEPTH = 24 };
 enum { END, NAME, NUMBER };
 enum { NONE, BOOL, CHAR, I8, U8, I16, U16, I32, U32, I64, U64 };
 enum { DEFINED, DECLARED, IMPORTED, EXPORTED };
@@ -24,8 +24,9 @@ struct function_ir {
 };
 static struct function_ir body[1];
 
-static uint8_t source[SOURCE];
-static uint8_t assembly[OUTPUT];
+// Once input ends, stage assembly immediately after its last byte.
+// Offsets into the original source remain valid through translation.
+static uint8_t workspace[SPACE];
 static uint8_t digits[10];
 static unsigned length;
 static unsigned used;
@@ -48,6 +49,11 @@ static void fail(unsigned at, const char *why) {
     }
 }
 
+// Check before adding, even if the sum would wrap an unsigned index.
+static bool fits(unsigned prefix, unsigned count) {
+    return prefix <= SPACE && count <= SPACE - prefix;
+}
+
 static void put(unsigned c, bool log) {
     if (log) {
         if (logged == 4096) fail(length, "evidence limit");
@@ -56,9 +62,10 @@ static void put(unsigned c, bool log) {
             logged += 1;
         }
     } else if (!error) {
-        if (used == OUTPUT) fail(length, "assembly limit");
+        if (used >= OUTPUT) fail(length, "assembly limit");
+        else if (!fits(length, used + 1)) fail(length, "workspace full");
         else {
-            assembly[used] = c;
+            workspace[length+used] = c;
             used += 1;
         }
     }

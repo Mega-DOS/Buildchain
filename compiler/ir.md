@@ -40,8 +40,8 @@ The conversions need no additional instructions.
 
 Run `make test-compiler MD_CORE=../Core-cc65`. The host-only
 [inspection program](check_ir.c) includes the freshly joined source,
-checks both signatures and all six rows, then overwrites the entire
-source buffer before calling `generate`. The [test](test_compiler.py)
+checks both signatures and all six rows, then overwrites just the
+source prefix before calling `generate`. The [test](test_compiler.py)
 compares the assembly and function evidence with a normal translation.
 It also assembles those bytes and compares the whole caller object
 against an independently constructed COFF record.
@@ -122,17 +122,68 @@ private assembly. Both leave an incomplete destination. AS must refuse it.
 
 ## Cost
 
-The six IR columns reserve 4,352 bytes for 128 rows, including the
-sentinel. Each row uses two single-byte tags and four 64-bit words.
-The four signature columns and counted spellings reserve 2,048 bytes.
-The five local columns reserve 360 bytes, including their zero entries.
-Two more function counters take eight bytes. The compiler has
-51,902 bytes of BSS and 48 bytes of initialized writable
-data. Input, assembly and log limits remain 8,192, 32,768 and 4,096 bytes.
-The [stack check](README.md#measure-the-compiler-stack) measures NATIVE
-separately from the stack used by the two arithmetic functions.
+The [seed assembly check](workspace_host.py) accounts for every zero-filled
+object. The 51,902-byte total is unchanged. The initialized translation
+record occupies another 48 bytes, including the role request and padding.
+The following measurements use the unpadded 144-file
+[inventory](README.md#compile-beyond-8-kib).
 
-Building this source uses all eight Stage 0 byte-array entries, including
-the reserved-word table. Thirteen of its sixteen wide-array entries and
-all 32 enum slots are occupied. Check these limits before adding
-storage to the compiler. They apply separately from the seed arena.
+| Storage | Reserved bytes | Live use |
+| --- | ---: | --- |
+| Source and staged assembly together | 40,960 | 11,089 + 22,882 = 33,971 bytes at completion |
+| Diagnostics | 4,096 | 1,664 bytes at delivery |
+| Decimal scratch, length, used, logged, error and bad offset | 34 | Ten digit slots, four counters and one pointer |
+| Lexer | 20 | One token, two offsets, magnitude and type. Spelling borrows the input |
+| Signatures and spellings | 2,048 | 13 of 31 usable rows, 64 bytes per row |
+| Function record and recursion depth | 32 | One 28-byte record and one counter |
+| Local names, base slots, widths, types and readiness | 360 | One local and one value slot, 40 bytes |
+| Typed IR | 4,352 | 64 of 127 usable rows, 2,176 bytes at peak |
+
+The [direct host probe](check_ir.c) checks all twelve directory functions
+before release and the final sum separately. The latter uses 23 rows and
+no local slots. Each IR row uses two byte tags and four 64-bit words.
+Row zero stays reserved in the IR, signature and local tables. The IR peak
+precedes the last assembly byte. Adding those high-water marks would
+overstate simultaneous use. At exact fit the entire 40,960-byte workspace
+is live even though many table slots remain unused.
+
+NATIVE occupies eight code pages, one read-only page, one initialized
+writable page and thirteen zero-filled pages. The 40 KiB array starts
+28 bytes into BSS, so it touches eleven of those pages at exact fit.
+A launch record, four committed stack pages and one leaf table bring
+the launch to 29 physical pages. The guard and PE header have no frame.
+The [stack check](README.md#measure-the-compiler-stack) covers the
+compiler's own 4,032-byte bound. The generated programs reserve 16 KiB
+each and use fixed call paths of 208 bytes for eight directories and
+240 bytes for twelve, including returns and saved frame pointers.
+
+The monitor holds source, tool images, logs and destinations separately.
+For each command the guest observer adds its reservation peak to the
+occupied 4 KiB pages in the monitor's 2 MiB buffer pool. The pool already
+belongs to the monitor image. Do not charge it again against free frames.
+No job commitment or paging service participates. Returning the function
+or stream storage to the compiler leaves the launch charge intact until
+process exit.
+
+| Simultaneous use on Q35 | Process frames | Occupied buffer pages | Total pages |
+| --- | ---: | ---: | ---: |
+| Stage 0 AS building NATIVE | 247 | 164 | 411 |
+| NATIVE compiling 8,191 or 8,192 bytes | 29 | 42 | 71 |
+| NATIVE compiling 8,193 or 11,089 bytes | 29 | 43 | 72 |
+| NATIVE at exact fit | 29 | 45 | 74 |
+| NATIVE refusing the 40,961-byte source with prior products retained | 29 | 63 | 92 |
+| NATIVE retry with prior products retained | 29 | 57 | 86 |
+| AS on the retry | 247 | 56 | 303 |
+| LD on the retry | 138 | 52 | 190 |
+| Running the new program beside the saved one | 8 | 47 | 55 |
+
+The extra page at 8,193 is the monitor's input buffer. The workspace
+exercise peaks at 303 pages during assembly. Building the compiler
+itself separately peaks at 411. The deliberate stack pressure control
+temporarily holds every free frame and is excluded from both figures.
+Each boot returns to 30,360 free frames, zero owned and empty buffers.
+
+Building this source uses seven of eight Stage 0 byte-array entries,
+including the reserved-word table. Thirteen of its sixteen wide-array
+entries and all 32 enum slots are occupied. Check these limits before
+adding storage. They apply separately from the seed arena.

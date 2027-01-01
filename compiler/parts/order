@@ -1,6 +1,6 @@
-streams.inc 2525
-tokens.inc 3131
-names.inc 2227
+streams.inc 2894
+tokens.inc 3146
+names.inc 2245
 integers.inc 851
 nodes.inc 1799
 locals.inc 2322
@@ -8,4 +8,4 @@ statements.inc 2560
 parser.inc 4784
 amd64.inc 4725
 functions.inc 2833
-translate.inc 2915
+translate.inc 2937

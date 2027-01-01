@@ -7,6 +7,8 @@ from struct import pack, unpack_from
 import subprocess
 from typing import NamedTuple
 
+from workspace import SPACE
+
 REFERENCE = Path(__file__).with_name("reference.S")
 
 
@@ -76,7 +78,10 @@ def refusals():
 def limits():
     """Each pair differs by one byte of workspace, signature, node or level."""
     caller = CALLS["i32"].source()
-    yield "source limit", caller.ljust(8192), caller.ljust(8193)
+    # This exact caller emits 347 bytes. A further input byte crowds out
+    # the last assembly byte, well below the separate output ceiling.
+    fit = caller.ljust(SPACE - 347)
+    yield "workspace full", fit, fit + b" "
     # 17 bodies and the caller cost 32,710 assembly bytes. Each wider
     # decimal immediate adds a byte without changing the IR or call graph.
     dense = b"".join(b"static int f%02d(void){return " % i

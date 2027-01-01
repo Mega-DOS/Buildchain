@@ -6,8 +6,10 @@
 [production compiler](https://github.com/Mega-DOS/Buildchain/issues/20).
 The existing [Stage 0 compiler](../experiments/ccstream/README.md) can compile
 the [ordered compiler source](#assemble-the-compiler-source) in one pass. After that build we
-remove Stage 0 CC. The new compiler translates 83 independent programs and
-the existing AS and LD turn each one into a runnable image. Eleven more
+remove Stage 0 CC. The new compiler translates 83 arithmetic programs and
+the existing AS and LD turn each one into a runnable image. The
+[workspace check](#compile-beyond-8-kib) runs additional file inventories
+through the same tools, including an 11,089-byte translation unit. Eleven more
 callers use native AS and a separate [reference link](#call-an-external-helper)
 to test [Buildchain #23](https://github.com/Mega-DOS/Buildchain/issues/23).
 The [CHARMAP helper](#export-a-charmap-helper) exercises the other side
@@ -136,10 +138,15 @@ produces 448 assembly bytes, a 228-byte object and a 1,024-byte
 reference image. A 447-byte destination leaves an incomplete buffer
 that the monitor refuses to save or pass to AS.
 
-The full client still stops at `#include`. The original Core client
-also needs UTF-8 source input. The TUI implementation exceeds the
-8,192-byte source limit. Header processing, data and pointer declarations,
-strings, aggregate layout and multi-argument calls all remain open.
+The full CHARMAP client still stops at `#include`. On the running Core
+revision below, the compiler reads all 10,278 bytes of `tui/lib/tui.c`
+and stops at the first `#include` (byte 260, `expected type`). The same
+diagnostic points to byte 228 in `field.c` and the `#pragma once` at
+287 in the public `tui.h`. The input pass checks ASCII before parsing.
+The unmodified `tui_client.c` and `tui_second.c` therefore fail first at
+UTF-8 bytes 2,049 and 1,690 respectively. Header processing, data and
+pointer declarations, strings, aggregate layout and multi-argument calls
+all remain open.
 The host archive belongs to its host architecture. The
 [counted native link](../experiments/as/README.md#assembling-ordinary-program-objects)
 needs the ordinary program role on every object, including a compatible
@@ -150,9 +157,10 @@ TUI library. A native CHARMAP link and run remain open.
 The Monitor gives CC one source stream and no arguments. To build an
 object for a counted link, start each source at byte zero with the exact
 line `#pragma megados role program`. Use one space between words and end
-the line with LF, CRLF or CR. The request counts toward the 8,192-byte
-input limit. It is private to this compiler experiment. No general
-preprocessing, role list or privileged role is supported.
+the line with LF, CRLF or CR. The request counts toward the shared
+[source and assembly workspace](#compile-beyond-8-kib). The directive
+is private to this compiler experiment. No general preprocessing, role
+list or privileged role is supported.
 
 Save the [two arithmetic inputs](ordinary.py) separately. Here is `A.C`.
 
@@ -272,18 +280,18 @@ wc -c .build/compiler/cc.c
 shasum -a 256 .build/compiler/cc.c
 ```
 
-The result is 30,672 bytes with SHA-256
-`b279fb33f8f9840eb869c99682a383e42d4054f9688790555874d7e7a2e50a45`.
+The result is 31,096 bytes with SHA-256
+`4527a5515be212446e9536d094d1485d3cd276fcb6e7600c199a1bf3b2dad30c`.
 The largest part is 4,784 bytes. The host holds the parts and joined
-bytes together during assembly, 61,344 payload bytes plus metadata and
-interpreter overhead. During file publication the new copy needs 30,672
+bytes together during assembly, 62,192 payload bytes plus metadata and
+interpreter overhead. During file publication the new copy needs 31,096
 bytes beside any retained output. A streaming implementation can fill the
 destination directly with a bounded copy buffer. On Q35 the host uploads
 the checked stream once. The guest receives one 32 KiB page-rounded
 source buffer. This test does not run a guest file collector.
 
-Stage 0 uses 199,706 of 507,904 arena bytes for the source and 169,034
-assembly bytes. AS produces 40,708 bytes and LD produces a 33,792-byte
+Stage 0 uses 201,976 of 507,904 arena bytes for the source and 170,880
+assembly bytes. AS produces 41,117 bytes and LD produces a 34,304-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
 exact instruction stream. The observed peak is 4,032 bytes.
 
@@ -316,12 +324,12 @@ if the matching directories already exist.
 
 ```sh
 git clone --no-checkout https://github.com/Mega-DOS/Core.git ../Core
-git -C ../Core switch --detach de52aabbdefd973c2805b44f93e44e19fb45323e
+git -C ../Core switch --detach c57aa278cbfada926bac4a2d5890c458ca89bc24
 git clone --no-checkout https://github.com/Mega-DOS/Buildchain.git ../Buildchain-reviewed
 git -C ../Buildchain-reviewed switch --detach 9ab82c03c4db6270562156b416c1a30329f31939
 ```
 
-[Set up QEMU and the pinned firmware in the running Core checkout](https://github.com/Mega-DOS/Core/blob/de52aabbdefd973c2805b44f93e44e19fb45323e/docs/test/toolchain.md#run-the-qualification).
+[Set up QEMU and the pinned firmware in the running Core checkout](https://github.com/Mega-DOS/Core/blob/c57aa278cbfada926bac4a2d5890c458ca89bc24/docs/test/toolchain.md#run-the-qualification).
 Use its Apple seed profile with Apple Clang 21.0.0, Zig 0.14.1's LLD 19.1.7
 and QEMU 10.0.12. Put Zig on PATH. If using Core's Python installation of
 Zig, run `export PATH="$PWD/../Core/.build/tools/ziglang:$PATH"`.
@@ -335,7 +343,7 @@ make compiler-q35 CORE=../Core STAGE0=../Buildchain-reviewed
 ```
 
 Repeat the two guest commands with the
-[QEMU 11.2.0 profile](https://github.com/Mega-DOS/Core/blob/de52aabbdefd973c2805b44f93e44e19fb45323e/docs/test/toolchain.md#select-the-emulator).
+[QEMU 11.2.0 profile](https://github.com/Mega-DOS/Core/blob/c57aa278cbfada926bac4a2d5890c458ca89bc24/docs/test/toolchain.md#select-the-emulator).
 Pass the same engine arguments in `TOOLCHAIN_ARGS` for the three-boot
 control and `COMPILER_ARGS` for the compiler run. Compare the `unit.s`,
 `unit.obj` and `unit.exe` files and the recorded results across engines.
@@ -384,7 +392,7 @@ the same compiler instance after a failed translation.
 
 | Resource | Current bound |
 | --- | ---: |
-| Source and assembly | 8,192 and 32,768 bytes |
+| Source plus assembly | 40,960 bytes, at most 32,768 for assembly |
 | Diagnostic and evidence stream staging | 4,096 bytes |
 | Identifier | 31 bytes |
 | Decimal literal magnitude | 4,294,967,295 |
@@ -399,8 +407,9 @@ reserved frames, buffer use, PE stack requests, static call depth in bytes
 for the programs and final recovery. The [compiler stack check](#measure-the-compiler-stack)
 also reads RSP independently during two translations.
 
-The paired [limit tests](external.py) fill source, assembly, signature and
-IR storage, then exceed each by one. Nested calls reach the parser's
+The paired [limit tests](external.py) fill the shared workspace, reach
+the assembly ceiling and fill the signature and IR tables, then exceed
+each bound by one. Nested calls reach the parser's
 24-level limit. A return conversion exercises the separate lowering
 limit. Both run in the guest with a 16 KiB compiler stack. A failed
 translation leaves no assembly bytes. The monitor must refuse to save
@@ -412,6 +421,77 @@ and retry. Q35 interrupts the new compiler, then tests a missing log,
 a short assembly destination and a short diagnostic destination. It
 requires AS to refuse the incomplete buffers, checks the original input and
 last good assembly, then compares a retry byte for byte.
+
+## Compile beyond 8 KiB
+
+[Buildchain #29](https://github.com/Mega-DOS/Buildchain/issues/29) shares
+the former 8 KiB source and 32 KiB assembly arrays. The [reader](parts/translate.inc)
+keeps the complete input at the start of a 40 KiB byte array. The
+[emitter](parts/streams.inc) appends assembly there after EOF. Offsets
+always refer to the original stream. The last successful byte can occupy
+index 40,959. There is no terminator, alignment gap, heap or spill file.
+Every previously fitting pair of lengths still fits.
+
+The compiler maintainer uses **8,192 source bytes** as a trial planning
+target. The [observer](q35_workspace.py) flags a positive difference for
+review after execution. The compiler never consults that target.
+For example, the 11,089-byte input exceeds it by 2,897 bytes and still
+leaves 6,989 bytes in the shared array. Review whether larger projects
+need a different estimate before changing the allocation.
+
+The [generator](workspace.py) sums 12 file sizes per directory. File
+number `i`, starting at zero, contributes `100000 + 4093*i` bytes.
+The expected total is the file count times the mean of the first and
+last sizes. Eight directories give 96 files, twelve give 144. Moving
+the first token with leading spaces puts the final brace at each of
+three adjacent offsets. The larger twelve-directory input has no
+padding. The exact-fit case moves those same tokens again.
+
+| Source bytes | Difference | Assembly | Shared bytes left | Expected exit |
+| ---: | ---: | ---: | ---: | ---: |
+| 8,191 | −1 | 15,262 | 17,507 | 28,264,080 |
+| 8,192 | 0 | 15,262 | 17,506 | 28,264,080 |
+| 8,193 | +1 | 15,262 | 17,505 | 28,264,080 |
+| 11,089 | +2,897 | 22,882 | 6,989 | 56,541,528 |
+| 18,078 | +9,886 | 22,882 | 0 | 56,541,528 |
+
+Run the [host and Q35 commands](#reproduce-the-checks). The host checks
+the constants, calls, Clang result and interpreted assembly. Each Q35
+run checks the direct call graph and stack slots, then uses the reviewed
+AS and LD on the original guest buffers. Equivalent cases must have
+identical assembly, object and executable. The unmarked inputs use the
+seed tools' single-object path. A separate guest translation requests the
+ordinary role and must add exactly the directive. The host checks the
+ordinary two-source link and rejection of legacy objects in both orders.
+A comment with 8 KiB of content and a CRLF before the ordinary caller
+move the reported `helper` call to physical byte 8,283. Changing the
+last brace at byte 8,192, the last directory's literal at 10,800 or the
+call to that directory at 11,072 must identify that exact byte.
+
+**Failure and retry.** A further source byte at exact fit crowds out
+the last staged byte. Expect `byte 18079 - workspace full` and no assembly.
+With 40,961 input bytes the reader stops at byte 40,960. A 22,881-byte
+destination at exact fit receives the incomplete prefix and
+`byte 18078 - output full`. The monitor refuses SAVE and AS on incomplete
+buffers. Keep the earlier assembly and executable alive, compare both
+after the failures, execute the saved program again and rebuild into fresh
+buffers. Require the same assembly, log, object, executable and exit.
+
+The guard checks the prefix before subtraction and the request before
+addition. The assembly ceiling bounds `used + 1`. A counted byte stream
+cannot reach a wrapping cursor. The [host probe](check_ir.c) injects
+`UINT_MAX` directly and verifies that a rejected append leaves the
+cursor and first byte untouched before retry. Both engines also reject
+the decimal literal 4,294,967,296 at its original offset in the last
+directory. See [storage costs](ir.md#cost) for the other live allocations.
+
+Use `workspace` in the report for the target, measured page peak,
+ordinary translation and refusals. Each `builds` key beginning with
+`workspace/` records the source delta, review flag, spare bytes, stack
+and product identities. The `commands` entries give the simultaneous
+charge for each launch. The monitor has no swap service. These
+single-process runs exercise the compiler on one CPU in 128 MiB.
+The interactive editor and background build remain a separate test.
 
 ## Measure the compiler stack
 
@@ -426,6 +506,11 @@ Stage 0 CC. It counts eight bytes for each return address, eight for each
 saved frame pointer and the fixed allocation in each prologue. The stream
 entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
+
+The 29,518-byte code section starts at 0x40001000. The first instruction
+of `expression` is at 0x40004E61. The new `fits` leaf charges 48 bytes,
+including its return slot and saved RBP. Its calls from `put` and
+`compile_stream` leave the deepest path unchanged.
 
 The proof is specific to this ordinary compiler. Both `expression` and
 `lower` increment the shared depth before descending and decrement it
@@ -471,7 +556,7 @@ only a lower bound. Trace lengths and sample counts can vary by run.
 
 ### Refuse one page short
 
-Two temporary copies of the same 33,792-byte compiler differ from the
+Two temporary copies of the same 34,304-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
 64 bytes beyond the measured maximum. This compiler needs 26 frames
 including the image, launch record, stack and leaf table. An 8 KiB request

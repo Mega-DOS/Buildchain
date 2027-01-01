@@ -22,9 +22,11 @@ from external import CALLS, inspect_call, limits, reference_image, refusals
 from compiler_stack import (DEPTH, IMAGE, TEXT_BYTES, compiler_bound, fixed_bound, fixed_pair,
                             nested_call, read_trace)
 import model
+import workspace
+from workspace_host import WorkspaceChecks
 
 
-class Compiler(FilterChecks, BootstrapTools):
+class Compiler(WorkspaceChecks, FilterChecks, BootstrapTools):
     @classmethod
     def build_tools(cls, flags):
         cls.source = cls.work / "cc.c"
@@ -105,7 +107,7 @@ class Compiler(FilterChecks, BootstrapTools):
             (prefix + b"("*24 + b"0" + b")"*24 + b"; }", len(prefix)+24, "nesting limit"),
             (previous + b"long if(void) {return 5;}", len(previous)+5, "expected identifier"),
             (previous + prefix + b"missing; }", len(previous)+len(prefix), "unknown name"),
-            (b" " * 8193, 8192, "source limit"),
+            (b" " * (workspace.SPACE + 1), workspace.SPACE, "workspace full"),
         ]
         for source, at, why in cases:
             with self.subTest(reason=why):
@@ -284,6 +286,8 @@ class Compiler(FilterChecks, BootstrapTools):
             with self.subTest(resource=why):
                 asm, log = self.invoke("bootstrap", fit, 32768)
                 self.assertIn(b".extern ", asm)
+                if why == "workspace full":
+                    self.assertEqual(len(fit) + len(asm), workspace.SPACE)
                 if why == "assembly limit":
                     self.assertEqual(len(asm), 32768)
                 if why == "IR limit":
@@ -306,8 +310,9 @@ class Compiler(FilterChecks, BootstrapTools):
             obj, _ = self.invoke("as", plain, 4096)
             self.assertEqual(obj, ordinary.expected_object(code, b"MD0-SYSV-LP64-NR"))
             legacy[unit] = obj
-            for eol in (b"\n", b"\r\n", b"\r"):
-                source = ordinary.REQUEST[:-1] + eol + unit
+            sources = [ordinary.REQUEST[:-1] + eol + unit for eol in (b"\n", b"\r\n", b"\r")]
+            sources.append(workspace.late_call(ordinary.REQUEST, unit))
+            for source in sources:
                 text, log = self.invoke("bootstrap", source, 32768)
                 self.assertEqual(text, PROGRAM + plain)
                 self.assertIn(b"source=%d assembly=%d " % (len(source), len(text)), log)
@@ -360,17 +365,19 @@ class Compiler(FilterChecks, BootstrapTools):
     def test_ordinary_source_and_assembly_limits_and_retry(self):
         # Charge the source request and its emitted directive independently.
         dense = next(fit for why, fit, _ in limits() if why == "assembly limit")
-        for unit, why in (((ordinary.REQUEST + ordinary.CALLER).ljust(8192), "source"),
-                          (ordinary.REQUEST + dense.replace(b"11+", b"1+", len(PROGRAM)), "assembly")):
+        shared = (ordinary.REQUEST + ordinary.CALLER).ljust(workspace.SPACE - 264)
+        large = ordinary.REQUEST + dense.replace(b"11+", b"1+", len(PROGRAM))
+        for unit, why in ((shared, "workspace full"), (large, "assembly limit")):
             text, log = self.invoke("bootstrap", unit, 32768)
             self.assertTrue(text.startswith(PROGRAM))
-            if why == "assembly":
+            if why == "assembly limit":
                 self.assertEqual(len(text), 32768)
                 over = unit.replace(b"1+", b"11+", 1)
             else:
+                self.assertEqual(len(unit) + len(text), workspace.SPACE)
                 over = unit + b" "
             self.assertEqual(self.invoke("bootstrap", over, 32768, 4096, 1),
-                             (b"", f"byte {min(len(over), 8192)} - {why} limit\r\n".encode()))
+                             (b"", f"byte {len(over)} - {why}\r\n".encode()))
             self.assertEqual(self.invoke("bootstrap", unit, len(text)-1, 4096, 1),
                              (text[:-1], b"byte %d - output full\r\n" % len(unit)))
             self.assertEqual(self.invoke("bootstrap", unit, len(text), len(log)-1, 2),

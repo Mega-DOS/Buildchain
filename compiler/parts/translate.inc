@@ -4,9 +4,9 @@
 static void object_role(void) {
     const char *request = unit[0].request;
     unsigned i = 0;
-    while (request[i] && i < length && source[i] == request[i]) { i += 1; }
+    while (request[i] && i < length && workspace[i] == request[i]) { i += 1; }
     if (i < 7) return;  // No leading #pragma. Keep the legacy stream.
-    if (request[i] || i == length || (source[i] != 10 && source[i] != 13)) {
+    if (request[i] || i == length || (workspace[i] != 10 && workspace[i] != 13)) {
         fail(i, "expected #pragma megados role program");
         return;
     }
@@ -64,9 +64,9 @@ static long compile_stream(void) {
     long c = read_byte();
     while (c >= 0 && !error) {
         if (!c || c > 126 || (c < 32 && (c < 9 || c > 13))) fail(length, "invalid byte");
-        else if (length == SOURCE) fail(length, "source limit");
+        else if (!fits(length, 1)) fail(length, "workspace full");
         else {
-            source[length] = c;
+            workspace[length] = c;
             length += 1;
             c = read_byte();
         }
@@ -75,7 +75,7 @@ static long compile_stream(void) {
     if (!error) translate();
     unsigned i = 0;
     while (!error && i < used) {
-        if (write_byte(assembly[i])) fail(length, "output full");
+        if (write_byte(workspace[length+i])) fail(length, "output full");
         i += 1;
     }
     // A failed translation must not mix partial success records with

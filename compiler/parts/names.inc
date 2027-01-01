@@ -22,7 +22,7 @@ static bool reserved(void) {
         unsigned n = end - begin;
         if (n == pos - start) {
             unsigned i = 0;
-            while (i < n && source[start+i] == words[begin+i]) { i += 1; }
+            while (i < n && workspace[start+i] == words[begin+i]) { i += 1; }
             if (i == n) return true;
         }
         begin = end + 1;
@@ -37,14 +37,14 @@ static unsigned name(void) {
 }
 static unsigned span(unsigned at) {
     unsigned i = at;
-    while (i < length && (letter(source[i]) || digit(source[i]))) { i += 1; }
+    while (i < length && (letter(workspace[i]) || digit(workspace[i]))) { i += 1; }
     return i - at;
 }
 static bool same(unsigned a, unsigned b) {
     unsigned n = span(a);
     if (n != span(b)) return false;
     for (unsigned i = 0; i < n; ++i) {
-        if (source[a+i] != source[b+i]) return false;
+        if (workspace[a+i] != workspace[b+i]) return false;
     }
     return true;
 }
@@ -58,5 +58,5 @@ static void bind_name(unsigned index, unsigned at) {
     names[index] = at;
     unsigned n = span(at);
     spellings[index*32] = n;
-    for (unsigned i = 0; i < n; ++i) spellings[index*32+1+i] = source[at+i];
+    for (unsigned i = 0; i < n; ++i) spellings[index*32+1+i] = workspace[at+i];
 }

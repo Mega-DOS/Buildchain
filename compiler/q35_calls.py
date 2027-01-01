@@ -6,6 +6,7 @@ import re
 
 from external import CALLS, inspect_call, limits, reference_image, refusals
 from q35_stack import compiler_stack
+from workspace import SPACE
 from test.assembly_frames import check_frames
 from test.q35.execution.check_compiler import ERROR, get, put
 from test.q35.execution.check_streams import command
@@ -53,6 +54,8 @@ def boundaries(boot, folder, record):
     for why, fit, refused in limits():
         name = why.replace(" ", "-")
         asm, log = translate(boot, folder / (name + "-fit"), fit, "FIT")
+        if why == "workspace full":
+            require(len(fit) + len(asm) == SPACE, "Shared workspace did not fill")
         if why == "assembly limit":
             require(len(asm) == 32768, "Did not fill assembly workspace")
         if why == "IR limit":

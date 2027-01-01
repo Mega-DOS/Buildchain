@@ -12,6 +12,7 @@ import charmap_proof as charmap
 from external import CALLS, reference_image
 from q35_calls import external_calls, translate
 from q35_stack import trace_options
+from q35_workspace import workspace_checks
 import source_parts
 from test.assembly_frames import check_frames
 from test.q35.execution.check_compiler import ERROR, get, put
@@ -40,7 +41,7 @@ def sources(build, record):
 
 
 def retry(boot, source):
-    """Use the longest legal source so BREAK can reach the compiler in flight."""
+    """Keep the original 8 KiB BREAK and short-write control."""
     port, folder = boot.port, boot.folder / "retry"
     folder.mkdir()
     padded = source.ljust(8192, b" ")
@@ -92,16 +93,17 @@ def retry(boot, source):
     drop(port, "INPUT", "RETRY", "LOG", "ORIGINAL")
 
 
-def proof(boot, name, source, graph, answer, kind):
+def proof(boot, name, source, graph, answer, kind, *, keep=False):
     port, folder = boot.port, boot.folder / name
     folder.mkdir()
     (folder / "source.c").write_bytes(source)
     result = boot.record["builds"][name] = {"source": identity(source)}
     put(port, "SOURCE", source)
+    asm, program = ("SAVED", "GOOD") if keep else ("ASM", "PROGRAM")
     for tool, src, dest, size, suffix in (
-            ("NATIVE", "SOURCE", "ASM", "32K", "s"),
-            ("AS", "ASM", "OBJ", "16K", "obj"),
-            ("LD", "OBJ", "PROGRAM", "16K", "exe")):
+            ("NATIVE", "SOURCE", asm, "32K", "s"),
+            ("AS", asm, "OBJ", "16K", "obj"),
+            ("LD", "OBJ", program, "16K", "exe")):
         command(port, f"create {dest} {size}")
         command(port, "create LOG 4K")
         boot.run(f"run {tool} {src} {dest} LOG")
@@ -125,15 +127,20 @@ def proof(boot, name, source, graph, answer, kind):
             require(log == b"linked\r\n", "Unexpected LD diagnostic")
             check_program(blob, CPUS["x86_64"], name)
             program_stack(blob, result, name)
-        drop(port, src, "LOG")
+        if keep and src == asm:
+            drop(port, "LOG")
+        else:
+            drop(port, src, "LOG")
     if name == "witness":
         drop(port, "NATIVE", "AS", "LD")
         listing = inventory(port, boot.record)
         require(listing.count(b" COMPLETE") == 1 and b"PROGRAM " in listing, "Dirty execution")
         result["before_run"] = listing.decode()
-    boot.run("run PROGRAM", proof_reply(answer))
+    boot.run(f"run {program}", proof_reply(answer))
     result["exit"] = answer
-    drop(port, "PROGRAM")
+    if not keep:
+        drop(port, program)
+    return result
 
 
 def layout_helper(boot):
@@ -211,6 +218,7 @@ def run(machine, disk, folder, images, inputs, record):
         record["arithmetic_cases"] = len(record["builds"]) - 1
         require(record["arithmetic_cases"] == 81, "Missing arithmetic cases")
         print("Arithmetic pairs passed", record["arithmetic_cases"])
+        workspace_checks(boot, proof)
         graph = {b"high": [], b"payload": [], b"receive": [], b"narrow": [],
                  b"program_main": [b"high", b"payload", b"receive", b"payload", b"narrow"]}
         proof(boot, "boundary", boundary, graph, 511255, "long")

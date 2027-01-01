@@ -1,6 +1,7 @@
 // Host-only observation of the joined source. See compiler/README.md.
 // Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <cc.c>  // Generated in this test's private include directory.
@@ -40,7 +41,8 @@ static void check_node(unsigned id, unsigned kind, unsigned result, unsigned at,
 static void parse(const char *caller, unsigned size, unsigned prototypes) {
     assert(strlen(caller) == size);
     length = size;
-    memcpy(source, caller, length);
+    assert(fits(size, 0));
+    memcpy(workspace, caller, length);
     object_role();
     next();
     emit(".text\n");
@@ -99,7 +101,7 @@ static void emit_without_source(unsigned imports) {
     assert(!logged && used == strlen(".role program\n.text\n"));
 
     // Destroy the spelling spans, literals and cursor before lowering.
-    memset(source, '?', sizeof source);
+    memset(workspace, '?', length);
     memset(local_names, 0, sizeof local_names);
     memset(base_slot, 0, sizeof base_slot);
     memset(width, 0, sizeof width);
@@ -109,12 +111,67 @@ static void emit_without_source(unsigned imports) {
     generate(f);
     assert(!error && !depth);
     for (unsigned i = 1; i <= imports; ++i) assert(linkage[i] == IMPORTED);
-    size_t written = fwrite(assembly, 1, used, stdout);
+    size_t written = fwrite(workspace + length, 1, used, stdout);
     size_t reported = fwrite(diagnostics, 1, logged, stderr);
     assert(written == used && reported == logged);
 }
 
+// A real stream cannot hold UINT_MAX bytes. Exercise the production
+// guard directly, including a wrapped sum that would overwrite offset 0.
+static void overflow(void) {
+    assert(fits(4, SPACE - 4) && !fits(4, SPACE - 3));
+    assert(!fits(4, UINT_MAX) && !fits(UINT_MAX, 1));
+    assert(!fits(SPACE + 1, 0));
+    length = UINT_MAX;
+    used = 1;
+    workspace[0] = 'x';
+    put('!', false);
+    assert(error && !strcmp(error, "workspace full") && bad == UINT_MAX);
+    assert(workspace[0] == 'x' && length == UINT_MAX && used == 1);
+    release_translation();
+}
+
+// Inspect the actual lexer spans and live rows just before each release.
+// The final literal in the last directory and its call cross the old cut.
+static void inventory(const char *input_bytes) {
+    assert(strlen(input_bytes) <= SPACE);
+    length = (unsigned)strlen(input_bytes);
+    memcpy(workspace, input_bytes, length);
+    next();
+    emit(".text\n");
+    for (unsigned i = 1; i <= 13; ++i) {
+        function();
+        const struct function_ir *f = &body[0];
+        assert(!error && unit[0].signatures == i && f->symbol == i);
+        if (i <= 12) {
+            assert(f->count == 64 && f->locals == 1 && f->slots == 1);
+            assert(op[60] == LITERAL && op[62] == '+' && op[63] == '=');
+            if (i == 12) {
+                assert(origin[60] > 8192 && arg[60] == 685299);
+                const char *literal = strstr(input_bytes, "685299");
+                assert(literal && origin[60] == (unsigned)(literal - input_bytes));
+            }
+        } else {
+            assert(f->count == 23 && !f->locals && !f->slots && token == END);
+            assert(op[22] == CALL && right[22] == 12 && origin[22] > 8192);
+            const char *call_site = strstr(input_bytes, "directory_11()");
+            assert(call_site && origin[22] == (unsigned)(call_site - input_bytes));
+        }
+        generate(f);
+        assert(!error && !memcmp(workspace, input_bytes, length));
+        release_function();
+        empty_function();
+    }
+    assert(pos == length && used == 22882);
+    assert(fwrite(workspace + length, 1, used, stdout) == used);
+}
+
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "--inventory")) {
+        overflow();
+        inventory(argv[2]);
+        return 0;
+    }
     if (argc == 2) {
         arithmetic(argv[1]);
         emit_without_source(1);
