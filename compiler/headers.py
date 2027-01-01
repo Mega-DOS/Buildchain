@@ -109,7 +109,7 @@ def refusals():
     yield "truncated", tail, diagnostic(len(tail), b"incomplete header")
 
 
-def public_inputs(core):
+def public_files(core):
     """Keep the exact public file. Only these two scalar excerpts are fixtures."""
     main = (HERE / "charmap.c").read_bytes()
     path = b"md/executive/tui.h"
@@ -119,7 +119,13 @@ def public_inputs(core):
         raise ValueError("Recheck CHARMAP and public header positions")
     entries = [(path, public), (b"stddef.h", b"typedef unsigned long size_t;\n"),
                (b"stdint.h", b"typedef int int32_t;\ntypedef unsigned int uint32_t;\n")]
+    return main, entries
+
+
+def public_inputs(core):
+    main, entries = public_files(core)
+    path = entries[0][0]
     for n, name, at, reason in ((1, "stddef", 300, b"missing header"),
                                 (2, "stdint", 320, b"missing header"),
-                                (3, "aggregate", 341, b"unsupported struct")):
+                                (3, "prototype", 986, b"expected type")):
         yield name, bundle(main, entries[:n]), diagnostic(at, reason, path)

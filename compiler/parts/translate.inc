@@ -34,8 +34,9 @@ static void translate(void) {
             next();
         } else if (accept("typedef")) {
             type_alias();
-        } else if (word("struct")) fail(start, "unsupported struct");
-        else function();
+        } else if (accept("struct")) {
+            record_definition();
+        } else function();
         if (!error && f->root) generate(f);
         if (f->count > u->peak) u->peak = f->count;
         release_function();
@@ -68,6 +69,8 @@ static void release_translation(void) {
     headers = 0;
     visits = 0;
     aliases = 0;
+    tags = 0;
+    fields = 0;
     length = 0;
     pos = 0;
     start = 0;

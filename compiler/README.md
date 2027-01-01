@@ -150,16 +150,17 @@ input the compiler needs next. Offsets are zero-based within that file.
 | --- | ---: | --- |
 | Public header | 4,545 | 300, missing `stddef.h` |
 | Also `stddef.h` | 4,585 | 320, missing `stdint.h` |
-| Also `stdint.h` | 4,647 | 341, unsupported `struct tui_text` |
+| Also `stdint.h` | 4,647 | 986, expected type at `struct tui_screen *` |
 
 The two standard header inputs are **test declarations** for the three
 LP64 names used by this public header. They define `size_t` as unsigned
 long, `int32_t` as int and `uint32_t` as unsigned int. C23 supplies
-`bool`. The first structure needs a pointer to const char and a byte
-count. CC stops at the structure keyword, before the pointer at 370.
-Later work includes the other structures, enums and prototypes, static
-storage for the screen and cells, string and compound literals, field
-access and passing aggregates and multiple arguments.
+`bool`. CC reads five structure definitions starting at byte 341.
+The first prototype, `tui_init`, begins at byte 972. Its first parameter
+requires a pointer in a function signature. CC still expects an integer
+type there. The complete client also needs the later enums and prototypes,
+static storage for the screen and cells, string and compound literals,
+field access and passing aggregates and multiple arguments.
 
 **Input for this experiment.** The monitor supplies just one counted
 stream. Append bytes `1E 48 0A` to the original main file to enable
@@ -236,6 +237,49 @@ The host archive belongs to its host architecture. The
 [counted native link](../experiments/as/README.md#assembling-ordinary-program-objects)
 needs the ordinary program role on every object, including a compatible
 TUI library. A native CHARMAP link and run remain open.
+
+### Measure a record
+
+[CC](parts/records.inc) accepts named, nonempty file-scope structures.
+Use integer fields, earlier complete structures and single pointers to
+either, including pointers to the structure being defined. A leading
+`const` qualifies the base type. Each comma-separated declarator owns
+its own `*`. Tags, members of each structure and ordinary names have
+separate namespaces. Forward declarations, pointer expressions, arrays
+in structures and bit fields remain open.
+
+Integer alignment equals width. Pointers use eight bytes and eight-byte
+alignment. Place each field at the next multiple of its alignment and
+round the final size up to the largest alignment. Nested structures
+include their tail padding. Reject a size beyond 4,294,967,295 bytes
+before adding a field or padding. Nesting can reach this limit in
+just fifteen definitions.
+
+The [layout client](records.py) uses the first 972 unmodified bytes of
+the public header through `tui_screen`. Keep this successful prefix
+test separate from the full-header refusal above. The client checks
+text length placement, rectangle height, screen size, alignment and
+cursor placement. It then computes the byte position of cell 167's
+paper colour in CHARMAP's array.
+
+~~~c
+return 167 * sizeof(struct tui_cell) + __builtin_offsetof(struct tui_cell, style)
+       + __builtin_offsetof(struct tui_style, paper);
+~~~
+
+Each cell contains three 32-bit words, with paper last. Expect
+**2,012** bytes, or (167 × 3 + 2) × 4. CC folds each `sizeof`,
+`alignof` and single-member `__builtin_offsetof` query on a named
+structure into an unsigned long literal. The built-in is a compiler
+extension. No standard `offsetof` macro is supplied here.
+
+The [host checks](header_host.py) compare separate declarations with
+Clang, inspect the retained types and exercise the last tag, last field,
+size overflow and maximum parser depth. The [Q35 check](q35_headers.py)
+requires the saved program and its assembly to survive ten refusals.
+It runs the saved program again and compares a fresh build with the
+original. See `headers.records` and `builds["headers/records/client"]`
+for the recovery and costs.
 
 ## Request ordinary program objects
 
@@ -336,6 +380,7 @@ on its published compiler revision.
 | [names](parts/names.inc) | Signature storage, counted spellings, reserved words and lookup |
 | [integers](parts/integers.inc) | LP64 promotions, common type, type spelling and integer typedefs |
 | [nodes](parts/nodes.inc) | Function storage, typed operations, byte locations and conversions |
+| [records](parts/records.inc) | Named structures, member types, checked layout and constant queries |
 | [locals](parts/locals.inc) | Fixed slots, definite assignment and constant byte indices |
 | [statements](parts/statements.inc) | Local declarations, stores, loops and guarded returns |
 | [parser](parts/parser.inc) | Expressions, declarations and definitions |
@@ -351,7 +396,7 @@ duplicates, wrong order, changed bytes, failed writes and retry.
 `make test-compiler` and `make compiler-q35` reconstruct fresh bytes
 themselves. A stale generated file cannot satisfy either command.
 
-A native builder can use the same procedure. Read the 203-byte ASCII
+A native builder can use the same procedure. Read the 220-byte ASCII
 manifest, bounded at 1 KiB. Each LF-terminated line contains a leaf name,
 one space and its decimal byte count. Require unique names and the stated
 lengths. Copy the parts in that order into one new destination. Check each
@@ -366,20 +411,20 @@ wc -c .build/compiler/cc.c
 shasum -a 256 .build/compiler/cc.c
 ```
 
-The result is 38,800 bytes with SHA-256
-`f58f81e7553b8aa33811b56986e23fd581216f107e4ebf603a309ee5dbcc017c`.
+The result is 43,481 bytes with SHA-256
+`a717455847dd9f61ed1d120ec9457f48bb47f9d927529b10d3d0d8c44f015142`.
 The largest part is 5,698 bytes. The host holds the parts and joined
-bytes together during assembly, 77,600 payload bytes plus metadata and
-interpreter overhead. During file publication the new copy needs 38,800
+bytes together during assembly, 86,962 payload bytes plus metadata and
+interpreter overhead. During file publication the new copy needs 43,481
 bytes beside any retained output. A streaming implementation can fill the
 destination directly with a bounded copy buffer. On Q35 the host uploads
-the checked stream once. The guest receives one 40 KiB page-rounded
+the checked stream once. The guest receives one 44 KiB page-rounded
 source buffer. This test does not run a guest file collector.
 
-Stage 0 uses 256,546 of 507,904 arena bytes for the source and 217,746
-assembly bytes. AS produces 52,670 bytes and LD produces a 43,008-byte
+Stage 0 uses 286,461 of 507,904 arena bytes for the source and 242,980
+assembly bytes. AS produces 58,642 bytes and LD produces a 48,128-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
-exact instruction stream. The observed peak is 4,032 bytes.
+exact instruction stream. The static bound is 4,032 bytes.
 
 ### Qualify a deliberate source change
 
@@ -483,6 +528,7 @@ the same compiler instance after a failed translation.
 | Diagnostic and evidence stream staging | 4,096 bytes |
 | Supplied headers | 8, at most 32 visits, 63 bytes per key |
 | Integer typedef names | 16 |
+| Structure tags and fields per translation | 16 tags, 64 fields total |
 | Identifier | 31 bytes |
 | Decimal literal magnitude | 4,294,967,295 |
 | Distinct function signatures, including the entry | 31 |
@@ -585,7 +631,7 @@ The interactive editor and background build remain a separate test.
 ## Measure the compiler stack
 
 The 48-byte measurement above belongs to the generated caller and its
-reference helper. **NATIVE itself reaches 4,032 bytes** on the deep input
+reference helper. **NATIVE itself has a 4,032-byte bound** on the deep input
 below. Its normal executable reserves and commits 16 KiB.
 
 ### Count the frames
@@ -596,8 +642,8 @@ saved frame pointer and the fixed allocation in each prologue. The stream
 entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
-The 37,960-byte code section starts at 0x40001000. The first instruction
-of `expression` is at 0x40006D3C. The splice check uses a 32-byte frame
+The 42,588-byte code section starts at 0x40001000. The first instruction
+of `expression` is at 0x40007EBB. The splice check uses a 32-byte frame
 and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
 including its return slot and saved RBP. Its calls from `put` and
 `compile_stream` leave the deepest path unchanged.
@@ -617,7 +663,10 @@ step and accounting for that final refusal path.
 | `lookup`, `same`, `span` and a character test | 48 + 64 + 48 + 32 |
 | **Total** | **4,032** |
 
-The host accepts this byte budget and refuses 4,031. A separate synthetic
+The innermost `layout_query` has the same 64-byte frame as `atom`.
+Its `find_tag` and `find_field` calls each cost 48 bytes, like `lookup`.
+These paths reach the same bound. The host accepts this byte budget
+and refuses 4,031. A separate synthetic
 caller and leaf fit exactly 16,384 bytes and exceed the budget at 16,400.
 Both cases run in `make test-compiler`. On Q35, Core's independent fixed-frame
 checker also rejects a slot one byte below the allocation. The stack check
@@ -634,27 +683,27 @@ the compiler's code. Starting with `long f(void);`, the entry returns
 control 392 bytes below the initial stack top. Each nested call arrives
 another 144 bytes lower. The 24th reaches the identifier comparison.
 One more pair of parentheses produces `byte 68 - nesting limit` and no
-usable assembly. That run reaches 4,000 bytes. It refuses the input before
+usable assembly. Expect 4,000 bytes on that run. It refuses the input before
 the deepest name lookup.
 
 Read `compiler.trace` at the offsets and lengths recorded under
 `compiler_stack.fit` and `compiler_stack.over`. The observer checks the
 entry and exit RSP, user privilege, bounds and successive call depths. It
 reports the lowest RSP seen at translation-block boundaries. The successful
-case reaches the independently computed upper bound. Sampling alone gives
+case must reach the independently computed upper bound. Sampling alone gives
 only a lower bound. Trace lengths and sample counts can vary by run.
 
 ### Refuse one page short
 
-Two temporary copies of the same 43,008-byte compiler differ from the
+Two temporary copies of the same 48,128-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
-64 bytes beyond the measured maximum. This compiler needs 28 frames
+64 bytes beyond the static bound. This compiler needs 30 frames
 including the image, launch record, stack and leaf table. An 8 KiB request
-needs 29. The normal 16 KiB request needs 31.
+needs 31. The normal 16 KiB request needs 33.
 
 Suspend the smaller compiler, hold the remaining physical frames and abort
-it to return exactly 28 frames. The monitor must refuse the 29-frame launch
-without changing buffer or frame ownership. The 28-frame launch then uses
+it to return exactly 30 frames. The monitor must refuse the 31-frame launch
+without changing buffer or frame ownership. The 30-frame launch then uses
 the same input and destinations successfully. Release the held frames and
 retry both the refused compiler and the original NATIVE. Require identical
 assembly and diagnostics, unchanged input and saved output, and a second
@@ -682,10 +731,10 @@ arrays, stores and non-nested loops. The entry is
 exported from a separate translation.
 
 Everything outside those forms remains implementation work. In particular,
-object pointers, more integer ranks and literal forms, shifts, division,
+pointer expressions, more integer ranks and literal forms, shifts, division,
 remainder, comparisons other than `<`, bitwise and logical operations,
 general statements and declarations, more arguments, general preprocessing,
-aggregates, floating point and definitions after an emitted import
+aggregate values, floating point and definitions after an emitted import
 remain open.
 Diagnostics currently identify the first error by zero-based physical byte
 offset. Broader diagnostic coverage and the later self-build milestones remain

@@ -3,6 +3,7 @@
 See README.md. Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 """
 import headers as h
+import records
 from q35_calls import translate
 from test.q35.execution.check_compiler import get
 from test.q35.execution.compiler_output import proof_reply
@@ -46,6 +47,12 @@ def header_checks(boot, proof):
                      {b"program_main": []}, 7, "int", h.splice_refusals())
     require(seven["static_stack_bytes"] == 16 and seven["peak_nodes"] == 2,
             "Unexpected corrected program cost")
+    record["records"] = {}
+    paper = recovery(boot, proof, "headers/records", record["records"],
+                     h.bundle(records.CLIENT, records.public_prefix(ROOT)),
+                     {b"program_main": []}, records.PAPER, "unsigned long", records.refusals())
+    require(paper["static_stack_bytes"] == 96 and paper["peak_nodes"] == 57,
+            "Unexpected public record client cost")
 
     # The reviewed AS predates ordinary objects. Check the unmodified
     # production CC output against the earlier ordinary and FILTER bytes.

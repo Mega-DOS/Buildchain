@@ -168,7 +168,32 @@ static void inventory(const char *input_bytes) {
     assert(fwrite(workspace + length, 1, used, stdout) == used);
 }
 
+// Layout alone cannot distinguish pointers to const from unqualified ones
+// or a pointer from a long. Check the retained types before release.
+static void record_types(const char *source) {
+    length = (unsigned)strlen(source);
+    assert(fits(length, 0));
+    memcpy(workspace, source, length);
+    index_headers();
+    next();
+    keyword("typedef");
+    type_alias();
+    for (unsigned i = 0; i < 2; ++i) {
+        keyword("struct");
+        record_definition();
+    }
+    assert(!error && token == END && tags == 2 && fields == 9);
+    const unsigned types[] = {CHAR, U16, CHAR+64+32, CHAR+64, U64+1,
+                              BOOL, U64+2+64+32, I64, CHAR};
+    for (unsigned i = 0; i < fields; ++i) assert(records[80 + 3*i + 2] == types[i]);
+    release_translation();
+}
+
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "--records")) {
+        record_types(argv[2]);
+        return 0;
+    }
     if (argc == 3 && !strcmp(argv[1], "--inventory")) {
         overflow();
         inventory(argv[2]);
@@ -194,6 +219,7 @@ int main(int argc, char **argv) {
         assert(!unit[0].signatures && !unit[0].exports && !unit[0].labels && !unit[0].peak);
         assert(!pos && !start && !token && !number && !number_type);
         assert(!file_row && !file_begin && !limit && !line_head && !headers && !visits && !aliases);
+        assert(!tags && !fields);
         assert(!length && !used && !logged && !bad && !error);
     }
     return 0;

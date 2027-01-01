@@ -102,6 +102,11 @@ heap or concurrent entry.
   cursor until EOF. An active header cannot be entered again. Its once
   flag and all typedefs survive the return to the parent. A fresh stream
   starts with empty tables and reinitializes each row before use.
+- The [record table](parts/records.inc) keeps a tag, a range of members,
+  byte size and alignment for each structure. Members retain the name,
+  offset and type, including pointer and base qualification. A query
+  resolves to one `LITERAL` row with type `U64`, the operator's physical
+  byte and the computed value. Lowering needs no tag or member lookup.
 - `body[0]` owns the current signature index, formal parameter location,
   local and slot counts, live IR count, expression type and return root.
   Its six parallel IR columns
@@ -128,8 +133,8 @@ private assembly. Both leave an incomplete destination. AS must refuse it.
 ## Cost
 
 The [seed assembly check](workspace_host.py) accounts for every zero-filled
-object. Supplied headers and integer aliases increase the total from
-51,902 to 52,618 bytes. The initialized translation
+object. Record layout increases the total from 52,618 to 54,802 bytes.
+The initialized translation
 record occupies another 48 bytes, including the role request and padding.
 The following measurements use the unpadded 144-file
 [inventory](README.md#compile-beyond-8-kib).
@@ -143,6 +148,7 @@ The following measurements use the unpadded 144-file
 | File bounds, line position, row, header and visit counts | 24 | Six 32-bit words |
 | File index and saved cursors | 432 | Main row and eight optional headers, six 64-bit words each |
 | Integer typedefs | 260 | One count plus 16 spelling and type pairs |
+| Structure tags and fields | 2,184 | Two counts, 16 five-word tag rows and 64 three-word field rows |
 | Signatures and spellings | 2,048 | 13 of 31 usable rows, 64 bytes per row |
 | Function record and recursion depth | 32 | One 28-byte record and one counter |
 | Local names, base slots, widths, types and readiness | 360 | One local and one value slot, 40 bytes |
@@ -167,11 +173,17 @@ The refused public case uses four file rows, three visits and three
 aliases. All names, separators and header bytes count toward its
 4,647-byte stream.
 
-NATIVE occupies ten code pages, one read-only page, one initialized
-writable page and thirteen zero-filled pages. The 40 KiB array starts
+The [record client](README.md#measure-a-record) uses five tags and
+sixteen fields. Its 1,666-byte input and 1,568-byte assembly leave
+37,726 bytes free. The log occupies 147 bytes. Peak IR is 57 rows.
+The object occupies 544 bytes and the executable 1,024 bytes. The entry's
+80-byte frame, return address and saved RBP cost 96 bytes.
+
+NATIVE occupies eleven code pages, one read-only page, one initialized
+writable page and fourteen zero-filled pages. The 40 KiB array starts
 28 bytes into BSS, so it touches eleven of those pages at exact fit.
 A launch record, four committed stack pages and one leaf table bring
-the launch to 31 physical pages. The guard and PE header have no frame.
+the launch to 33 physical pages. The guard and PE header have no frame.
 The [stack check](README.md#measure-the-compiler-stack) covers the
 compiler's own 4,032-byte bound. The generated programs reserve 16 KiB
 each and use fixed call paths of 208 bytes for eight directories and
@@ -185,7 +197,10 @@ No job commitment or paging service participates. Returning the function
 or stream storage to the compiler leaves the launch charge intact until
 process exit.
 
-| Simultaneous use on Q35 | Process frames | Occupied buffer pages | Total pages |
+These Q35 measurements cover the [previous header compiler](https://github.com/Mega-DOS/Buildchain/commit/81e5f74962bfd86f3ac1877b03719457f6e79404).
+Use each new run's command records for the larger image and input.
+
+| Previous simultaneous use on Q35 | Process frames | Occupied buffer pages | Total pages |
 | --- | ---: | ---: | ---: |
 | Stage 0 CC building NATIVE | 204 | 142 | 346 |
 | Stage 0 AS building NATIVE | 247 | 164 | 411 |
@@ -209,7 +224,7 @@ itself separately peaks at 411. The deliberate stack pressure control
 temporarily holds every free frame and is excluded from both figures.
 Each boot returns to 30,360 free frames, zero owned and empty buffers.
 
-Building this source uses seven of eight Stage 0 byte-array entries,
-including the reserved-word table. Fifteen of its sixteen wide-array
+Building the current source uses seven of eight Stage 0 byte-array entries,
+including the reserved-word table. All sixteen wide-array
 entries and all 32 enum slots are occupied. Check these limits before
 adding storage. They apply separately from the seed arena.

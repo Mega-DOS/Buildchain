@@ -23,6 +23,7 @@ class WorkspaceChecks:
                 (b"file_begin limit line_head file_row headers visits", 24),
                 (b"files", 432),
                 (b"type_names aliases", 260),
+                (b"records tags fields", 2184),
                 (b"names spellings results params linkage", 2048),
                 (b"body depth", 32),
                 (b"op type origin arg right other", 4352),

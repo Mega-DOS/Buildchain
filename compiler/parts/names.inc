@@ -14,7 +14,7 @@ static bool reserved(void) {
         "return short signed sizeof static static_assert struct switch thread_local true typedef "
         "typeof typeof_unqual union unsigned void volatile while _Alignas _Alignof _Atomic "
         "_BitInt _Bool _Complex _Decimal32 _Decimal64 _Decimal128 _Generic _Imaginary "
-        "_Noreturn _Static_assert _Thread_local ";
+        "_Noreturn _Static_assert _Thread_local __builtin_offsetof ";
     unsigned begin = 0;
     while (begin < sizeof words - 1) {
         unsigned end = begin;

@@ -58,7 +58,10 @@ static unsigned expression(unsigned min) {
     if (depth == DEPTH) fail(start, "nesting limit");
     if (error) return 0;
     depth += 1;
-    unsigned a = atom();
+    // Keep nonrecursive layout queries alongside atom, so neither
+    // needs the other's frame at maximum expression depth.
+    unsigned a = word("sizeof") || word("alignof") || word("__builtin_offsetof")
+                 ? layout_query() : atom();
     while (!error && priority(token) >= min) {
         unsigned kind = token;
         unsigned at = start;

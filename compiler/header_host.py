@@ -8,10 +8,67 @@ from bootstrap_test import builder
 import headers as h
 import model
 import ordinary
+import records
 from workspace import SPACE
 
 
 class HeaderChecks:
+    def test_record_layout_matches_lp64(self):
+        # Deliberately share a tag, field and typedef spelling. The two
+        # fields in "const char *text, flag" have different alignments.
+        declarations = (b"typedef unsigned short pair;"
+                        b"struct pair {char c; pair pair;};"
+                        b"struct note {const char *text, flag; struct pair pair; "
+                        b"bool visible; const struct note *next; long value; char tail;};")
+        for query, answer in (
+                (b"sizeof(struct pair)", 4), (b"alignof(struct pair)", 2),
+                (b"__builtin_offsetof(struct pair, pair)", 2),
+                (b"sizeof(struct note)", 40), (b"alignof(struct note)", 8),
+                (b"__builtin_offsetof(struct note, text)", 0),
+                (b"__builtin_offsetof(struct note, flag)", 8),
+                (b"__builtin_offsetof(struct note, pair)", 10),
+                (b"__builtin_offsetof(struct note, visible)", 14),
+                (b"__builtin_offsetof(struct note, next)", 16),
+                (b"__builtin_offsetof(struct note, value)", 24),
+                (b"__builtin_offsetof(struct note, tail)", 32)):
+            with self.subTest(query=query):
+                source = declarations + b"long program_main(void){return " + query + b";}"
+                asm, log = self.invoke("bootstrap", source, 32768)
+                self.assertIn(b"expression=unsigned long ", log)
+                self.assertEqual(model.run(asm)[0], answer)
+                self.assertIn(b"ret i64 %d\n" % answer, self.clang_ir(source))
+        subprocess.run([self.work / "check-ir", "--records", declarations], check=True)
+
+    def test_record_limits_and_recovery(self):
+        # One tag and four members per level. At level 13 even a short
+        # declaration represents 2 GiB. Check widening past INT_MAX.
+        chain = b"struct s0 {long a,b,c,d;};" + b"".join(
+            b"struct s%d {struct s%d a,b,c,d;};" % (n, n-1) for n in range(1, 14))
+        big = chain + b"long program_main(void){return sizeof(struct s13);}"
+        self.assertEqual(model.run(self.invoke("bootstrap", big, 32768)[0])[0], 1 << 31)
+        full = b"".join(b"struct s%d {int a,b,c,d;};" % i for i in range(16))
+        end = b"long program_main(void){return __builtin_offsetof(struct s15,d);}"
+        good = h.bundle(h.INCLUDE + end, [(b"a", full)])
+        self.assertEqual(model.run(self.invoke("bootstrap", good, 32768)[0])[0], 12)
+        bad = list(records.refusals())
+        for name, data, mark, why in (
+                ("tags", full + b"struct extra {int a;};", b"extra", b"tag limit"),
+                ("fields", full[:-2] + b"int extra;};", b"extra", b"field limit"),
+                ("size", chain + b"struct huge {struct s13 a,extra;};", b"extra", b"record size limit")):
+            bad.append((name, data, h.diagnostic(data.index(mark), why)))
+        self.check_header_retry(good, bad)
+
+    def test_record_query_at_maximum_depth(self):
+        prefix = b"struct A {char x; int y;}; long program_main(void){return "
+        query = b"__builtin_offsetof(struct A,y)"
+        for n in (23, 24):
+            source = prefix + b"("*n + query + b")"*n + b";}"
+            if n == 23:
+                self.assertEqual(model.run(self.invoke("bootstrap", source, 32768)[0])[0], 4)
+            else:
+                self.assertEqual(self.invoke("bootstrap", source, 32768, 4096, 1),
+                                 (b"", h.diagnostic(source.index(query), b"nesting limit")))
+
     def test_headers_continued_comment_reference(self):
         # Clang and CC receive the same original files. Only Clang can
         # join the physical lines, so CC must reject the first input.
@@ -81,11 +138,12 @@ class HeaderChecks:
                 self.assertEqual(self.invoke("bootstrap", bad, 32768, 4096, 1), (b"", expected))
                 args.extend(["32768,4096", bad])
                 messages += expected + b"exit 1\n"
-        args.extend([f"{len(asm)},{len(log)}", stream])
+        args.extend([f"{len(asm)-1},4096", stream, f"{len(asm)},{len(log)}", stream])
+        messages += h.diagnostic(len(stream), b"output full") + b"exit 1\n"
         seen = subprocess.run(args, capture_output=True, timeout=10, check=True)
         self.assertEqual(seen.stderr, messages + log + b"exit 0\n")
-        self.assertEqual(seen.stdout, asm*2)
-        self.assertEqual(self.image(seen.stdout[len(asm):]), image)
+        self.assertEqual(seen.stdout, asm + asm[:-1] + asm)
+        self.assertEqual(self.image(seen.stdout[-len(asm):]), image)
         for stop in (stream.index(b"\x1e"), len(stream)-1, len(stream)):
             self.assertEqual(self.invoke("bootstrap", stream, 32768, 4096, 1, stop),
                              (b"", h.diagnostic(stop, b"read failed")))
