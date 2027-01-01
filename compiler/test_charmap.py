@@ -112,9 +112,59 @@ def check_arguments(flags, work, library):
     return observe
 
 
+def refuse_header(flags, work, header, name, old, new, check, diagnostic):
+    original = (work / "include" / header).read_text()
+    if original.count(old) != 1:
+        raise ValueError(f"{name}: expected a unique header edit")
+    folder = work / name
+    changed = folder / header
+    changed.parent.mkdir(parents=True)
+    changed.write_text(original.replace(old, new))
+    trial = folder / (check + ".o")
+    failed = subprocess.run([flags[0], "-I", folder, *flags[1:], "-c",
+                             work / (check + ".c"), "-o", trial],
+                            text=True, capture_output=True)
+    (folder / "compile.log").write_text(failed.stderr)
+    if (failed.returncode <= 0 or trial.exists() or
+            "static assertion failed" not in failed.stderr or diagnostic not in failed.stderr):
+        raise ValueError(f"{name}: expected layout refusal for {diagnostic}: {failed.stderr}")
+
+
+def check_interface(flags, amd64, work, header):
+    """Check the public declarations before building any client."""
+    source = work / "charmap_interface.c"
+    shutil.copyfile(HERE / source.name, source)
+    for target, options in (("host", flags), ("amd64", amd64)):
+        valid = [*options, "-fsyntax-only", source]
+        subprocess.run(valid, check=True)
+        for name, old, new, diagnostic in (
+                ("focus", "TUI_LIST, TUI_MENU", "TUI_MENU, TUI_LIST", "TUI_LIST"),
+                ("key", "TUI_F10, TUI_F11", "TUI_F11, TUI_F10", "TUI_F10"),
+                ("result", "TUI_ACCEPT, TUI_CANCEL", "TUI_CANCEL, TUI_ACCEPT", "TUI_ACCEPT"),
+                ("signed", "TUI_MENU, TUI_FIELD }", "TUI_MENU, TUI_FIELD, TUI_NEGATIVE = -1 }",
+                 "tui_focus representation"),
+                ("packed", "enum tui_key {", "enum __attribute__((packed)) tui_key {",
+                 "tui_key representation"),
+                ("labels", "const struct tui_text *labels", "struct tui_text *labels",
+                 "tui_items.labels"),
+                ("rows", "int32_t page_rows;", "uint32_t page_rows;", "tui_controls.page_rows"),
+                ("order", "focus, previous;", "previous, focus;", "tui_controls.focus"),
+                ("integer", "enum tui_key key;", "uint32_t key;", "tui_event.key"),
+                ("text", "struct tui_text text;", "struct tui_items text;", "tui_event.text"),
+                ("capacity", "char *scratch, size_t capacity", "char *scratch, long capacity",
+                 "tui_open"),
+                ("return", "enum tui_result tui_input", "uint32_t tui_input", "tui_input"),
+                ("const", "tui_entry(struct tui_screen *, struct tui_rect, const",
+                 "tui_entry(struct tui_screen *, struct tui_rect,", "tui_entry")):
+            refuse_header(options, work, header, f"{target}-{name}", old, new,
+                          "charmap_interface", ": " + diagnostic)
+            print(f"{target}-{name}: refused {diagnostic}")
+        subprocess.run(valid, check=True)
+        print(f"{target}: installed TUI enums, layouts and prototypes passed again")
+
+
 def check_layout(flags, work, header, program, before):
     """Reject altered private headers before linking or running incompatible calls."""
-    original = (work / "include" / header).read_text()
     # The first five keep both size and alignment. Packing just the style
     # keeps its size and offsets too. Use the existing LP64 assertions for
     # those six cases and the separate field type checks for the last two.
@@ -136,20 +186,7 @@ def check_layout(flags, work, header, program, before):
              "charmap_abi", "tui_text.length"),
             ("rect-unsigned", "int32_t x, y, width, height", "uint32_t x, y, width, height",
              "charmap_abi", "tui_rect.x")):
-        if original.count(old) != 1:
-            raise ValueError(f"{name}: expected a unique header edit")
-        folder = work / name
-        changed = folder / header
-        changed.parent.mkdir(parents=True)
-        changed.write_text(original.replace(old, new))
-        trial = folder / (check + ".o")
-        failed = subprocess.run([flags[0], "-I", folder, *flags[1:], "-c",
-                                 work / (check + ".c"), "-o", trial],
-                                text=True, capture_output=True)
-        (folder / "compile.log").write_text(failed.stderr)
-        if (failed.returncode <= 0 or trial.exists() or
-                "static assertion failed" not in failed.stderr or diagnostic not in failed.stderr):
-            raise ValueError(f"{name}: expected layout refusal for {diagnostic}: {failed.stderr}")
+        refuse_header(flags, work, header, name, old, new, check, diagnostic)
         if program.read_bytes() != before:
             raise ValueError(f"{name}: changed saved image")
         subprocess.run([program], check=True)
@@ -189,6 +226,7 @@ def check(core, work):
     flags = [cc, "-std=c23", "-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding",
              "-nostdinc", "-isystem", Path(builtins) / "include", "-I", include]
     amd64 = [*flags, "-target", "x86_64-unknown-none-elf", "-mno-red-zone", "-fno-stack-protector"]
+    check_interface(flags, amd64, work, header)
     sources = ["charmap", "glyph_column", "check_charmap", "tui_second", "charmap_abi"]
     for name in sources:
         src = (core / "executive/test" if name == "tui_second" else HERE) / (name + ".c")

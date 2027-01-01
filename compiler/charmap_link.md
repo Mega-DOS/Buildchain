@@ -9,6 +9,32 @@ make -C ../Core tui
 python3 -B compiler/test_charmap.py --core ../Core
 ```
 
+## Check the installed interface first
+
+Before compiling either client, the [driver](test_charmap.py) compiles
+[static assertions](charmap_interface.c) against an isolated byte copy
+of the installed header. Both host and freestanding AMD64 Clang check
+all 12 function pointer types and all 35 named constants. On these
+targets the constants have type `int`. Each of the three enum types is
+compatible with `unsigned int`, with size and alignment of four bytes.
+An integer could therefore pass a single enum type check. The fixture
+also tests that the field or return type rejects a different enum tag.
+
+| LP64 record | Bytes | Alignment | Member offsets in declaration order |
+| --- | ---: | ---: | --- |
+| tui_items | 16 | 8 | 0, 8 |
+| tui_controls | 104 | 8 | 0, 16, 32, 40, 48, 56, 60, 64, 72, 80, 88, 96 |
+| tui_event | 24 | 8 | 0, 8 |
+
+Each target must reject private header copies with changed values,
+representation, field types, offsets or prototypes. Inspect each
+`compile.log` under the printed evidence directory for the named
+assertion. The unchanged header must pass again. These are compile-time
+references for native CC. They add no calls to the application and
+leave native translation and call lowering to separate qualification.
+
+## Link the real clients
+
 The [client test](test_charmap.py) saves a working program linked with
 the installed archive. The [direct check](charmap_link.py) extracts just
 `tui.o` and `field.o` from that archive. It passes those bytes directly to
