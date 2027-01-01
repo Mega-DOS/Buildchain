@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 from tempfile import mkdtemp
 
 HERE = Path(__file__).resolve().parent
@@ -23,11 +24,96 @@ CALLS = {
 }
 
 
+def check_arguments(flags, work, library):
+    """Exercise the same client with and without a label and cursor observer."""
+    cc = flags[0]
+    wraps = ["tui_label", "tui_cursor"]
+    wrap_flags = [f"-Wl,--wrap={name}" for name in wraps]
+    redirect = []
+    observer_flags = []
+    if sys.platform == "darwin":
+        # Darwin ld has no --wrap. Redirect just these two imports in a
+        # separate build of each caller, keeping its public declarations.
+        wrap_flags = []
+        redirect = [f"-D{name}=__wrap_{name}" for name in wraps]
+        observer_flags = [f"-D__real_{name}={name}" for name in wraps]
+    observer = work / "charmap_args.o"
+    subprocess.run([*flags, *observer_flags, "-c", HERE / "charmap_args.c", "-o", observer],
+                   check=True)
+    helper = work / "glyph_column.o"
+
+    def observe(name, expected):
+        obj = work / (name + ".o")
+        if redirect:
+            obj = work / (name + "-redirect.o")
+            subprocess.run([*flags, *redirect, "-c", work / (name + ".c"), "-o", obj], check=True)
+        program = work / (name + "-observed")
+        subprocess.run([cc, *wrap_flags, obj, helper, observer, library, "-o", program], check=True)
+        result = subprocess.run([program])
+        if result.returncode != expected:
+            raise ValueError(f"{name}: expected observer status {expected}, got {result.returncode}")
+        print(f"{name}: observer status {expected}")
+
+    observe("charmap", 0)
+    print("Verified e2 94 8c, length 3, rect (7,2,1,1), style 101020/ffe280, cursor (7,2), 2000 cells")
+    source = (work / "charmap.c").read_text()
+    # Change only private test copies. A four-byte count includes the literal's
+    # terminating NUL, so even the overcount stays within the source object.
+    for name, old, new, status, hidden in (
+            ("count4", r'\x8c", 3', r'\x8c", 4', 11, True),
+            ("count2", r'\x8c", 3', r'\x8c", 2', 11, False),
+            ("glyph", r"\x8c", r"\x90", 12, False),
+            ("wide", "{x, 2, 1, 1}", "{x, 2, 2, 1}", 13, True),
+            ("tall", "{x, 2, 1, 1}", "{x, 2, 1, 2}", 13, True),
+            ("column", "{x, 2, 1, 1}", "{6, 2, 1, 1}", 13, False),
+            ("row", "{x, 2, 1, 1}", "{x, 3, 1, 1}", 13, False),
+            ("ink", "{0x101020, 0xffe280}", "{0x101021, 0xffe280}", 14, False),
+            ("paper", "{0x101020, 0xffe280}", "{0x101020, 0xffe281}", 14, False),
+            ("cursor", "cursor(&screen, x, 2)", "cursor(&screen, x, 3)", 15, False),
+            ("background", "0xaabbcc", "0xaabbcd", 18, True)):
+        if source.count(old) != 1:
+            raise ValueError(f"{name}: expected a unique test edit")
+        src = work / (name + ".c")
+        obj = work / (name + ".o")
+        src.write_text(source.replace(old, new))
+        subprocess.run([*flags, "-c", src, "-o", obj], check=True)
+        if hidden:
+            # Require a real false positive from the old result-only check.
+            direct = work / (name + "-direct")
+            subprocess.run([cc, obj, helper, work / "check_charmap.o", library, "-o", direct],
+                           check=True)
+            subprocess.run([direct], check=True)
+            print(f"{name}: ordinary result still passes")
+        observe(name, status)
+
+
+def foreign_archive(core, work, cc):
+    """Use Core's own two-member archive builder in a separate directory."""
+    host = subprocess.check_output([cc, "-dumpmachine"], text=True).split("-")[0]
+    other = "x86_64" if host in ("arm64", "aarch64") else "arm64"
+    if sys.platform == "darwin":
+        target = ["-arch", other]
+    else:
+        cpu = "aarch64" if other == "arm64" else other
+        target = [f"--target={cpu}-unknown-linux-gnu", "-nostdlibinc"]
+    folder = (work / "foreign").resolve()
+    folder.mkdir()
+    # Only the archive builder uses Core's private paths. Client compilation
+    # still sees the isolated installed header and compiler builtins alone.
+    build = ("import sys\nfrom pathlib import Path\nfrom tui.tools.build import archive\n"
+             "archive(Path(sys.argv[1]), sys.argv[2:])")
+    subprocess.run([sys.executable, "-B", "-c", build, folder, *target], cwd=core, check=True)
+    return folder / "libmdtui.a"
+
+
 def check(core, work):
     header = Path("md/executive/tui.h")
     include = work / "include"
     (include / header).parent.mkdir(parents=True)
-    shutil.copyfile(core / "executive/include/public" / header, include / header)
+    installed = core / ".build/include" / header
+    if installed.read_bytes() != (core / "executive/include/public" / header).read_bytes():
+        raise ValueError("Installed TUI header differs from its public source")
+    shutil.copyfile(installed, include / header)
     library = core / ".build/libmdtui.a"
     cc = os.getenv("CLANG", "clang")
     builtins = subprocess.check_output([cc, "-print-resource-dir"], text=True).strip()
@@ -61,24 +147,42 @@ def check(core, work):
     program = work / "charmap"
     subprocess.run([*link, library, "-o", program], check=True)
     subprocess.run([program], check=True)
+    check_arguments(flags, work, library)
     before = program.read_bytes()
     # Failed links use a new destination. Keep the working file runnable.
     truncated = work / "truncated.a"
     truncated.write_bytes(library.read_bytes()[:24])
-    for reason, inputs in (("missing", []), ("damaged", [truncated])):
-        failed = subprocess.run([*link, *inputs, "-o", work / reason], capture_output=True)
-        (work / (reason + ".log")).write_bytes(failed.stderr)
-        cause = b"tui_init" if reason == "missing" else b"truncated.a"
-        if not failed.returncode or cause not in failed.stderr:
-            raise ValueError(f"Expected a {reason} library refusal")
+    foreign = foreign_archive(core, work, cc)
+    for reason, inputs, cause in (
+            ("missing", [], "undefined (?:symbols?|reference)"),
+            ("damaged", [truncated], "malformed archive|file format not recognized"),
+            ("wrong-cpu", [foreign], "found architecture|file in wrong format|incompatible|machine type")):
+        trial = work / reason
+        failed = subprocess.run([*link, *inputs, "-o", trial], text=True, capture_output=True)
+        (work / (reason + ".log")).write_text(failed.stderr)
+        diagnostic = failed.stderr
+        if inputs:
+            path = re.escape(str(inputs[0]))
+            diagnostic = "\n".join(line for line in diagnostic.splitlines()
+                                   if re.search(rf"""(?:^|[\s:'"]){path}(?=$|[\s:'"(])""", line))
+        elif "tui_init" not in diagnostic:
+            raise ValueError(f"Missing TUI import diagnostic: {diagnostic}")
+        if not failed.returncode or trial.exists() or not re.search(cause, diagnostic.lower()):
+            raise ValueError(f"Expected a {reason} library refusal: {failed.stderr}")
         if program.read_bytes() != before:
             raise ValueError("Changed saved image")
         subprocess.run([program], check=True)
+        print(f"{reason}: refused, saved CHARMAP unchanged and runnable")
     subprocess.run([*link, library, "-o", work / "retry"], check=True)
     subprocess.run([work / "retry"], check=True)
-    for path in [include / header, library, *sorted(work.glob("*.o")), program]:
+    if program.read_bytes() != before:
+        raise ValueError("Retry changed saved image")
+    print("Valid retry passed")
+    for path in [include / header, library, foreign, *(work / (name + ".o") for name in sources),
+                 work / "charmap_args.o", program, work / "charmap-observed", work / "retry"]:
         data = path.read_bytes()
-        print(path.name, len(data), sha256(data).hexdigest())
+        label = path.relative_to(work) if path.is_relative_to(work) else path
+        print(label, len(data), sha256(data).hexdigest())
     print("Core second client and CHARMAP passed, U+250C at (7,2)")
 
 
