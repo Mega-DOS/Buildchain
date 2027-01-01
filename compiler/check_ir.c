@@ -43,6 +43,7 @@ static void parse(const char *caller, unsigned size, unsigned prototypes) {
     length = size;
     assert(fits(size, 0));
     memcpy(workspace, caller, length);
+    index_headers();
     object_role();
     next();
     emit(".text\n");
@@ -137,6 +138,7 @@ static void inventory(const char *input_bytes) {
     assert(strlen(input_bytes) <= SPACE);
     length = (unsigned)strlen(input_bytes);
     memcpy(workspace, input_bytes, length);
+    index_headers();
     next();
     emit(".text\n");
     for (unsigned i = 1; i <= 13; ++i) {
@@ -191,6 +193,7 @@ int main(int argc, char **argv) {
         empty_function();
         assert(!unit[0].signatures && !unit[0].exports && !unit[0].labels && !unit[0].peak);
         assert(!pos && !start && !token && !number && !number_type);
+        assert(!file_row && !file_begin && !limit && !line_head && !headers && !visits && !aliases);
         assert(!length && !used && !logged && !bad && !error);
     }
     return 0;

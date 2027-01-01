@@ -39,9 +39,9 @@ static unsigned statements(void) {
             loop = 0;
         } else {
             unsigned cell = 0;
-            if (!loop && (word("long") || word("unsigned"))) {
+            if (!loop && (word("long") || word("unsigned") || (token == NAME && alias_type(at)))) {
                 unsigned t = integer();
-                at = name();
+                at = declarator();
                 if (take('[')) {
                     if (t != U8 || token != NUMBER || !number) fail(start, "expected byte array extent");
                     cell = declare_local(t, at, number);

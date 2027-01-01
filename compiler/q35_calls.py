@@ -33,8 +33,11 @@ def translate(boot, folder, source, dest, refusal=None):
         asm = get(port, dest, folder / "unit.s")
     log = get(port, "LOG", folder / "NATIVE.log")
     if refusal:
-        require(re.fullmatch(rb"byte \d+ - " + refusal.encode() + rb"\r\n", log),
-                f"Expected {refusal}, received {log!r}")
+        if isinstance(refusal, bytes):
+            require(log == refusal, f"Expected {refusal!r}, received {log!r}")
+        else:
+            require(re.fullmatch(rb"byte \d+ - " + refusal.encode() + rb"\r\n", log),
+                    f"Expected {refusal}, received {log!r}")
         require(get(port, "SOURCE", folder / "retained.c") == source, "Changed input")
     else:
         usage = re.search(rb"source=(\d+) assembly=(\d+) peak_nodes=(\d+)\r\ncompiled\r\n$", log)

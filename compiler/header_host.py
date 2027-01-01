@@ -1,0 +1,129 @@
+"""compiler/header_host.py | Check the native include path against a separate C run.
+
+See README.md. Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
+"""
+import subprocess
+
+from bootstrap_test import builder
+import headers as h
+import model
+import ordinary
+from workspace import SPACE
+
+
+class HeaderChecks:
+    def test_headers_continued_comment_reference(self):
+        # Clang and CC receive the same original files. Only Clang can
+        # join the physical lines, so CC must reject the first input.
+        root = self.work / "splice"
+        root.mkdir()
+        for key, data in h.RESULT:
+            (root / key.decode()).write_bytes(data)
+        for main in (h.CONTINUED, h.CORRECTED):
+            ir = subprocess.check_output([builder.seed.PORT.cpu.compiler()[0], "-std=c23",
+                                          "-target", "x86_64-unknown-none-elf", "-ffreestanding",
+                                          "-nostdinc", "-I", root, "-O2", "-S", "-emit-llvm",
+                                          "-x", "c", "-", "-o", "-"], input=main)
+            self.assertIn(b"ret i64 7", ir)
+        self.assertEqual(self.invoke("bootstrap", h.bundle(h.CONTINUED, h.RESULT), 32768, 4096, 1),
+                         (b"", h.diagnostic(22, b"unsupported line splice")))
+        good = h.bundle(h.CORRECTED, h.RESULT)
+        asm, _ = self.invoke("bootstrap", good, 32768)
+        self.assertEqual(model.run(asm)[0], 7)
+        # The check is file-local. A final backslash without a newline
+        # in a comment and a splice in an unused header have no effect.
+        safe = h.bundle(h.CORRECTED + b"// end\\", h.RESULT + [(b"x", b"\\\n")])
+        self.assertEqual(self.invoke("bootstrap", safe, 32768)[0], asm)
+
+    def test_headers_original_files_and_narrowing(self):
+        stream = h.bundle(h.MAIN, h.INPUTS)
+        asm, log = self.invoke("bootstrap", stream, 32768)
+        self.assertIn(b"source=%d assembly=%d " % (len(stream), len(asm)), log)
+        self.assertEqual(model.run(asm)[0], h.ANSWER)
+        self.assertEqual(self.invoke("bootstrap", h.bundle(h.MAIN, reversed(h.INPUTS)), 32768),
+                         (asm, log))
+        # Give Clang physical files only as an independent reference.
+        root = self.work / "include"
+        (root / "grid").mkdir(parents=True)
+        for name, source in h.INPUTS:
+            (root / name.decode()).write_bytes(source)
+        ir = subprocess.check_output([builder.seed.PORT.cpu.compiler()[0], "-std=c23",
+                                      "-target", "x86_64-unknown-none-elf", "-ffreestanding",
+                                      "-nostdinc", "-I", root, "-O2", "-S", "-emit-llvm",
+                                      "-Wno-constant-conversion", "-x", "c", "-", "-o", "-"],
+                                     input=h.MAIN)
+        self.assertIn(b"ret i64 %d" % h.ANSWER, ir)
+        changed = h.ROW.replace(b"80", b"81")
+        other = h.bundle(h.MAIN, [h.INPUTS[0], (b"grid/row.h", changed)])
+        self.assertEqual(model.run(self.invoke("bootstrap", other, 32768)[0])[0], 169)
+
+    def test_headers_ordinary_signature_and_resumption(self):
+        stream = h.ordinary_caller()
+        asm, log = self.invoke("bootstrap", stream, 32768)
+        self.assertIn(b"external helper byte=%d argument=long result=long" % stream.index(b"helper(40)"), log)
+        self.assertEqual(asm, self.invoke("bootstrap", ordinary.REQUEST + ordinary.CALLER, 32768)[0])
+        self.assertIn(b".role program\n", asm)
+        self.invoke("as", asm, 4096)
+
+    def test_headers_failure_and_retry_in_one_process(self):
+        self.check_header_retry(h.bundle(h.MAIN, h.INPUTS), h.refusals())
+
+    def test_headers_splice_and_eof_retry_in_one_process(self):
+        self.check_header_retry(h.bundle(h.CORRECTED, h.RESULT), h.splice_refusals())
+
+    def check_header_retry(self, stream, refusals):
+        asm, log = self.invoke("bootstrap", stream, 32768)
+        image = self.image(asm)
+        args = [self.work / "check-ir", "32768,4096", stream]
+        messages = log + b"exit 0\n"
+        for name, bad, expected in refusals:
+            with self.subTest(name=name):
+                self.assertEqual(self.invoke("bootstrap", bad, 32768, 4096, 1), (b"", expected))
+                args.extend(["32768,4096", bad])
+                messages += expected + b"exit 1\n"
+        args.extend([f"{len(asm)},{len(log)}", stream])
+        seen = subprocess.run(args, capture_output=True, timeout=10, check=True)
+        self.assertEqual(seen.stderr, messages + log + b"exit 0\n")
+        self.assertEqual(seen.stdout, asm*2)
+        self.assertEqual(self.image(seen.stdout[len(asm):]), image)
+        for stop in (stream.index(b"\x1e"), len(stream)-1, len(stream)):
+            self.assertEqual(self.invoke("bootstrap", stream, 32768, 4096, 1, stop),
+                             (b"", h.diagnostic(stop, b"read failed")))
+
+    def test_headers_entry_prototype_shares_the_ordinary_namespace(self):
+        entries = [(b"a", b"long program_main(void);")]
+        good = h.bundle(h.INCLUDE + h.SIMPLE, entries)
+        self.assertEqual(self.invoke("bootstrap", good, 32768)[0],
+                         self.invoke("bootstrap", h.SIMPLE, 32768)[0])
+        bad = h.INCLUDE + b"typedef int program_main; long f(void){return 1;}"
+        self.assertEqual(self.invoke("bootstrap", h.bundle(bad, entries), 32768, 4096, 1),
+                         (b"", h.diagnostic(bad.index(b"program_main"), b"typedef name conflict")))
+
+    def test_headers_limits_and_collisions(self):
+        keys = [(bytes([n]), b"") for n in range(97, 105)]
+        deep = [(key, b"#include <" + bytes([key[0]+1]) + b">") for key, _ in keys[:-1]]
+        full = h.bundle(h.INCLUDE*4 + h.SIMPLE, deep + keys[-1:])
+        asm = self.invoke("bootstrap", full, 32768)[0]
+        self.assertEqual(model.run(asm)[0], 17)
+        fit = b" "*(SPACE-len(asm)-len(full)) + full
+        self.assertEqual(self.invoke("bootstrap", fit, 32768)[0], asm)
+        self.assertEqual(self.invoke("bootstrap", b" " + fit, 32768, 4096, 1),
+                         (b"", h.diagnostic(len(fit)+1, b"workspace full")))
+        key = b"z"*63
+        aliases = b"".join(b"typedef int a%d;" % i for i in range(16))
+        source = b"#include <" + key + b">\n" + h.SIMPLE
+        self.invoke("bootstrap", h.bundle(source, [(key, aliases + b"typedef a1 a2;")]), 32768)
+        for stream, at, why, path in (
+                (h.bundle(source, [(key, aliases + b"typedef int t;")]), len(aliases)+12, b"typedef limit", key),
+                (h.bundle(source, [(key+b"z", b"")]), len(source)+66, b"header name limit", b""),
+                (h.bundle(h.SIMPLE, keys[:1]*2), len(h.SIMPLE)+6, b"duplicate header", b""),
+                (h.bundle(h.SIMPLE, [(b"../x", b"")]), len(h.SIMPLE)+3, b"invalid header name", b""),
+                (h.bundle(b"#include <a>!\n", keys), 12, b"extra directive text", b""),
+                (h.bundle(h.SIMPLE + h.INCLUDE, keys), len(h.SIMPLE), b"misplaced directive", b""),
+                (h.bundle(h.INCLUDE + h.SIMPLE, [(b"a", b"typedef int t")]), 13, b"unexpected token", b"a"),
+                (b"typedef int t;typedef long t;", 27, b"typedef name conflict", b""),
+                (b"typedef int t;long t(void);", 19, b"typedef name conflict", b""),
+                (b"long t(void);typedef int t;", 25, b"typedef name conflict", b"")):
+            with self.subTest(why=why):
+                self.assertEqual(self.invoke("bootstrap", stream, 32768, 4096, 1),
+                                 (b"", h.diagnostic(at, why, path)))

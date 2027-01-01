@@ -14,6 +14,7 @@ sys.path.insert(0, str(HERE.parent / "experiments/ccstream"))
 from bootstrap_test import BootstrapTools, builder, check_arena
 from ld.direct import PROGRAM, RECORD, counted
 from filter_host import FilterChecks
+from header_host import HeaderChecks
 from cases import pairs
 import charmap_proof as charmap
 import ordinary
@@ -26,7 +27,7 @@ import workspace
 from workspace_host import WorkspaceChecks
 
 
-class Compiler(WorkspaceChecks, FilterChecks, BootstrapTools):
+class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
     @classmethod
     def build_tools(cls, flags):
         cls.source = cls.work / "cc.c"
@@ -66,6 +67,10 @@ class Compiler(WorkspaceChecks, FilterChecks, BootstrapTools):
 
     def test_compiler_stack_bound_and_nested_input(self):
         assembly, _ = self.invoke("cc", self.source.read_bytes(), 448 * 1024)
+        # An omitted SUB would hide a function from the fixed-frame walk.
+        prologues = re.findall(rb"(?m)^(\w+):\n pushq %rbp\n movq %rsp, %rbp\n", assembly)
+        framed = re.findall(rb"(?m)^(\w+):\n pushq %rbp\n movq %rsp, %rbp\n subq ", assembly)
+        self.assertEqual(prologues, framed)
         self.assertEqual(compiler_bound(assembly, 4032), 4032)
         with self.assertRaisesRegex(ValueError, "stack budget"):
             compiler_bound(assembly, 4031)

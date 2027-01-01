@@ -94,7 +94,7 @@ static void function(void) {
     if (!local && word("extern")) next();
     unsigned result_type = integer();
     bool main_function = word("program_main");
-    unsigned at = name();
+    unsigned at = declarator();
     unsigned previous = lookup(at);
     need('(');
     unsigned parameter = NONE;
@@ -102,7 +102,7 @@ static void function(void) {
     if (!accept("void")) {
         parameter = integer();
         if (token != ')') {
-            f->formal = name();
+            f->formal = declarator();
             named = true;
         }
     }
@@ -113,10 +113,9 @@ static void function(void) {
         fail(at, "incompatible declaration");
         return;
     }
-    if (main_function) {
-        if (local || result_type != I64 || parameter) fail(at, "invalid entry");
-        if (prototype) return;
-    } else if (prototype) {
+    // Retain entry prototypes too. A later typedef shares this namespace.
+    if (main_function && (local || result_type != I64 || parameter)) fail(at, "invalid entry");
+    if (prototype) {
         if (local) fail(at, "unsupported static prototype");
         // A compatible redeclaration does not consume another signature.
         if (previous) return;

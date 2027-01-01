@@ -1,31 +1,39 @@
 
 // Byte offsets refer to the unmodified input, including CR and LF.
+// Restrict lookahead (including comments) to one physical file.
+static unsigned file_begin;
+static unsigned limit;
+static unsigned line_head;
 static unsigned pos;
 static unsigned start;
 static unsigned token;
 static unsigned number;
 static unsigned number_type;
 
-static unsigned peek(void) { return pos < length ? workspace[pos] : 0; }
+static unsigned peek(void) { return pos < limit ? workspace[pos] : 0; }
 
 static void trivia(void) {
+    line_head = pos == file_begin;
     bool more = true;
     while (more && !error) {
-        while (peek() == ' ' || (peek() >= 9 && peek() <= 13)) { pos += 1; }
+        while (peek() == ' ' || (peek() >= 9 && peek() <= 13)) {
+            if (peek() == 10 || peek() == 13) line_head = 1;
+            pos += 1;
+        }
         more = false;
-        if (peek() == '/' && pos + 1 < length) {
+        if (peek() == '/' && pos + 1 < limit) {
             unsigned c = workspace[pos+1];
             if (c == '/') {
                 pos += 2;
-                while (pos < length && peek() != 10 && peek() != 13) { pos += 1; }
+                while (pos < limit && peek() != 10 && peek() != 13) { pos += 1; }
                 more = true;
             } else if (c == '*') {
                 unsigned begin = pos;
                 pos += 2;
-                while (pos + 1 < length && !(peek() == '*' && workspace[pos+1] == '/')) {
+                while (pos + 1 < limit && !(peek() == '*' && workspace[pos+1] == '/')) {
                     pos += 1;
                 }
-                if (pos + 1 >= length) fail(begin, "unterminated comment");
+                if (pos + 1 >= limit) fail(begin, "unterminated comment");
                 else pos += 2;
                 more = true;
             }
@@ -45,7 +53,7 @@ static void next(void) {
     trivia();
     if (error) return;
     start = pos;
-    if (pos == length) return;
+    if (pos == limit) return;
     unsigned c = peek();
     if (letter(c)) {
         token = NAME;
@@ -54,7 +62,7 @@ static void next(void) {
     } else if (digit(c)) {
         token = NUMBER;
         number = 0;
-        if (c == '0' && pos + 1 < length && digit(workspace[pos+1])) {
+        if (c == '0' && pos + 1 < limit && digit(workspace[pos+1])) {
             fail(start, "octal literal unsupported");
         }
         while (digit(peek()) && !error) {

@@ -1,0 +1,69 @@
+"""compiler/q35_headers.py | Native file boundaries, refusals and recovery.
+
+See README.md. Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
+"""
+import headers as h
+from q35_calls import translate
+from test.q35.execution.check_compiler import get
+from test.q35.execution.compiler_output import proof_reply
+from test.q35.execution.toolchain import drop, identity
+from test.q35.startup.check_guest import require
+from tools.build.ports import ROOT
+
+
+def recovery(boot, proof, folder, record, stream, graph, answer, kind, refusals):
+    root = boot.folder / folder
+    root.mkdir()
+    saved = proof(boot, folder + "/client", stream, graph, answer, kind, keep=True)
+    record["workspace_bytes"] = len(stream) + saved["s"]["bytes"]
+    record["refusals"] = {}
+    for name, source, expected in refusals:
+        _, log = translate(boot, root / name, source, "BAD", expected)
+        record["refusals"][name] = dict(source=identity(source), diagnostic=log.decode())
+        drop(boot.port, "BAD")
+    require(identity(get(boot.port, "SAVED", root / "retained.s")) == saved["s"] and
+            identity(get(boot.port, "GOOD", root / "retained.exe")) == saved["exe"],
+            "Header refusal damaged earlier products")
+    boot.run("run GOOD", proof_reply(answer))
+    retry = proof(boot, folder + "/retry", stream, graph, answer, kind)
+    require(retry == saved, "Header retry changed products or evidence")
+    drop(boot.port, "SAVED", "GOOD")
+    record["recovered_exit"] = answer
+    print(folder, "returned", answer, "before and after", len(record["refusals"]), "refusals")
+    return saved
+
+
+def header_checks(boot, proof):
+    root = boot.folder / "headers"
+    record = boot.record["headers"] = dict(inputs="fixture stream")
+    first = len(boot.record["commands"])
+    client = recovery(boot, proof, "headers", record, h.bundle(h.MAIN, h.INPUTS),
+                      h.GRAPH, h.ANSWER, "long", (*h.refusals(), *h.public_inputs(ROOT)))
+    require(client["static_stack_bytes"] == 80 and client["peak_nodes"] == 9,
+            "Unexpected header client cost")
+    record["splice"] = {}
+    seven = recovery(boot, proof, "headers/splice", record["splice"], h.bundle(h.CORRECTED, h.RESULT),
+                     {b"program_main": []}, 7, "int", h.splice_refusals())
+    require(seven["static_stack_bytes"] == 16 and seven["peak_nodes"] == 2,
+            "Unexpected corrected program cost")
+
+    # The reviewed AS predates ordinary objects. Check the unmodified
+    # production CC output against the earlier ordinary and FILTER bytes.
+    caller = h.ordinary_caller()
+    for name, source, digest in (
+            ("ordinary", caller, "36ce7e9770f6780aa6d18af5e7899867b02bcd2fcd934024e8bc443dd9a704dd"),
+            ("filter", (h.HERE / "filter.c").read_bytes(),
+             "4388e7a2c13a2d1be3dfb976689e9e469ffb57872b0b0dbe38e7ffcaced21e6d"),
+            ("transform", (h.HERE / "transform.c").read_bytes(),
+             "50d5efe5845dc0c289527dba188f75698721f0558bc0d23abfcb8c4a4be4d0f1")):
+        asm, log = translate(boot, root / name, source, "MARKED")
+        require(asm.startswith(b".role program\n") and identity(asm)["sha256"] == digest,
+                f"Changed {name} assembly")
+        if name == "ordinary":
+            at = caller.index(b"helper(40)")
+            require(at == 8283 and b"external helper byte=%d " % at in log,
+                    "Lost main file position after header")
+        record[name] = dict(source=identity(source), s=identity(asm), evidence=log.decode())
+        drop(boot.port, "MARKED")
+    record["peak_pages"] = max(row["reservation_peak"] + row["buffer_bytes"] // 4096
+                               for row in boot.record["commands"][first:])

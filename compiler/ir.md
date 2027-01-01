@@ -8,8 +8,8 @@ with the exact line breaks in [ordinary.py](ordinary.py). The caller is
 
 ## From tokens to resolved operations
 
-The [lexer](parts/tokens.inc) consumes the original bytes once in source
-order, skipping comments and whitespace. The front end compares identifier
+For this single file the [lexer](parts/tokens.inc) reads tokens in
+source order, skipping comments and whitespace. The front end compares identifier
 spans while the input is available. [Signature binding](parts/names.inc)
 copies each declared spelling into a 32-byte slot with a one-byte length.
 The prototype at byte 34 binds slot 1 to `long helper(long)`. Slot 2
@@ -97,6 +97,11 @@ heap or concurrent entry.
   assembly, first error and log remain live for that stream. Each stored
   spelling survives reuse of the function slots. A later definition can
   reuse its prototype's signature until the first emitted import.
+- The [file index](parts/headers.inc) borrows names and contents from
+  the same immutable input. Each entered header saves one parent row and
+  cursor until EOF. An active header cannot be entered again. Its once
+  flag and all typedefs survive the return to the parent. A fresh stream
+  starts with empty tables and reinitializes each row before use.
 - `body[0]` owns the current signature index, formal parameter location,
   local and slot counts, live IR count, expression type and return root.
   Its six parallel IR columns
@@ -123,7 +128,8 @@ private assembly. Both leave an incomplete destination. AS must refuse it.
 ## Cost
 
 The [seed assembly check](workspace_host.py) accounts for every zero-filled
-object. The 51,902-byte total is unchanged. The initialized translation
+object. Supplied headers and integer aliases increase the total from
+51,902 to 52,618 bytes. The initialized translation
 record occupies another 48 bytes, including the role request and padding.
 The following measurements use the unpadded 144-file
 [inventory](README.md#compile-beyond-8-kib).
@@ -134,6 +140,9 @@ The following measurements use the unpadded 144-file
 | Diagnostics | 4,096 | 1,664 bytes at delivery |
 | Decimal scratch, length, used, logged, error and bad offset | 34 | Ten digit slots, four counters and one pointer |
 | Lexer | 20 | One token, two offsets, magnitude and type. Spelling borrows the input |
+| File bounds, line position, row, header and visit counts | 24 | Six 32-bit words |
+| File index and saved cursors | 432 | Main row and eight optional headers, six 64-bit words each |
+| Integer typedefs | 260 | One count plus 16 spelling and type pairs |
 | Signatures and spellings | 2,048 | 13 of 31 usable rows, 64 bytes per row |
 | Function record and recursion depth | 32 | One 28-byte record and one counter |
 | Local names, base slots, widths, types and readiness | 360 | One local and one value slot, 40 bytes |
@@ -147,11 +156,22 @@ precedes the last assembly byte. Adding those high-water marks would
 overstate simultaneous use. At exact fit the entire 40,960-byte workspace
 is live even though many table slots remain unused.
 
-NATIVE occupies eight code pages, one read-only page, one initialized
+The [header client](README.md#read-supplied-headers) uses three file
+rows, two header visits, two aliases and three functions. A second
+include of the row helper costs no visit. Its 369-byte stream plus 910
+assembly bytes leaves 39,681 shared bytes. The log uses 362 bytes and
+peak IR is nine rows. AS produces a 334-byte object. LD produces a
+1,024-byte executable. The deepest fixed path uses 80 bytes, 32 for
+the entry and 48 for the column helper, with a 16 KiB stack reservation.
+The refused public case uses four file rows, three visits and three
+aliases. All names, separators and header bytes count toward its
+4,647-byte stream.
+
+NATIVE occupies ten code pages, one read-only page, one initialized
 writable page and thirteen zero-filled pages. The 40 KiB array starts
 28 bytes into BSS, so it touches eleven of those pages at exact fit.
 A launch record, four committed stack pages and one leaf table bring
-the launch to 29 physical pages. The guard and PE header have no frame.
+the launch to 31 physical pages. The guard and PE header have no frame.
 The [stack check](README.md#measure-the-compiler-stack) covers the
 compiler's own 4,032-byte bound. The generated programs reserve 16 KiB
 each and use fixed call paths of 208 bytes for eight directories and
@@ -167,23 +187,29 @@ process exit.
 
 | Simultaneous use on Q35 | Process frames | Occupied buffer pages | Total pages |
 | --- | ---: | ---: | ---: |
+| Stage 0 CC building NATIVE | 204 | 142 | 346 |
 | Stage 0 AS building NATIVE | 247 | 164 | 411 |
-| NATIVE compiling 8,191 or 8,192 bytes | 29 | 42 | 71 |
-| NATIVE compiling 8,193 or 11,089 bytes | 29 | 43 | 72 |
-| NATIVE at exact fit | 29 | 45 | 74 |
-| NATIVE refusing the 40,961-byte source with prior products retained | 29 | 63 | 92 |
-| NATIVE retry with prior products retained | 29 | 57 | 86 |
+| Stage 0 LD building NATIVE | 138 | 76 | 214 |
+| NATIVE compiling the header client | 31 | 41 | 72 |
+| NATIVE refusing the public structure with earlier products retained | 31 | 54 | 85 |
+| NATIVE retrying the header client | 31 | 53 | 84 |
+| Running the new header client beside the saved one | 7 | 47 | 54 |
+| NATIVE compiling 8,191 or 8,192 bytes | 31 | 42 | 73 |
+| NATIVE compiling 8,193 or 11,089 bytes | 31 | 43 | 74 |
+| NATIVE at exact fit | 31 | 45 | 76 |
+| NATIVE refusing the 40,961-byte source with prior products retained | 31 | 63 | 94 |
+| NATIVE retry with prior products retained | 31 | 57 | 88 |
 | AS on the retry | 247 | 56 | 303 |
 | LD on the retry | 138 | 52 | 190 |
 | Running the new program beside the saved one | 8 | 47 | 55 |
 
 The extra page at 8,193 is the monitor's input buffer. The workspace
-exercise peaks at 303 pages during assembly. Building the compiler
+and header exercises each peak at 303 pages during assembly. Building the compiler
 itself separately peaks at 411. The deliberate stack pressure control
 temporarily holds every free frame and is excluded from both figures.
 Each boot returns to 30,360 free frames, zero owned and empty buffers.
 
 Building this source uses seven of eight Stage 0 byte-array entries,
-including the reserved-word table. Thirteen of its sixteen wide-array
+including the reserved-word table. Fifteen of its sixteen wide-array
 entries and all 32 enum slots are occupied. Check these limits before
 adding storage. They apply separately from the seed arena.

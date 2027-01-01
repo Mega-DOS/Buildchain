@@ -138,15 +138,100 @@ produces 448 assembly bytes, a 228-byte object and a 1,024-byte
 reference image. A 447-byte destination leaves an incomplete buffer
 that the monitor refuses to save or pass to AS.
 
-The full CHARMAP client still stops at `#include`. On the running Core
-revision below, the compiler reads all 10,278 bytes of `tui/lib/tui.c`
-and stops at the first `#include` (byte 260, `expected type`). The same
-diagnostic points to byte 228 in `field.c` and the `#pragma once` at
-287 in the public `tui.h`. The input pass checks ASCII before parsing.
-The unmodified `tui_client.c` and `tui_second.c` therefore fail first at
-UTF-8 bytes 2,049 and 1,690 respectively. Header processing, data and
-pointer declarations, strings, aggregate layout and multi-argument calls
-all remain open.
+## Read supplied headers
+
+On both host and Q35 the [test inputs](headers.py) start with the
+unchanged 1,014 bytes of CHARMAP. CC follows the include at byte 203
+into Core's actual 3,508-byte [public header](https://github.com/Mega-DOS/Core/blob/24ec61fa46941c7dbd547f635877763c8ce6daed/executive/include/public/md/executive/tui.h).
+It handles `#pragma once` at 287. Add one file at a time to see which
+input the compiler needs next. Offsets are zero-based within that file.
+
+| Supplied after CHARMAP | Stream bytes | First diagnostic in `md/executive/tui.h` |
+| --- | ---: | --- |
+| Public header | 4,545 | 300, missing `stddef.h` |
+| Also `stddef.h` | 4,585 | 320, missing `stdint.h` |
+| Also `stdint.h` | 4,647 | 341, unsupported `struct tui_text` |
+
+The two standard header inputs are **test declarations** for the three
+LP64 names used by this public header. They define `size_t` as unsigned
+long, `int32_t` as int and `uint32_t` as unsigned int. C23 supplies
+`bool`. The first structure needs a pointer to const char and a byte
+count. CC stops at the structure keyword, before the pointer at 370.
+Later work includes the other structures, enums and prototypes, static
+storage for the screen and cells, string and compound literals, field
+access and passing aggregates and multiple arguments.
+
+**Input for this experiment.** The monitor supplies just one counted
+stream. Append bytes `1E 48 0A` to the original main file to enable
+header processing. Follow with zero to eight records, each a relative
+name, LF, original header bytes and `1E`. That separator cannot occur
+in ASCII source accepted here. [CC](parts/headers.inc) indexes the
+records before parsing and compares names when it encounters a directive.
+The sender supplies bytes in any order. It neither expands directives nor
+selects declarations. There is no guest filesystem lookup, directory
+grant, search path or installed standard library in this check.
+
+Both `#include "path"` and `#include <path>` use the same case-sensitive
+keys. Allow 1–63 letters, digits, underscores, dots, hyphens or slashes.
+Each component must be nonempty and cannot start with a dot. Require
+a directive on its own line between complete top-level declarations.
+Spaces and tabs can separate the words and a trailing `//` comment
+is allowed. Reject duplicate keys, incomplete records, cycles and
+more than 32 header entries per translation. A header's `#pragma once`
+suppresses subsequent visits, including through another header.
+At most eight headers can be active. CC saves the parent cursor at
+the line ending or EOF. On return it resumes there, counting CR and LF
+separately. File ends also bound comments and token lookahead.
+
+Sixteen integer typedef names share the file scope with functions.
+The compiler reuses its existing integer types for aliases, prototypes,
+function definitions and initialized locals. Compatible typedefs can
+repeat. Conflicts and attempts to shadow a typedef fail. Other forms
+of typedef, macros, conditional inclusion, line splicing and general
+preprocessing remain open. A parsing error inside a header gives its
+key and local byte. Framing and stream errors use the whole stream.
+The source total and reported external call sites count physical stream
+bytes, so adding headers never shifts a main-file position.
+If a unit exports nothing, `missing entry` points to the physical end
+of the main file. For a 13-byte main file, the diagnostic stays at 13
+as unused header contents grow the stream from 42 to 1,042 bytes.
+
+C joins a backslash and a following newline before it recognizes
+comments. CC currently refuses this pair at the backslash with
+`unsupported line splice`. On entry to the main file or an included
+file it checks for LF, CRLF and CR before reading directives or
+skipping comments. The scan stops at that file's end. It never scans
+unused header bodies for splices.
+
+In the [continued comment test](headers.py), a line comment at the
+end of an include continues over a block comment opener on the next
+line. C therefore sees the function that returns 7. Ending the comment
+early exposes a different definition that returns 8. The host checks
+the original and the corrected spelling against Clang. CC refuses the
+original at byte 22. The corrected spelling puts the opener on the
+same line as the line comment. The [guest check](q35_headers.py) saves
+the corrected assembly and program, verifies the refusals and executes
+the saved and rebuilt programs. All three successful runs must return 7.
+See `headers.splice` in the report for individual diagnostics and recovery.
+
+The [client](headers.py) declares a column helper, includes a row helper
+twice and uses a nested header for the two types. Storing 258 in an
+unsigned byte gives 2. Row 2 at width 80 plus column 7 gives **167**.
+The [host test](header_host.py) also gives Clang the original files in
+a separate directory for an independent check. [Q35](q35_headers.py) uses guest
+CC, AS and LD. It keeps the assembly and executable, refuses malformed
+inputs and the three public cases, checks both saved products, runs
+the earlier program again and repeats the build. A separate ordinary
+caller resumes at the original call at 8,283. The FILTER and transform
+translations must reproduce the earlier ordinary assembly. See
+[filter.md](filter.md) for the separate three-object run.
+
+The original raw streams retain their earlier diagnostics. Without the
+fixture marker CHARMAP stops at byte 203, `tui/lib/tui.c` at 260,
+`field.c` at 228 and the standalone public header at 287
+(`expected type`). The input pass rejects the first UTF-8 bytes in
+`tui_client.c` and `tui_second.c` at 2,049 and 1,690 respectively.
+
 The host archive belongs to its host architecture. The
 [counted native link](../experiments/as/README.md#assembling-ordinary-program-objects)
 needs the ordinary program role on every object, including a compatible
@@ -247,8 +332,9 @@ on its published compiler revision.
 | --- | --- |
 | [streams](parts/streams.inc) | Limits, shared state, diagnostics and byte output |
 | [tokens](parts/tokens.inc) | Physical source offsets, comments, numbers and names |
+| [headers](parts/headers.inc) | Supplied files, directive processing, saved positions and diagnostics |
 | [names](parts/names.inc) | Signature storage, counted spellings, reserved words and lookup |
-| [integers](parts/integers.inc) | LP64 promotions, common type and type spelling |
+| [integers](parts/integers.inc) | LP64 promotions, common type, type spelling and integer typedefs |
 | [nodes](parts/nodes.inc) | Function storage, typed operations, byte locations and conversions |
 | [locals](parts/locals.inc) | Fixed slots, definite assignment and constant byte indices |
 | [statements](parts/statements.inc) | Local declarations, stores, loops and guarded returns |
@@ -265,7 +351,7 @@ duplicates, wrong order, changed bytes, failed writes and retry.
 `make test-compiler` and `make compiler-q35` reconstruct fresh bytes
 themselves. A stale generated file cannot satisfy either command.
 
-A native builder can use the same procedure. Read the 185-byte ASCII
+A native builder can use the same procedure. Read the 203-byte ASCII
 manifest, bounded at 1 KiB. Each LF-terminated line contains a leaf name,
 one space and its decimal byte count. Require unique names and the stated
 lengths. Copy the parts in that order into one new destination. Check each
@@ -280,18 +366,18 @@ wc -c .build/compiler/cc.c
 shasum -a 256 .build/compiler/cc.c
 ```
 
-The result is 31,096 bytes with SHA-256
-`4527a5515be212446e9536d094d1485d3cd276fcb6e7600c199a1bf3b2dad30c`.
-The largest part is 4,784 bytes. The host holds the parts and joined
-bytes together during assembly, 62,192 payload bytes plus metadata and
-interpreter overhead. During file publication the new copy needs 31,096
+The result is 38,800 bytes with SHA-256
+`f58f81e7553b8aa33811b56986e23fd581216f107e4ebf603a309ee5dbcc017c`.
+The largest part is 5,698 bytes. The host holds the parts and joined
+bytes together during assembly, 77,600 payload bytes plus metadata and
+interpreter overhead. During file publication the new copy needs 38,800
 bytes beside any retained output. A streaming implementation can fill the
 destination directly with a bounded copy buffer. On Q35 the host uploads
-the checked stream once. The guest receives one 32 KiB page-rounded
+the checked stream once. The guest receives one 40 KiB page-rounded
 source buffer. This test does not run a guest file collector.
 
-Stage 0 uses 201,976 of 507,904 arena bytes for the source and 170,880
-assembly bytes. AS produces 41,117 bytes and LD produces a 34,304-byte
+Stage 0 uses 256,546 of 507,904 arena bytes for the source and 217,746
+assembly bytes. AS produces 52,670 bytes and LD produces a 43,008-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
 exact instruction stream. The observed peak is 4,032 bytes.
 
@@ -324,12 +410,12 @@ if the matching directories already exist.
 
 ```sh
 git clone --no-checkout https://github.com/Mega-DOS/Core.git ../Core
-git -C ../Core switch --detach c57aa278cbfada926bac4a2d5890c458ca89bc24
+git -C ../Core switch --detach 24ec61fa46941c7dbd547f635877763c8ce6daed
 git clone --no-checkout https://github.com/Mega-DOS/Buildchain.git ../Buildchain-reviewed
 git -C ../Buildchain-reviewed switch --detach 9ab82c03c4db6270562156b416c1a30329f31939
 ```
 
-[Set up QEMU and the pinned firmware in the running Core checkout](https://github.com/Mega-DOS/Core/blob/c57aa278cbfada926bac4a2d5890c458ca89bc24/docs/test/toolchain.md#run-the-qualification).
+[Set up QEMU and the pinned firmware in the running Core checkout](https://github.com/Mega-DOS/Core/blob/24ec61fa46941c7dbd547f635877763c8ce6daed/docs/test/toolchain.md#run-the-qualification).
 Use its Apple seed profile with Apple Clang 21.0.0, Zig 0.14.1's LLD 19.1.7
 and QEMU 10.0.12. Put Zig on PATH. If using Core's Python installation of
 Zig, run `export PATH="$PWD/../Core/.build/tools/ziglang:$PATH"`.
@@ -343,7 +429,7 @@ make compiler-q35 CORE=../Core STAGE0=../Buildchain-reviewed
 ```
 
 Repeat the two guest commands with the
-[QEMU 11.2.0 profile](https://github.com/Mega-DOS/Core/blob/c57aa278cbfada926bac4a2d5890c458ca89bc24/docs/test/toolchain.md#select-the-emulator).
+[QEMU 11.2.0 profile](https://github.com/Mega-DOS/Core/blob/24ec61fa46941c7dbd547f635877763c8ce6daed/docs/test/toolchain.md#select-the-emulator).
 Pass the same engine arguments in `TOOLCHAIN_ARGS` for the three-boot
 control and `COMPILER_ARGS` for the compiler run. Compare the `unit.s`,
 `unit.obj` and `unit.exe` files and the recorded results across engines.
@@ -366,7 +452,8 @@ The [typed call walkthrough](ir.md) follows the ordinary caller through
 all six operations, then through AS and LD. It also explains how to test
 the same compiler instance after a failed translation.
 
-1. `compile_stream` reads counted bytes. `object_role` checks the optional
+1. `compile_stream` reads counted bytes. `index_headers` bounds the main
+   file and any supplied headers. `object_role` checks the optional
    first line before tokenization. `next` recognizes a token at its
    physical byte offset, skipping whitespace and both C comment forms.
    Lookup compares original spans. Each signature saves its own spelling.
@@ -394,6 +481,8 @@ the same compiler instance after a failed translation.
 | --- | ---: |
 | Source plus assembly | 40,960 bytes, at most 32,768 for assembly |
 | Diagnostic and evidence stream staging | 4,096 bytes |
+| Supplied headers | 8, at most 32 visits, 63 bytes per key |
+| Integer typedef names | 16 |
 | Identifier | 31 bytes |
 | Decimal literal magnitude | 4,294,967,295 |
 | Distinct function signatures, including the entry | 31 |
@@ -507,8 +596,9 @@ saved frame pointer and the fixed allocation in each prologue. The stream
 entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
-The 29,518-byte code section starts at 0x40001000. The first instruction
-of `expression` is at 0x40004E61. The new `fits` leaf charges 48 bytes,
+The 37,960-byte code section starts at 0x40001000. The first instruction
+of `expression` is at 0x40006D3C. The splice check uses a 32-byte frame
+and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
 including its return slot and saved RBP. Its calls from `put` and
 `compile_stream` leave the deepest path unchanged.
 
@@ -556,15 +646,15 @@ only a lower bound. Trace lengths and sample counts can vary by run.
 
 ### Refuse one page short
 
-Two temporary copies of the same 34,304-byte compiler differ from the
+Two temporary copies of the same 43,008-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
-64 bytes beyond the measured maximum. This compiler needs 26 frames
+64 bytes beyond the measured maximum. This compiler needs 28 frames
 including the image, launch record, stack and leaf table. An 8 KiB request
-needs 27. The normal 16 KiB request needs 29.
+needs 29. The normal 16 KiB request needs 31.
 
 Suspend the smaller compiler, hold the remaining physical frames and abort
-it to return exactly 26 frames. The monitor must refuse the 27-frame launch
-without changing buffer or frame ownership. The 26-frame launch then uses
+it to return exactly 28 frames. The monitor must refuse the 29-frame launch
+without changing buffer or frame ownership. The 28-frame launch then uses
 the same input and destinations successfully. Release the held frames and
 retry both the refused compiler and the original NATIVE. Require identical
 assembly and diagnostics, unchanged input and saved output, and a second
@@ -594,7 +684,7 @@ exported from a separate translation.
 Everything outside those forms remains implementation work. In particular,
 object pointers, more integer ranks and literal forms, shifts, division,
 remainder, comparisons other than `<`, bitwise and logical operations,
-general statements and declarations, more arguments, preprocessing,
+general statements and declarations, more arguments, general preprocessing,
 aggregates, floating point and definitions after an emitted import
 remain open.
 Diagnostics currently identify the first error by zero-based physical byte

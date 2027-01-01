@@ -11,6 +11,7 @@ from cases import pairs
 import charmap_proof as charmap
 from external import CALLS, reference_image
 from q35_calls import external_calls, translate
+from q35_headers import header_checks
 from q35_stack import trace_options
 from q35_workspace import workspace_checks
 import source_parts
@@ -219,6 +220,7 @@ def run(machine, disk, folder, images, inputs, record):
         require(record["arithmetic_cases"] == 81, "Missing arithmetic cases")
         print("Arithmetic pairs passed", record["arithmetic_cases"])
         workspace_checks(boot, proof)
+        header_checks(boot, proof)
         graph = {b"high": [], b"payload": [], b"receive": [], b"narrow": [],
                  b"program_main": [b"high", b"payload", b"receive", b"payload", b"narrow"]}
         proof(boot, "boundary", boundary, graph, 511255, "long")
