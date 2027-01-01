@@ -5,6 +5,7 @@ See README.md. Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 import subprocess
 
 from bootstrap_test import builder
+import enums
 import headers as h
 import model
 import ordinary
@@ -13,6 +14,90 @@ from workspace import SPACE
 
 
 class HeaderChecks:
+    def test_enum_values_layout_and_scope(self):
+        source = (b"enum A { A, middle, last, }; enum B { zero, one };"
+                  b"struct C {char a; enum A A, next; char b;};"
+                  b"long program_main(void){long middle=7;return "
+                  b"sizeof(enum A)*100000+alignof(enum B)*10000+sizeof(struct C)*1000+"
+                  b"__builtin_offsetof(struct C,next)*100+(A+last+one+zero)*10+middle;}")
+        asm, _ = self.invoke("bootstrap", source, 32768)
+        self.assertEqual(model.run(asm)[0], 456837)
+        self.assertIn(b"ret i64 456837", self.clang_ir(source))
+        # Enumeration constants are int. A value with enum type has
+        # the target's unsigned int representation, even on return.
+        code = (b"enum E { A, B }; enum E f(enum E);"
+                b"enum E f(enum E B){if(B) return B;return -1;}"
+                b"long program_main(void){return (A-1<0)+f(A)+f(9);}")
+        wide = code.replace(b"return (A-1<0)", b"long n=A-1<0;return n")
+        for data, expected in ((code, 9), (wide, 4294967305)):
+            asm, _ = self.invoke("bootstrap", data, 32768)
+            self.assertEqual(model.run(asm)[0], expected)
+            self.assertIn(b"ret i64 %d" % expected, self.clang_ir(data))
+
+    def test_enum_refusals_and_retry(self):
+        full = enums.sequence(64)
+        main = h.INCLUDE + b"long program_main(void){return v63+v0;}"
+        stream = h.bundle(main, [(b"a", full)])
+        self.assertEqual(model.run(self.invoke("bootstrap", stream, 32768)[0])[0], 63)
+        tags = b"".join(b"enum E%d { x%d };" % (i, i) for i in range(16))
+        prefix = b"enum E {A}; enum F {B};"
+        bad = []
+        for data, mark, why in (
+                (enums.sequence(65), b"v64", b"enumerator limit"),
+                (tags + b"enum Last {z};", b"Last", b"tag limit"),
+                (b"enum {x};", b"{", b"expected identifier"),
+                (b"enum E {};", b"}", b"expected identifier"),
+                (b"enum E {x,,y};", b",y", b"expected identifier"),
+                (b"enum E {x y};", b"y", b"unexpected token"),
+                (b"enum E {x=3};", b"=", b"unexpected token"),
+                (b"enum E {return};", b"return", b"expected identifier"),
+                (b"enum E {x,x};", b"x", b"enumerator conflict"),
+                (b"enum E {x};enum F {x};", b"x", b"enumerator conflict"),
+                (b"typedef int x;enum E {x};", b"x", b"enumerator conflict"),
+                (b"int x(void);enum E {x};", b"x", b"enumerator conflict"),
+                (b"enum E {x};typedef int x;", b"x", b"typedef name conflict"),
+                (b"enum E {x};int x(void);", b"x", b"enumerator conflict"),
+                (b"struct E {int x;};enum E {y};", b"E", b"duplicate tag"),
+                (prefix + b"enum E {x};", b"E", b"duplicate tag"),
+                (prefix + b"struct C {struct E x;};", b"E", b"wrong tag kind"),
+                (prefix + b"int f(struct E *);", b"E", b"wrong tag kind"),
+                (b"struct S {int x;};enum S f(void);", b"S f", b"wrong tag kind"),
+                (b"struct S {enum S x;};", b"S x", b"wrong tag kind"),
+                (prefix + b"int f(enum E *);", b"*", b"unexpected token"),
+                (prefix + b"int f(enum E);int f(unsigned);", b"f(", b"incompatible declaration"),
+                (prefix + b"static enum X { C };", b"X", b"unknown tag"),
+                (prefix + b"enum X g(void);", b"X", b"unknown tag"),
+                (prefix + b"int g(enum E);int g(enum F);", b"g(", b"incompatible declaration"),
+                (prefix + b"enum E g(void);enum F g(void);", b"g(", b"incompatible declaration"),
+                (prefix + b"long g(void){return sizeof(struct E);}", b"E", b"wrong tag kind"),
+                (prefix + b"long g(void){return __builtin_offsetof(enum E,A);}",
+                 b"enum", b"expected keyword")):
+            bad.append((data, h.bundle(main, [(b"a", data)]),
+                        h.diagnostic(data.rindex(mark), why, b"a")))
+        self.check_header_retry(stream, bad)
+
+    def test_enum_last_tag_and_deep_lookup(self):
+        tags = b"".join(b"struct t%d {int n;};" % i for i in range(15))
+        source = b" " * 32768 + tags + enums.sequence(64) + b"long program_main(void){return "
+        for query, result in ((b"v63", 63), (b"sizeof(enum Count)", 4)):
+            data = source + b"("*23 + query + b")"*23 + b";}"
+            self.assertEqual(model.run(self.invoke("bootstrap", data, 32768)[0])[0], result)
+
+    def test_enum_external_and_char_pointer(self):
+        prefix = b"enum E {A};enum E read(const char *,enum E);"
+        body = b"long send(char *p){return read(p,A);}"
+        asm, log = self.invoke("bootstrap", prefix + body, 32768)
+        self.assertIn(b"argument=const char *,enum result=enum", log)
+        self.assertIn(b" call read\n movl %eax, %eax\n", asm)
+        self.invoke("as", asm, 16384)
+        for head, tail in ((prefix.replace(b"const ", b""), body.replace(b"char", b"const char")),
+                           (b"struct T {int x;};" + prefix, body.replace(b"char", b"struct T")),
+                           (prefix, body.replace(b"p,A", b"p,p"))):
+            code = head + tail
+            why = b"pointer used as integer" if b"p,p" in tail else b"incompatible pointer"
+            self.assertEqual(self.invoke("bootstrap", code, 32768, 4096, 1),
+                             (b"", h.diagnostic(code.rindex(b"p"), why)))
+
     def test_parameter_record_identity_and_qualification(self):
         tags = b"struct A {int x;};struct B {int x;};"
         proto = b"long read(const struct A *, int, struct B *);"

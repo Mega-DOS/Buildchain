@@ -1,18 +1,28 @@
 
-// Named file-scope structures. Stage 0 has one wide array left.
-// The first 16 rows hold tag, first field, end, size and alignment.
-// The next 64 hold field name, byte offset and type. Names borrow the
-// input. Field ranges are half-open word offsets in the same table.
+// Structures and enums share one tag namespace and one wide array.
+// Each tag row holds name, first member, end, size and alignment.
+// Struct ranges are word offsets starting at 80 (name, offset, type).
+// Enum ranges are indices 0..64 into the final 64 words. All ranges
+// are half-open. Names borrow the input.
 // Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
-static uint64_t records[16 * 5 + 64 * 3];
+static uint64_t records[16 * 5 + 64 * 3 + 64];
 static unsigned tags;
 static unsigned fields;
+static unsigned constants;
 
 static unsigned find_tag(unsigned at) {
     for (unsigned i = 0; i < tags; ++i) {
         if (same(records[i*5], at)) return i;
     }
     return 16;
+}
+
+static unsigned tag_index(unsigned at, bool enumeration) {
+    if (error) return 0;
+    unsigned index = find_tag(at);
+    if (index == 16) fail(at, "unknown tag");
+    else if ((records[index*5+1] < 80) != enumeration) fail(at, "wrong tag kind");
+    return index;
 }
 
 static unsigned find_field(unsigned row, unsigned at) {
@@ -88,12 +98,9 @@ static void record_definition(void) {
     while (!error && token != '}') {
         bool qualified = accept("const");
         unsigned base = NONE;
-        if (accept("struct")) {
-            unsigned at = name();
-            unsigned index = find_tag(at);
-            if (index == 16) fail(at, "unknown tag");
-            base = U64 + 1 + index;
-        } else base = integer();
+        if (accept("struct")) base = U64 + 1 + tag_index(name(), false);
+        else if (accept("enum")) base = U64 + 1 + tag_index(name(), true);
+        else base = integer();
         if (error) return;
         field(row, base, qualified);
         while (!error && take(',')) { field(row, base, qualified); }
@@ -112,16 +119,20 @@ static unsigned layout_query(void) {
     unsigned column = word("sizeof") ? 3 : word("alignof") ? 4 : 0;
     next();
     need('(');
-    keyword("struct");
-    unsigned row = find_tag(start) * 5;
-    if (row == 16 * 5) fail(start, "unknown tag");
+    bool enumeration = column && accept("enum");
+    if (!enumeration) keyword("struct");
+    // Inline the kind check here to keep the deepest query within
+    // the same fixed stack bound as an ordinary name lookup.
+    unsigned slot = find_tag(start) * 5;
+    if (slot == 16 * 5) fail(start, "unknown tag");
+    else if ((records[slot+1] < 80) != enumeration) fail(start, "wrong tag kind");
     need(NAME);
     if (error) return 0;
-    unsigned slot = row + column;
-    if (!column) {
+    if (column) slot += column;
+    else {
         need(',');
         if (error) return 0;
-        slot = find_field(row, start);
+        slot = find_field(slot, start);
         if (!slot) fail(start, "unknown field");
         need(NAME);
         slot += 1;

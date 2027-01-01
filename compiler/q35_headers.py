@@ -2,6 +2,7 @@
 
 See README.md. Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 """
+import enums
 import headers as h
 import parameters
 import records
@@ -47,6 +48,10 @@ def parameter_checks(boot, proof, record):
     # Translate and assemble the caller of the real prototype too. Its
     # external provider is not present in this guest. Check the same
     # caller that ran against Core's implementation in test_parameters.py.
+    record["wrapper"] = wrapper(boot, folder, entries)
+
+
+def wrapper(boot, folder, entries):
     root = boot.folder / folder / "wrapper"
     stream = h.bundle(parameters.WRAPPER, entries)
     asm, log = translate(boot, root, stream, "ASM")
@@ -58,9 +63,8 @@ def parameter_checks(boot, proof, record):
     obj = get(boot.port, "OBJ", root / "unit.obj")
     require(get(boot.port, "LOG", root / "AS.log") == b"assembled\r\n", "Wrong AS log")
     parameters.check_wrapper(asm, obj)
-    record["wrapper"] = dict(source=identity(stream), s=identity(asm), obj=identity(obj),
-                             evidence=log.decode())
     drop(boot.port, "ASM", "OBJ", "LOG")
+    return dict(source=identity(stream), s=identity(asm), obj=identity(obj), evidence=log.decode())
 
 
 def header_checks(boot, proof):
@@ -84,6 +88,13 @@ def header_checks(boot, proof):
             "Unexpected public record client cost")
     record["parameters"] = {}
     parameter_checks(boot, proof, record["parameters"])
+    _, entries = h.public_files(ROOT)
+    full = record["enums"] = {}
+    client = recovery(boot, proof, "headers/enums", full, h.bundle(enums.PROGRAM, entries),
+                      enums.GRAPH, enums.ANSWER, "unsigned long", enums.refusals(entries))
+    require(client["static_stack_bytes"] == 160 and client["peak_nodes"] == 37,
+            "Unexpected full header client cost")
+    full["wrapper"] = wrapper(boot, "headers/enums", entries)
 
     # The reviewed AS predates ordinary objects. Check the unmodified
     # production CC output against the earlier ordinary and FILTER bytes.

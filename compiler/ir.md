@@ -90,8 +90,10 @@ the resulting relocation and program bytes.
 The [parameter parser](parts/parameters.inc) packs up to five type
 bytes into the existing 64-bit signature word. The first parameter
 occupies the low byte. Unused bytes are zero. Integer aliases resolve
-to their canonical types. Codes 11–26 select complete tags by index.
-A pointer adds 32 and a const pointee adds another 64. Two tags with
+to their canonical types. Codes 11–26 select structure tags by index.
+A pointer adds 32 and a const pointee adds another 64. Codes 128–143
+select enum tags. The parser maps those to `U32` at value boundaries,
+including parameter loads, guarded returns and calls. Two tags with
 the same layout stay distinct. Redeclaration compares the result
 and the entire word, including argument order and pointee qualifiers.
 Names borrow the original input only during the current declaration or
@@ -125,8 +127,14 @@ heap or concurrent entry.
   flag and all typedefs survive the return to the parent. A fresh stream
   starts with empty tables and reinitializes each row before use.
 - The [record table](parts/records.inc) keeps a tag, a range of members,
-  byte size and alignment for each structure. Members retain the name,
-  offset and type, including pointer and base qualification. A query
+  byte size and alignment for each structure or enum. Structure fields
+  retain the name, offset and type, including pointer and base
+  qualification. Fields use codes 11–26 for either kind of tag.
+  Structure ranges start at word 80 or later. Enum ranges use indices
+  into the final 64 words starting at word 272. The low 16 bits of
+  each [enumerator](parts/enums.inc) locate its declaration in the
+  40,960-byte workspace. The upper bits hold its value, at most 63.
+  Each use becomes an `I32` literal at the use site. A layout query
   resolves to one `LITERAL` row with type `U64`, the operator's physical
   byte and the computed value. Lowering needs no tag or member lookup.
 - `body[0]` owns the current signature index, parameter count,
@@ -155,7 +163,8 @@ private assembly. Both leave an incomplete destination. AS must refuse it.
 ## Cost
 
 The [seed assembly check](workspace_host.py) accounts for every zero-filled
-object. Record layout increases the total from 52,618 to 54,802 bytes.
+object. Enum support adds 512 bytes for names and values and four bytes
+for the count, increasing the total from 54,802 to 55,318 bytes.
 The initialized translation
 record occupies another 48 bytes, including the role request and padding.
 The following measurements use the unpadded 144-file
@@ -170,7 +179,7 @@ The following measurements use the unpadded 144-file
 | File bounds, line position, row, header and visit counts | 24 | Six 32-bit words |
 | File index and saved cursors | 432 | Main row and eight optional headers, six 64-bit words each |
 | Integer typedefs | 260 | One count plus 16 spelling and type pairs |
-| Structure tags and fields | 2,184 | Two counts, 16 five-word tag rows and 64 three-word field rows |
+| Tags, fields and constants | 2,700 | Three counts, 16 five-word tags, 64 three-word fields and 64 one-word enumerators |
 | Signatures and spellings | 2,048 | 13 of 31 usable rows, 64 bytes per row |
 | Function record and recursion depth | 32 | One 28-byte record and one counter |
 | Local names, base slots, widths, types and readiness | 360 | One local and one value slot, 40 bytes |
@@ -202,7 +211,8 @@ The object occupies 544 bytes and the executable 1,024 bytes. The entry's
 80-byte frame, return address and saved RBP cost 96 bytes.
 
 The [public function caller](README.md#pass-record-pointers) uses
-1,888 stream bytes, 460 assembly bytes, 266 log bytes and ten IR rows.
+1,888 stream bytes with the prefix or 3,783 with the full header.
+Both use 460 assembly bytes, 266 log bytes and ten IR rows.
 AS produces 265 bytes of COFF with one external reference. The caller
 uses 64 stack bytes including the saved frame pointer and return
 address. Its self-contained companion uses 2,203 stream bytes, 1,949
@@ -211,11 +221,19 @@ links to a 1,024-byte image. The deepest path uses 192 bytes through
 `program_main`, `grid` and `measure` (32 + 64 + 96).
 Parameter support adds no zero-filled storage or wide array.
 
-NATIVE occupies twelve code pages, one read-only page, one initialized
+The [full enum client](README.md#use-the-complete-public-header) uses
+11 tags, 32 fields and 35 constants, or 1,500 bytes including the three
+counts. It uses 14 signatures including its own two definitions.
+The 4,161-byte input and 2,057-byte assembly leave 34,742 shared bytes.
+The log occupies 297 bytes. Peak IR is 37 rows. The 578-byte object
+links to a 1,024-byte image. The deepest path uses 160 bytes through
+`program_main` and `choose` (128 + 32).
+
+NATIVE occupies thirteen code pages, one read-only page, one initialized
 writable page and fourteen zero-filled pages. The 40 KiB array starts
 28 bytes into BSS, so it touches eleven of those pages at exact fit.
 A launch record, four committed stack pages and one leaf table bring
-the launch to 34 physical pages. The guard and PE header have no frame.
+the launch to 35 physical pages. The guard and PE header have no frame.
 The [stack check](README.md#measure-the-compiler-stack) covers the
 compiler's own 4,032-byte bound. The generated programs reserve 16 KiB
 each and use fixed call paths of 208 bytes for eight directories and

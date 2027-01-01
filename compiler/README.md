@@ -147,20 +147,21 @@ into Core's actual 3,508-byte [public header](https://github.com/Mega-DOS/Core/b
 It handles `#pragma once` at 287. Add one file at a time to see which
 input the compiler needs next. Offsets are zero-based within that file.
 
-| Supplied after CHARMAP | Stream bytes | First diagnostic in `md/executive/tui.h` |
+| Supplied after CHARMAP | Stream bytes | First diagnostic |
 | --- | ---: | --- |
-| Public header | 4,545 | 300, missing `stddef.h` |
-| Also `stddef.h` | 4,585 | 320, missing `stdint.h` |
-| Also `stdint.h` | 4,647 | 1,613, unsupported `enum tui_focus` |
+| Public header | 4,545 | Header byte 300, missing `stddef.h` |
+| Also `stddef.h` | 4,585 | Header byte 320, missing `stdint.h` |
+| Also `stdint.h` | 4,647 | CHARMAP byte 275, `expected type` |
 
 The two standard header inputs are **test declarations** for the three
 LP64 names used by this public header. They define `size_t` as unsigned
 long, `int32_t` as int and `uint32_t` as unsigned int. C23 supplies
-`bool`. CC reads five structure definitions starting at byte 341,
-the six prototypes from `tui_init` through `tui_cursor`, then
-`struct tui_items`. The complete client still needs enums, later
-prototypes, static storage for the screen and cells, string and
-compound literals, field access, void calls and aggregate arguments.
+`bool`. CC reads all eight structures, three enums and twelve public
+prototypes through `tui_entry`. It returns to CHARMAP, reads the
+`glyph_column` prototype and stops at `struct` in
+`static struct tui_cell cells[2000];`. File-scope object storage is
+the next obstacle. The client also needs addresses, string and compound
+literals, field access, void calls and aggregate arguments.
 
 **Input for this experiment.** The monitor supplies just one counted
 stream. Append bytes `1E 48 0A` to the original main file to enable
@@ -241,7 +242,7 @@ TUI library. A native CHARMAP link and run remain open.
 ### Measure a record
 
 [CC](parts/records.inc) accepts named, nonempty file-scope structures.
-Use integer fields, earlier complete structures and single pointers to
+Use integer fields, earlier complete structures or enums and single pointers to
 either, including pointers to the structure being defined. A leading
 `const` qualifies the base type. Each comma-separated declarator owns
 its own `*`. Tags, members of each structure and ordinary names have
@@ -257,7 +258,7 @@ just fifteen definitions.
 
 The [layout client](records.py) uses the first 972 unmodified bytes of
 the public header through `tui_screen`. Keep this successful prefix
-test separate from the full-header refusal above. The client checks
+test separate from the CHARMAP refusal above. The client checks
 text length placement, rectangle height, screen size, alignment and
 cursor placement. It then computes the byte position of cell 167's
 paper colour in CHARMAP's array.
@@ -287,7 +288,8 @@ The [focused AMD64 check](test_parameters.py) feeds CC the first
 1,613 unchanged bytes of the public header and the two scalar fixtures.
 This prefix ends immediately before the enum. It includes the unnamed
 screen pointer at byte 986 and the named cell pointer in the same
-declaration. CC translates this [caller](parameters.py).
+declaration. CC translates this [caller](parameters.py) with both that
+prefix and the entire unchanged header. The assembly must match.
 
 ~~~c
 bool open_grid(struct tui_screen *screen, struct tui_cell *cells) {
@@ -318,6 +320,35 @@ both pointers and returns 80 × 10,000 + 25 × 100 + 2,000 = **804,500**.
 The harness keeps its assembly and executable through twelve refusals,
 runs the saved program and checks a fresh build. See `headers.parameters`
 in the report. The guest does not supply a TUI library for this test.
+
+### Use the complete public header
+
+[CC](parts/enums.inc) accepts named file-scope enums with one or more
+identifiers and an optional trailing comma. Each list starts at zero
+and counts up by one. The names denote `int` constants and share the
+ordinary namespace with functions and typedefs. A parameter or local
+can hide a constant. Enum tags and struct tags share a separate namespace.
+Explicit values, fixed underlying types and forward declarations remain
+unsupported.
+
+On this AMD64 target these nonnegative enums have the representation
+of `unsigned int`, with four-byte size and alignment. CC retains the
+declared tag in fields and signatures. It requires the same enum tag
+when redeclaring a parameter or result, even where C allows the compatible
+integer type. Integer conversions apply at calls and returns. CC accepts
+`sizeof` and `alignof` on a complete enum. Member offsets require a struct.
+
+The [full client](enums.py) uses the public focus, key and result
+constants, passes a key, returns a result, and measures the controls
+and event layouts. Expect **5,322,708**. The focused AMD64 check runs
+both the generated assembly and an independent Clang build of the
+original C. The [Q35 test](q35_headers.py) requires the same result,
+checks the retained assembly and executable through eight refusals,
+runs the saved executable and compares a fresh translation and link.
+See `headers.enums` and `builds["headers/enums/client"]`. The conflicts
+include the return type of `tui_input`, the scratch pointer in `tui_open`
+and the const pointer in the final prototype. A separate check requires
+the original `tui_init` relocation and caller bytes with the full header.
 
 ## Request ordinary program objects
 
@@ -419,6 +450,7 @@ on its published compiler revision.
 | [integers](parts/integers.inc) | LP64 promotions, common type, type spelling and integer typedefs |
 | [nodes](parts/nodes.inc) | Function storage, typed operations, byte locations and conversions |
 | [records](parts/records.inc) | Named structures, member types, checked layout and constant queries |
+| [enums](parts/enums.inc) | Named enumerations, integer constants and function result types |
 | [locals](parts/locals.inc) | Fixed slots, definite assignment and constant byte indices |
 | [parameters](parts/parameters.inc) | Signature types, named parameters and checked operands |
 | [statements](parts/statements.inc) | Local declarations, stores, loops and guarded returns |
@@ -435,7 +467,7 @@ duplicates, wrong order, changed bytes, failed writes and retry.
 `make test-compiler` and `make compiler-q35` reconstruct fresh bytes
 themselves. A stale generated file cannot satisfy either command.
 
-A native builder can use the same procedure. Read the 240-byte ASCII
+A native builder can use the same procedure. Read the 255-byte ASCII
 manifest, bounded at 1 KiB. Each LF-terminated line contains a leaf name,
 one space and its decimal byte count. Require unique names and the stated
 lengths. Copy the parts in that order into one new destination. Check each
@@ -450,18 +482,18 @@ wc -c .build/compiler/cc.c
 shasum -a 256 .build/compiler/cc.c
 ```
 
-The result is 49,294 bytes with SHA-256
-`1e82bdb9253394489ac2e91ffbedcaf5ce5cdbeee8ac7ae80ac1acccb6b7640d`.
+The result is 52,597 bytes with SHA-256
+`ca086c27ab5c157ad2258829b10f5317a4da1a0e4320c22f08978c73c9c6c8fb`.
 The largest part is 5,950 bytes. The host holds the parts and joined
-bytes together during assembly, 98,588 payload bytes plus metadata and
-interpreter overhead. During file publication the new copy needs 49,294
+bytes together during assembly, 105,194 payload bytes plus metadata and
+interpreter overhead. During file publication the new copy needs 52,597
 bytes beside any retained output. A streaming implementation can fill the
 destination directly with a bounded copy buffer. On Q35 the host uploads
 the checked stream once. The guest receives one 52 KiB page-rounded
 source buffer. This test does not run a guest file collector.
 
-Stage 0 uses 322,014 of 507,904 arena bytes for the source and 272,720
-assembly bytes. AS produces 65,756 bytes and LD produces a 53,760-byte
+Stage 0 uses 343,686 of 507,904 arena bytes for the source and 291,089
+assembly bytes. AS produces 70,136 bytes and LD produces a 57,344-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
 exact instruction stream. The static bound is 4,032 bytes.
 
@@ -567,7 +599,8 @@ the same compiler instance after a failed translation.
 | Diagnostic and evidence stream staging | 4,096 bytes |
 | Supplied headers | 8, at most 32 visits, 63 bytes per key |
 | Integer typedef names | 16 |
-| Structure tags and fields per translation | 16 tags, 64 fields total |
+| Structure and enum tags together | 16 per translation |
+| Structure fields and enum constants | 64 of each per translation |
 | Identifier | 31 bytes |
 | Decimal literal magnitude | 4,294,967,295 |
 | Distinct function signatures, including the entry | 31 |
@@ -682,8 +715,8 @@ saved frame pointer and the fixed allocation in each prologue. The stream
 entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
-The 47,803-byte code section starts at 0x40001000. The first instruction
-of `expression` is at 0x40008C45. The splice check uses a 32-byte frame
+The 51,263-byte code section starts at 0x40001000. The first instruction
+of `expression` is at 0x400098DD. The splice check uses a 32-byte frame
 and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
 including its return slot and saved RBP. Its calls from `put` and
 `compile_stream` leave the deepest path unchanged.
@@ -707,7 +740,8 @@ The argument conversion path from `atom` is also bounded by 192 bytes.
 `argument`, `convert`, `node` and `fail` cost 48 + 48 + 64 + 32.
 List construction starts only after conversion returns.
 The innermost `layout_query` has the same 64-byte frame as `atom`.
-Its `find_tag` and `find_field` calls each cost 48 bytes, like `lookup`.
+Its `find_tag` and `find_field` calls each cost 48 bytes, like `lookup`
+and `enumerator`.
 These paths reach the same bound. The host accepts this byte budget
 and refuses 4,031. A separate synthetic
 caller and leaf fit exactly 16,384 bytes and exceed the budget at 16,400.
@@ -738,15 +772,15 @@ only a lower bound. Trace lengths and sample counts can vary by run.
 
 ### Refuse one page short
 
-Two temporary copies of the same 53,760-byte compiler differ from the
+Two temporary copies of the same 57,344-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
-64 bytes beyond the static bound. This compiler needs 31 frames
+64 bytes beyond the static bound. This compiler needs 32 frames
 including the image, launch record, stack and leaf table. An 8 KiB request
-needs 32. The normal 16 KiB request needs 34.
+needs 33. The normal 16 KiB request needs 35.
 
 Suspend the smaller compiler, hold the remaining physical frames and abort
-it to return exactly 31 frames. The monitor must refuse the 32-frame launch
-without changing buffer or frame ownership. The 31-frame launch then uses
+it to return exactly 32 frames. The monitor must refuse the 33-frame launch
+without changing buffer or frame ownership. The 32-frame launch then uses
 the same input and destinations successfully. Release the held frames and
 retry both the refused compiler and the original NATIVE. Require identical
 assembly and diagnostics, unchanged input and saved output, and a second
@@ -762,8 +796,9 @@ It handles ASCII input, decimal integers with optional unsigned suffix,
 multiplication, less-than comparisons, conditional expressions and calls
 to earlier helpers.
 An external prototype accepts `void` or up to five optionally named
-parameters. Each can be an integer, a complete named record or a
-single pointer to such a record. The `extern` keyword is optional.
+parameters. Each can be an integer including a named enum, a complete
+named record or a single pointer to plain `char` or such a record.
+The `extern` keyword is optional.
 Compatible declarations share a
 signature. AS receives one `.extern` per referenced helper. A conflicting
 declaration points to the later name. A missing or extra argument points
@@ -774,7 +809,7 @@ for all parameters. Pointer arguments preserve the tag and may add
 `const` to the pointee. Literal zero can supply a null pointer.
 Pointers can serve as conditions. The first four arguments can be
 computed. AS can load R8 only from an immediate. For an int or long
-parameter of either signedness, CC accepts a fifth argument if parsing
+parameter of either signedness or a named enum, CC accepts a fifth argument if parsing
 produces a literal node from 0 to 2,147,483,647. This includes record
 layout queries folded to a literal. CC refuses other cases before emission.
 Each definition has an integer result, a final return and optional guarded returns.

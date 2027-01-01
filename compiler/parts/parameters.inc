@@ -5,15 +5,19 @@
 // Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 static unsigned parameter_type(void) {
     bool qualified = accept("const");
+    if (!qualified && accept("enum")) return 128 + tag_index(name(), true);
+    if (word("char")) {
+        next();
+        if (accept("const")) qualified = true;
+        if (take('*')) return CHAR + 32 + (qualified ? 64 : 0);
+        if (qualified) fail(start, "expected pointer");
+        return CHAR;
+    }
     if (!accept("struct")) {
         if (qualified) fail(start, "expected struct");
         return integer();
     }
-    unsigned at = name();
-    if (error) return NONE;
-    unsigned tag = find_tag(at);
-    if (tag == 16) fail(at, "unknown tag");
-    unsigned t = U64 + 1 + tag;
+    unsigned t = U64 + 1 + tag_index(name(), false);
     if (accept("const")) qualified = true;
     if (take('*')) return t + 32 + (qualified ? 64 : 0);
     return t;
@@ -41,7 +45,7 @@ static uint64_t parameter_list(void) {
         local_names[i] = at;
         base_slot[i] = i;
         width[i] = 0;
-        cell_type[i] = t;
+        cell_type[i] = value_type(t);
         ready[i] = 1;
         types = types + place * t;
         place = place << 8;
@@ -71,7 +75,7 @@ static void definition_parameters(unsigned at, uint64_t types) {
 // level. Keep their fixed frames out of one another's call paths.
 static unsigned argument(unsigned value, uint64_t types, unsigned list) {
     if (error) return 0;
-    types = types & 255;
+    types = value_type(types & 255);
     if (op[list] == ',' && other[list] == 4) {
         // AS can only load R8 from a signed 32-bit immediate. Accept
         // literals whose bits already represent the destination value.

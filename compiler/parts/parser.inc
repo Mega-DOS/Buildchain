@@ -29,6 +29,8 @@ static unsigned atom(void) {
     at = name();
     unsigned fn = local_index(at);
     if (fn) return load_local(element(fn), at);
+    fn = enumerator(at);
+    if (fn) return enum_literal(fn, at);
     fn = lookup(at);
     if (!fn || fn == body[0].symbol) {
         fail(at, "unknown name");
@@ -103,10 +105,11 @@ static void function(void) {
     struct translation *u = &unit[0];
     struct function_ir *f = &body[0];
     bool local = accept("static");
-    if (!local && word("extern")) next();
-    unsigned result_type = accept("void") ? NONE : integer();
+    unsigned result_type = function_result(local);
+    if (error || result_type == 255) return;
     bool main_function = word("program_main");
     unsigned at = declarator();
+    if (!error && enumerator(at)) fail(at, "enumerator conflict");
     unsigned previous = lookup(at);
     need('(');
     uint64_t parameter = parameter_list();
@@ -150,5 +153,5 @@ static void function(void) {
     need('{');
     unsigned result = statements();
     f->expression_type = type[result];
-    f->root = convert(result, results[current]);
+    f->root = convert(result, value_type(results[current]));
 }

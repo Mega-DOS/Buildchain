@@ -45,12 +45,14 @@ static unsigned integer(void) {
     return u ? t + 1 : t;
 }
 
+static unsigned enumerator(unsigned at);
+
 static void type_alias(void) {
     unsigned t = integer();
     unsigned at = name();
     if (error) return;
     unsigned old = alias_type(at);
-    if (lookup(at) || (old && old != t)) fail(at, "typedef name conflict");
+    if (lookup(at) || enumerator(at) || (old && old != t)) fail(at, "typedef name conflict");
     if (!old && aliases == 16) fail(at, "typedef limit");
     need(';');
     if (!error && !old) {

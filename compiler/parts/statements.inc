@@ -13,7 +13,7 @@ static unsigned statements(void) {
             unsigned test = expression(1);
             need(')');
             keyword("return");
-            unsigned t = results[f->symbol];
+            unsigned t = value_type(results[f->symbol]);
             unsigned value = convert(expression(1), t);
             need(';');
             unsigned id = node(GUARD, t, at);

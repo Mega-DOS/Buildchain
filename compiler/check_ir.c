@@ -219,7 +219,7 @@ int main(int argc, char **argv) {
         assert(!unit[0].signatures && !unit[0].exports && !unit[0].labels && !unit[0].peak);
         assert(!pos && !start && !token && !number && !number_type);
         assert(!file_row && !file_begin && !limit && !line_head && !headers && !visits && !aliases);
-        assert(!tags && !fields);
+        assert(!tags && !fields && !constants);
         assert(!length && !used && !logged && !bad && !error);
     }
     return 0;

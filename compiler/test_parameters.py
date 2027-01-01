@@ -8,6 +8,7 @@ from runpy import run_path
 import subprocess
 
 import test_compiler as tests
+import enums
 import headers as h
 import parameters as p
 
@@ -35,6 +36,7 @@ def main(core):
     c.setUpClass()
     root = c.work
     entries = p.prefix(core)
+    _, full = h.public_files(core)
     for name, stream, expected in h.public_inputs(core):
         actual = c.invoke("bootstrap", stream, 32768, 4096, 1)
         print(name, len(stream), actual)
@@ -53,8 +55,9 @@ def main(core):
     files = []
     for name, n in (("open_grid", 2000), ("short_grid", 1999)):
         src = p.WRAPPER.replace(b"open_grid", name.encode()).replace(b"2000", str(n).encode())
-        data = h.bundle(src, entries)
+        data = h.bundle(src, full)
         text, evidence = c.invoke("bootstrap", data, 32768)
+        c.assertEqual(text, c.invoke("bootstrap", h.bundle(src, entries), 32768)[0])
         obj, _ = c.invoke("as", text, 16384)
         if n == 2000:
             p.check_wrapper(text, obj)
@@ -75,6 +78,26 @@ def main(core):
     subprocess.run([*cc, root / "entry.c", root / "program.s", "-o", root / "program"], check=True)
     subprocess.run([root / "program"], check=True)
     print("self-contained return", p.ANSWER, "stack", frames(asm, p.GRAPH))
+
+    # Compare the complete header with independent C23 layout, values
+    # and calls. Only the reference compiler sees the system includes.
+    stream = h.bundle(enums.PROGRAM, full)
+    c.check_header_retry(stream, enums.refusals(full))
+    asm, log = c.invoke("bootstrap", stream, 32768)
+    stack = frames(asm, enums.GRAPH)
+    c.assertEqual(stack, 160)
+    c.assertIn(b"peak_nodes=37\r\n", log)
+    print("enums", len(stream), len(asm), len(log), len(c.invoke("as", asm, 16384)[0]),
+          len(c.image(asm)), "stack", stack, log)
+    (root / "native.s").write_bytes(asm)
+    (root / "reference.c").write_bytes(enums.PROGRAM)
+    (root / "entry.c").write_text("long program_main(void);\n"
+                                  f"int main(void){{return program_main() != {enums.ANSWER};}}\n")
+    for source in ("native.s", "reference.c"):
+        subprocess.run([*cc, "-I", core / "executive/include/public", root / "entry.c",
+                        root / source, "-o", root / "program"], check=True)
+        subprocess.run([root / "program"], check=True)
+        print(source, "full header return", enums.ANSWER)
 
 
 if __name__ == "__main__":

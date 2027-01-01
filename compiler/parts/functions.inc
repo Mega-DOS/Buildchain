@@ -10,6 +10,9 @@ static void describe(unsigned t) {
     else if (t == U32) report("unsigned");
     else if (t == I64) report("long");
     else if (t == U64) report("unsigned long");
+    else if (t >= 128) report("enum");
+    else if (t == CHAR + 96) report("const char *");
+    else if (t == CHAR + 32) report("char *");
     else if (t >= 96) report("const record *");
     else if (t >= 32) report("record *");
 }
@@ -47,7 +50,7 @@ static void record_call(unsigned current, unsigned id) {
     report(" argument=");
     describe_parameters(params[fn], false);
     report(" result=");
-    describe(type[id]);
+    describe(results[fn]);
     report("\r\n");
 }
 
@@ -89,7 +92,7 @@ static void generate(const struct function_ir *f) {
         // A bool parameter arrives in the low byte. Only conversions *to* bool
         // test the whole source value for nonzero.
         if ((types & 255) == BOOL) emit(" movzbq %al, %rax\n");
-        else canonical(types & 255);
+        else canonical(value_type(types & 255));
         emit(" movq %rax, ");
         slot(i);
         emit("\n");

@@ -1,7 +1,8 @@
 
 // The live prefix 1..body[0].count belongs to one function. Every row
-// has an operation, resolved type and physical source byte. CALL uses
-// arg for its converted operand (zero for void) and right for a signature.
+// has an operation, resolved type and physical source byte. CALL.arg is
+// zero, one converted operand or the last comma row of an argument list.
+// CALL.right selects the signature.
 // SELECT uses all three operands. Slot zero is read-only failure state.
 static uint8_t op[NODES];
 static uint8_t type[NODES];
@@ -54,8 +55,13 @@ static unsigned convert(unsigned id, unsigned target) {
     if (result) arg[result] = id;
     return result;
 }
+// Signature bytes 128..143 retain enum tag identity. Expressions and
+// the integer calling convention use the target's unsigned int type.
+static unsigned value_type(unsigned t) {
+    return t >= 128 ? U32 : t;
+}
 static unsigned call(unsigned at, unsigned fn, unsigned input) {
-    unsigned id = node(CALL, results[fn], at);
+    unsigned id = node(CALL, value_type(results[fn]), at);
     if (id) {
         arg[id] = input;
         right[id] = fn;
