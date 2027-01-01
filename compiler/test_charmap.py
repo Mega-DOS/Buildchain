@@ -13,6 +13,8 @@ import subprocess
 import sys
 from tempfile import mkdtemp
 
+from charmap_link import check_direct
+
 HERE = Path(__file__).resolve().parent
 # Independently expected System V AMD64 integer-class arguments, in order.
 CALLS = {
@@ -42,8 +44,8 @@ def check_arguments(flags, work, library):
                    check=True)
     helper = work / "glyph_column.o"
 
-    def observe(name, expected, *, retry=False, probe=None):
-        caller = "charmap" if probe else name
+    def observe(name, expected, *, retry=False, probe=None, members=None):
+        caller = "charmap" if probe or members else name
         abi = work / ("charmap_abi-retry.o" if retry else "charmap_abi.o")
         obj = work / (caller + ".o")
         if redirect:
@@ -52,8 +54,8 @@ def check_arguments(flags, work, library):
                 subprocess.run([*flags, *redirect, "-c", work / (caller + ".c"), "-o", obj],
                                check=True)
         program = work / (name + ("-observed-retry" if retry else "-observed"))
-        subprocess.run([cc, *wrap_flags, obj, helper, probe or observer, abi, library, "-o", program],
-                       check=True)
+        subprocess.run([cc, *wrap_flags, obj, helper, probe or observer, abi,
+                        *(members or (library,)), "-o", program], check=True)
         result = subprocess.run([program])
         if result.returncode != expected:
             raise ValueError(f"{name}: expected observer status {expected}, got {result.returncode}")
@@ -221,6 +223,7 @@ def check(core, work):
     truncated = work / "truncated.a"
     truncated.write_bytes(library.read_bytes()[:24])
     foreign = foreign_archive(core, work, cc)
+    check_direct(flags, work, library, foreign, program, before, observe)
     for reason, inputs, cause in (
             ("missing", [], "undefined (?:symbols?|reference)"),
             ("damaged", [truncated], "malformed archive|file format not recognized"),
