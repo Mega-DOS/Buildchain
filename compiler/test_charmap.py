@@ -28,14 +28,14 @@ CALLS = {
 
 
 def check_arguments(flags, work, library):
-    """Exercise the same client with and without a label and cursor observer."""
+    """Observe each client import in order, forwarding to the installed providers."""
     cc = flags[0]
-    wraps = ["tui_label", "tui_cursor"]
+    wraps = list(CALLS)
     wrap_flags = [f"-Wl,--wrap={name}" for name in wraps]
     redirect = []
     observer_flags = []
     if sys.platform == "darwin":
-        # Darwin ld has no --wrap. Redirect just these two imports in a
+        # Darwin ld has no --wrap. Redirect these client imports in a
         # separate build of each caller, keeping its public declarations.
         wrap_flags = []
         redirect = [f"-D{name}=__wrap_{name}" for name in wraps]
@@ -63,9 +63,12 @@ def check_arguments(flags, work, library):
         print(f"{name}: observer status {expected}")
 
     observe("charmap", 0)
+    print("Verified init, clear on same grid (aabbcc/101020), column, label and cursor")
     print("Verified e2 94 8c, length 3, rect (7,2,1,1), style 101020/ffe280, cursor (7,2), 2000 cells")
     print("LP64 record copies passed, rect (-17,6,4,3), count 0x100000003, rendered cell and screen")
     source = (work / "charmap.c").read_text()
+    clear = "tui_clear(&screen, (struct tui_style){0xaabbcc, 0x101020});"
+    column = "int x = glyph_column(3);"
     # Change only private test copies. A four-byte count includes the literal's
     # terminating NUL, so even the overcount stays within the source object.
     for name, old, new, status, hidden in (
@@ -79,7 +82,17 @@ def check_arguments(flags, work, library):
             ("ink", "{0x101020, 0xffe280}", "{0x101021, 0xffe280}", 14, False),
             ("paper", "{0x101020, 0xffe280}", "{0x101020, 0xffe281}", 14, False),
             ("cursor", "cursor(&screen, x, 2)", "cursor(&screen, x, 3)", 15, False),
-            ("background", "0xaabbcc", "0xaabbcd", 18, True)):
+            ("background", "0xaabbcc", "0xaabbcd", 27, True),
+            ("clear-paper", "0xaabbcc, 0x101020", "0xaabbcc, 0x101021", 28, True),
+            ("overwritten", clear, "tui_clear(&screen, (struct tui_style){0x123456, 0xabcdef});\n    "
+             + clear, 27, True),
+            ("extra-clear", clear, clear + "\n    " + clear, 25, True),
+            ("clear-copy", clear, "struct tui_screen copy = screen;\n    " +
+             clear.replace("&screen", "&copy"), 26, True),
+            ("clear-grid", clear, "static struct tui_cell other[2000];\n    screen.cells = other;\n    "
+             + clear + "\n    screen.cells = cells;\n    " + clear, 26, True),
+            ("late-clear", clear + "\n    " + column, column + "\n    " + clear, 25, True),
+            ("after-clear", clear, clear + "\n    cells[0].style.ink ^= 1;", 18, True)):
         if source.count(old) != 1:
             raise ValueError(f"{name}: expected a unique test edit")
         src = work / (name + ".c")
@@ -111,6 +124,27 @@ def check_arguments(flags, work, library):
         subprocess.run([*flags, *observer_flags, "-c", src, "-o", obj], check=True)
         observe(name, status, probe=obj)
     return observe
+
+
+def check_clear_registers(amd64, work):
+    """Check the two actual argument loads in Clang's freestanding AMD64 listing."""
+    subprocess.run([*amd64, "-S", work / "overwritten.c", "-o", work / "overwritten.s"],
+                   check=True)
+    normal = (0xaabbcc, 0x101020)
+    for name, styles in (("charmap", [normal]), ("overwritten", [(0x123456, 0xabcdef), normal])):
+        lines = (work / (name + ".s")).read_text().splitlines()
+        code = [" ".join(line.partition("#")[0].split()) for line in lines]
+        code = [line for line in code if line]
+        sites = [i for i, line in enumerate(code) if line == "callq tui_clear"]
+        if len(sites) != len(styles):
+            raise ValueError(f"{name}: unexpected clear calls {sites}")
+        for site, (ink, paper) in zip(sites, styles):
+            # One INTEGER eightbyte, little endian. Writing EDI zero-extends to RDI.
+            word = ink | (paper << 32)
+            loads = code[site - 2:site]
+            if set(loads) != {"movl $screen, %edi", f"movabsq ${word}, %rsi"}:
+                raise ValueError(f"{name}: unexpected AMD64 clear arguments {loads}")
+            print(f"{name}: tui_clear RDI=&screen RSI={word:#018x}")
 
 
 def refuse_header(flags, work, header, name, old, new, check, diagnostic):
@@ -258,6 +292,7 @@ def check(core, work):
     subprocess.run([program], check=True)
     before = program.read_bytes()
     observe = check_arguments(flags, work, library)
+    check_clear_registers(amd64, work)
     check_layout(flags, work, header, program, before)
     # Failed links use a new destination. Keep the working file runnable.
     truncated = work / "truncated.a"
@@ -291,6 +326,9 @@ def check(core, work):
         if obj.read_bytes() != (work / (name + ".o")).read_bytes():
             raise ValueError(f"{name}: changed object on valid retry")
     observe("charmap", 0, retry=True)
+    if (sys.platform == "linux" and (work / "charmap-observed-retry").read_bytes() !=
+            (work / "charmap-observed").read_bytes()):
+        raise ValueError("Changed observed client on valid retry")
     subprocess.run([*link[:-1], work / "check_charmap-retry.o", library, "-o", work / "retry"],
                    check=True)
     subprocess.run([work / "retry"], check=True)

@@ -56,8 +56,8 @@ the whole TUI object contains references from the other controls.
 Compare the input symbols and linked definitions with the table. On Linux
 the driver also checks the linker's definition and reference records in
 `providers.log` and compares the entire direct executable with the saved
-one. A separate observed link checks the label arguments before clipping,
-the cursor, all 2,000 cells and the record copies.
+one. A separate observed link checks the call sequence, the label
+arguments before clipping, the cursor, all 2,000 cells and the record copies.
 
 ## Inspect storage at the first call
 
@@ -115,6 +115,34 @@ permission from any retained partial output and never runs it. The retry
 must fit exactly and match the working bytes. Missing, duplicate and
 foreign providers also use fresh destinations. Both saved programs must
 remain unchanged and runnable after each refusal.
+
+## Clear before drawing
+
+At byte 428, [CHARMAP](charmap.c) calls `tui_clear` after successful
+initialization. The [host observer](charmap_args.c) checks the same
+screen and backing array, both colours and exactly one clear before
+`glyph_column(3)`, the label and the cursor. It forwards the valid
+call to the installed library and checks cell 167 while still blank.
+A wrong clear followed by the right one can produce a perfect final
+frame. The private `overwritten` client passes the ordinary check and
+fails at the first clear. The original client must pass again.
+
+On System V AMD64, RDI holds `&screen`. The eight-byte `struct tui_style`
+has two unsigned 32-bit fields at offsets 0 and 4. They occupy one
+INTEGER argument register. On little-endian AMD64, RSI holds
+`ink | ((uint64_t)paper << 32)`. Compare the loads before each call in
+Clang's freestanding listings.
+
+| Listing | Ink | Paper | RSI |
+| --- | --- | --- | --- |
+| charmap.s | 0xaabbcc | 0x101020 | 0x0010102000aabbcc |
+| overwritten.s, first clear | 0x123456 | 0xabcdef | 0x00abcdef00123456 |
+
+Native CC must accept a void call statement and construct the typed
+compound literal by value. Check both register arguments in a separately
+assembled callee, return without consuming a result and continue to
+the helper. Reject a pointer or a different record in place of the
+style. These host and Clang checks leave that native proof open.
 
 ## What remains for native LD
 
