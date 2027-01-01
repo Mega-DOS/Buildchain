@@ -127,5 +127,5 @@ def public_inputs(core):
     path = entries[0][0]
     for n, name, at, reason in ((1, "stddef", 300, b"missing header"),
                                 (2, "stdint", 320, b"missing header"),
-                                (3, "prototype", 986, b"expected type")):
+                                (3, "enum", 1613, b"unsupported enum")):
         yield name, bundle(main, entries[:n]), diagnostic(at, reason, path)

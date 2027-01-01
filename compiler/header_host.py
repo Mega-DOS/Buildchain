@@ -13,6 +13,68 @@ from workspace import SPACE
 
 
 class HeaderChecks:
+    def test_parameter_record_identity_and_qualification(self):
+        tags = b"struct A {int x;};struct B {int x;};"
+        proto = b"long read(const struct A *, int, struct B *);"
+        named = b"long read(struct A const *x, int y, struct B *z);"
+        good = b"long send(struct A *p, struct B *q){return read(p, 3, q);}"
+        asm, log = self.invoke("bootstrap", tags + proto + named + good, 32768)
+        self.assertEqual(asm.count(b".extern read\n"), 1)
+        self.assertIn(b"argument=const record *,int,record * result=long", log)
+        self.invoke("as", asm, 16384)
+        for tail, why in (
+                (named.replace(b"B *", b"A *"), "incompatible declaration"),
+                (named.replace(b"const ", b""), "incompatible declaration"),
+                (good.replace(b"p, 3, q", b"q, 3, p"), "incompatible pointer"),
+                (good.replace(b"struct B *", b"const struct B *"), "incompatible pointer"),
+                (b"long f(struct Missing *x);", "unknown tag"),
+                (b"long f(struct A *x, int x);", "duplicate parameter"),
+                (b"long f(struct A *, int y){return y;}", "missing parameter name"),
+                (b"long f(struct A a){return 1;}", "unsupported record parameter"),
+                (b"long f(struct A **p);", "unexpected token")):
+            with self.subTest(tail=tail):
+                output, message = self.invoke("bootstrap", tags + proto + tail + h.SIMPLE, 32768, 4096, 1)
+                self.assertEqual(output, b"")
+                self.assertRegex(message, rb"^byte \d+ - " + why.encode() + rb"\r\n$")
+
+    def test_parameter_refuse_pointer_as_integer(self):
+        head = b"struct A{int x;};long as_int(long);long use(struct A *p){return "
+        for expr in (b"p", b"as_int(p)", b"p+1", b"p-p", b"-p", b"p<2", b"1?p:p", b"p*2"):
+            with self.subTest(expr=expr):
+                output, message = self.invoke("bootstrap", head + expr + b";}", 32768, 4096, 1)
+                self.assertFalse(output)
+                self.assertIn(b"pointer", message)
+
+    def test_parameter_limit_and_same_process_retry(self):
+        tags = b"struct A{long x;};"
+        head = b"static long combine(struct A *p, long n, long m, long k, long l)"
+        good = head + b"{return p?0:n+m+k+l;}long program_main(void){return combine(0,1,2,3,4);}"
+        stream = h.bundle(h.INCLUDE + good, [(b"a", tags)])
+        bad = head[:-1] + b",int tail);"
+        self.check_header_retry(stream, [("six", h.bundle(h.INCLUDE + good, [(b"a", tags + bad)]),
+                                          h.diagnostic(len(tags) + bad.index(b"int tail"),
+                                                       b"parameter limit", b"a"))])
+
+    def test_parameter_fifth_register_and_last_tag(self):
+        tags = b"".join(b"struct t%d {int n;};" % i for i in range(16))
+        code = (tags + b"long use(struct t15 *, int, int, int, unsigned long);"
+                b"long use(struct t15 *p, int x, int y, int z, unsigned long n){"
+                b"unsigned char a[3];return p?0:n;}"
+                b"long program_main(void){return use(0,1,2,3,2147483647);}")
+        asm, log = self.invoke("bootstrap", code, 32768)
+        self.assertIn(b" movq $2147483647, %r8\n", asm)
+        self.assertNotIn(b".extern", asm)
+        self.image(asm)
+        for old, new, why in (
+                (b"t15 *p", b"t14 *p", b"incompatible declaration"),
+                (b"a[3]", b"a[4]", b"local limit"),
+                (b"2147483647", b"2147483648", b"unsupported fifth argument")):
+            with self.subTest(new=new):
+                out, error = self.invoke("bootstrap", code.replace(old, new), 32768, 4096, 1)
+                self.assertFalse(out)
+                self.assertTrue(error.endswith(b" - " + why + b"\r\n"), error)
+        self.assertEqual(self.invoke("bootstrap", code, len(asm), len(log)), (asm, log))
+
     def test_record_layout_matches_lp64(self):
         # Deliberately share a tag, field and typedef spelling. The two
         # fields in "const char *text, flag" have different alignments.

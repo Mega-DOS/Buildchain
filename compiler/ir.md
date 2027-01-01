@@ -85,6 +85,28 @@ source, cursor and local tables before emission and compares the result
 to an uninterrupted translation. See the [FILTER run](filter.md) for
 the resulting relocation and program bytes.
 
+## Carry several arguments
+
+The [parameter parser](parts/parameters.inc) packs up to five type
+bytes into the existing 64-bit signature word. The first parameter
+occupies the low byte. Unused bytes are zero. Integer aliases resolve
+to their canonical types. Codes 11–26 select complete tags by index.
+A pointer adds 32 and a const pointee adds another 64. Two tags with
+the same layout stay distinct. Redeclaration compares the result
+and the entire word, including argument order and pointee qualifiers.
+Names borrow the original input only during the current declaration or
+definition. Named parameters occupy the first local slots in order.
+
+For one operand the CALL row keeps its existing index. Each additional
+operand adds a comma row. Its `arg` points to the preceding list, its
+`right` to the new operand and its `other` to the position, starting
+at two. The fifth operand must already have the required immediate
+value. A CALL points to the last row. The emitter walks back through
+the list, saving arguments four through two in fixed slots before
+evaluating argument one. Only then does it populate the remaining
+registers. A nested call can overwrite all volatile registers without
+losing an earlier computed value.
+
 ## Lifetime and recovery
 
 Stage 0 can initialize one table with a leading character field and one
@@ -107,7 +129,7 @@ heap or concurrent entry.
   offset and type, including pointer and base qualification. A query
   resolves to one `LITERAL` row with type `U64`, the operator's physical
   byte and the computed value. Lowering needs no tag or member lookup.
-- `body[0]` owns the current signature index, formal parameter location,
+- `body[0]` owns the current signature index, parameter count,
   local and slot counts, live IR count, expression type and return root.
   Its six parallel IR columns
   are readable from row 1 through that count. Row zero is the immutable
@@ -179,11 +201,21 @@ sixteen fields. Its 1,666-byte input and 1,568-byte assembly leave
 The object occupies 544 bytes and the executable 1,024 bytes. The entry's
 80-byte frame, return address and saved RBP cost 96 bytes.
 
-NATIVE occupies eleven code pages, one read-only page, one initialized
+The [public function caller](README.md#pass-record-pointers) uses
+1,888 stream bytes, 460 assembly bytes, 266 log bytes and ten IR rows.
+AS produces 265 bytes of COFF with one external reference. The caller
+uses 64 stack bytes including the saved frame pointer and return
+address. Its self-contained companion uses 2,203 stream bytes, 1,949
+assembly bytes, 553 log bytes and 21 IR rows. Its 546-byte object
+links to a 1,024-byte image. The deepest path uses 192 bytes through
+`program_main`, `grid` and `measure` (32 + 64 + 96).
+Parameter support adds no zero-filled storage or wide array.
+
+NATIVE occupies twelve code pages, one read-only page, one initialized
 writable page and fourteen zero-filled pages. The 40 KiB array starts
 28 bytes into BSS, so it touches eleven of those pages at exact fit.
 A launch record, four committed stack pages and one leaf table bring
-the launch to 33 physical pages. The guard and PE header have no frame.
+the launch to 34 physical pages. The guard and PE header have no frame.
 The [stack check](README.md#measure-the-compiler-stack) covers the
 compiler's own 4,032-byte bound. The generated programs reserve 16 KiB
 each and use fixed call paths of 208 bytes for eight directories and

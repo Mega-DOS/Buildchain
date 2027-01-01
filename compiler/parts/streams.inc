@@ -19,7 +19,7 @@ struct translation {
 };
 static struct translation unit[] = {{.request = "#pragma megados role program", 0}};
 struct function_ir {
-    unsigned symbol, formal, count, expression_type, root;
+    unsigned symbol, parameters, count, expression_type, root;
     unsigned locals, slots;
 };
 static struct function_ir body[1];

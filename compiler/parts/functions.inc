@@ -10,6 +10,18 @@ static void describe(unsigned t) {
     else if (t == U32) report("unsigned");
     else if (t == I64) report("long");
     else if (t == U64) report("unsigned long");
+    else if (t >= 96) report("const record *");
+    else if (t >= 32) report("record *");
+}
+
+static void describe_parameters(uint64_t types, bool abi) {
+    if (!types) report("none");
+    while (types) {
+        if (abi) report("INTEGER");
+        else describe(types & 255);
+        types = types >> 8;
+        if (types) report(",");
+    }
 }
 
 static void record_call(unsigned current, unsigned id) {
@@ -33,8 +45,7 @@ static void record_call(unsigned current, unsigned id) {
     report(" byte=");
     decimal(origin[id], true);
     report(" argument=");
-    if (arg[id]) describe(type[arg[id]]);
-    else report("none");
+    describe_parameters(params[fn], false);
     report(" result=");
     describe(type[id]);
     report("\r\n");
@@ -48,12 +59,12 @@ static void generate(const struct function_ir *f) {
         symbol(current, false);
         emit("\n");
     }
-    // Every binary node can hold at most one pending word. Reserve that
-    // conservative bound for the function, plus one slot for its parameter.
+    // Every binary node and each saved call operand can hold one word.
     unsigned live = f->slots;
     unsigned slots = live;
     for (unsigned i = 1; i <= f->count; ++i) {
         if (op[i] == '+' || op[i] == '-' || op[i] == '*' || op[i] == '<') slots += 1;
+        if (op[i] == ',' && other[i] < 5) slots += 1;
         if (op[i] == CALL) record_call(current, i);
     }
     unsigned frame = (slots + 1) / 2 * 16;
@@ -64,20 +75,25 @@ static void generate(const struct function_ir *f) {
     report(" frame=");
     decimal(frame, true);
     report(" result=INTEGER argument=");
-    if (params[current]) report("INTEGER");
-    else report("none");
+    describe_parameters(params[current], true);
     report(" helpers=0\r\n");
     symbol(current, false);
     emit(":\n pushq %rbp\n movq %rsp, %rbp\n subq $");
     decimal(frame, false);
     emit(", %rsp\n");
-    if (params[current]) {
-        emit(" movq %rdi, %rax\n");
-        // A bool parameter arrives in DIL. Only conversions *to* bool
+    uint64_t types = params[current];
+    for (unsigned i = 1; i <= f->parameters; ++i) {
+        emit(" movq ");
+        argument_register(i);
+        emit(", %rax\n");
+        // A bool parameter arrives in the low byte. Only conversions *to* bool
         // test the whole source value for nonzero.
-        if (params[current] == BOOL) emit(" movzbq %al, %rax\n");
-        else canonical(params[current]);
-        emit(" movq %rax, -8(%rbp)\n");
+        if ((types & 255) == BOOL) emit(" movzbq %al, %rax\n");
+        else canonical(types & 255);
+        emit(" movq %rax, ");
+        slot(i);
+        emit("\n");
+        types = types >> 8;
     }
     lower_statements(f);
     lower(f->root, live);

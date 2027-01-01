@@ -150,17 +150,16 @@ input the compiler needs next. Offsets are zero-based within that file.
 | --- | ---: | --- |
 | Public header | 4,545 | 300, missing `stddef.h` |
 | Also `stddef.h` | 4,585 | 320, missing `stdint.h` |
-| Also `stdint.h` | 4,647 | 986, expected type at `struct tui_screen *` |
+| Also `stdint.h` | 4,647 | 1,613, unsupported `enum tui_focus` |
 
 The two standard header inputs are **test declarations** for the three
 LP64 names used by this public header. They define `size_t` as unsigned
 long, `int32_t` as int and `uint32_t` as unsigned int. C23 supplies
-`bool`. CC reads five structure definitions starting at byte 341.
-The first prototype, `tui_init`, begins at byte 972. Its first parameter
-requires a pointer in a function signature. CC still expects an integer
-type there. The complete client also needs the later enums and prototypes,
-static storage for the screen and cells, string and compound literals,
-field access and passing aggregates and multiple arguments.
+`bool`. CC reads five structure definitions starting at byte 341,
+the six prototypes from `tui_init` through `tui_cursor`, then
+`struct tui_items`. The complete client still needs enums, later
+prototypes, static storage for the screen and cells, string and
+compound literals, field access, void calls and aggregate arguments.
 
 **Input for this experiment.** The monitor supplies just one counted
 stream. Append bytes `1E 48 0A` to the original main file to enable
@@ -245,7 +244,7 @@ Use integer fields, earlier complete structures and single pointers to
 either, including pointers to the structure being defined. A leading
 `const` qualifies the base type. Each comma-separated declarator owns
 its own `*`. Tags, members of each structure and ordinary names have
-separate namespaces. Forward declarations, pointer expressions, arrays
+separate namespaces. Forward declarations, pointer arithmetic, arrays
 in structures and bit fields remain open.
 
 Integer alignment equals width. Pointers use eight bytes and eight-byte
@@ -280,6 +279,44 @@ requires the saved program and its assembly to survive ten refusals.
 It runs the saved program again and compares a fresh build with the
 original. See `headers.records` and `builds["headers/records/client"]`
 for the recovery and costs.
+
+### Pass record pointers
+
+The [focused AMD64 check](test_parameters.py) feeds CC the first
+1,613 unchanged bytes of the public header and the two scalar fixtures.
+This prefix ends immediately before the enum. It includes the unnamed
+screen pointer at byte 986 and the named cell pointer in the same
+declaration. CC translates this [caller](parameters.py).
+
+~~~c
+bool open_grid(struct tui_screen *screen, struct tui_cell *cells) {
+    return tui_init(screen, 80, 25, cells, 2000);
+}
+~~~
+
+Run from Buildchain with the pinned Core writer and a separate Core
+checkout containing the public header and TUI implementation.
+
+~~~sh
+MD_CORE=../Core-cc65 python3 -B compiler/test_parameters.py --core ../Core
+~~~
+
+The host assembles CC's output and links it with Core's actual
+`tui.c` and `field.c`. The screen pointer travels in RDI. The incoming
+cell pointer moves from RSI to RCX. Columns and rows take RSI and RDX,
+and the caller loads 2,000 into R8. The host verifies both dimensions
+and the cell address. A capacity of 1,999 must preserve the earlier
+screen, including a changed cursor. The original call then succeeds
+again. This checks the calling convention on the host. The native
+library and CHARMAP link remain open.
+
+[Q35](q35_headers.py) checks the same caller's assembly and COFF
+bytes. A separate, self-contained program passes two null pointers,
+two nested call results and the literal 2,000. Its own callee checks
+both pointers and returns 80 × 10,000 + 25 × 100 + 2,000 = **804,500**.
+The harness keeps its assembly and executable through twelve refusals,
+runs the saved program and checks a fresh build. See `headers.parameters`
+in the report. The guest does not supply a TUI library for this test.
 
 ## Request ordinary program objects
 
@@ -382,6 +419,7 @@ on its published compiler revision.
 | [nodes](parts/nodes.inc) | Function storage, typed operations, byte locations and conversions |
 | [records](parts/records.inc) | Named structures, member types, checked layout and constant queries |
 | [locals](parts/locals.inc) | Fixed slots, definite assignment and constant byte indices |
+| [parameters](parts/parameters.inc) | Signature types, named parameters and checked operands |
 | [statements](parts/statements.inc) | Local declarations, stores, loops and guarded returns |
 | [parser](parts/parser.inc) | Expressions, declarations and definitions |
 | [amd64](parts/amd64.inc) | Register widths, stack slots and expression lowering |
@@ -396,7 +434,7 @@ duplicates, wrong order, changed bytes, failed writes and retry.
 `make test-compiler` and `make compiler-q35` reconstruct fresh bytes
 themselves. A stale generated file cannot satisfy either command.
 
-A native builder can use the same procedure. Read the 220-byte ASCII
+A native builder can use the same procedure. Read the 240-byte ASCII
 manifest, bounded at 1 KiB. Each LF-terminated line contains a leaf name,
 one space and its decimal byte count. Require unique names and the stated
 lengths. Copy the parts in that order into one new destination. Check each
@@ -411,18 +449,18 @@ wc -c .build/compiler/cc.c
 shasum -a 256 .build/compiler/cc.c
 ```
 
-The result is 43,481 bytes with SHA-256
-`a717455847dd9f61ed1d120ec9457f48bb47f9d927529b10d3d0d8c44f015142`.
-The largest part is 5,698 bytes. The host holds the parts and joined
-bytes together during assembly, 86,962 payload bytes plus metadata and
-interpreter overhead. During file publication the new copy needs 43,481
+The result is 49,294 bytes with SHA-256
+`1e82bdb9253394489ac2e91ffbedcaf5ce5cdbeee8ac7ae80ac1acccb6b7640d`.
+The largest part is 5,950 bytes. The host holds the parts and joined
+bytes together during assembly, 98,588 payload bytes plus metadata and
+interpreter overhead. During file publication the new copy needs 49,294
 bytes beside any retained output. A streaming implementation can fill the
 destination directly with a bounded copy buffer. On Q35 the host uploads
-the checked stream once. The guest receives one 44 KiB page-rounded
+the checked stream once. The guest receives one 52 KiB page-rounded
 source buffer. This test does not run a guest file collector.
 
-Stage 0 uses 286,461 of 507,904 arena bytes for the source and 242,980
-assembly bytes. AS produces 58,642 bytes and LD produces a 48,128-byte
+Stage 0 uses 322,014 of 507,904 arena bytes for the source and 272,720
+assembly bytes. AS produces 65,756 bytes and LD produces a 53,760-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
 exact instruction stream. The static bound is 4,032 bytes.
 
@@ -533,7 +571,8 @@ the same compiler instance after a failed translation.
 | Decimal literal magnitude | 4,294,967,295 |
 | Distinct function signatures, including the entry | 31 |
 | IR per function, including statement rows | 127 nodes |
-| Fixed local slots, including the optional parameter | 8 |
+| Parameters per signature | 5 |
+| Fixed local slots, including all parameters | 8 |
 | Nested expression and lowering calls | 24 each |
 
 There is no heap. The log records input and output bytes and the largest
@@ -642,8 +681,8 @@ saved frame pointer and the fixed allocation in each prologue. The stream
 entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
-The 42,588-byte code section starts at 0x40001000. The first instruction
-of `expression` is at 0x40007EBB. The splice check uses a 32-byte frame
+The 47,803-byte code section starts at 0x40001000. The first instruction
+of `expression` is at 0x40008C45. The splice check uses a 32-byte frame
 and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
 including its return slot and saved RBP. Its calls from `put` and
 `compile_stream` leave the deepest path unchanged.
@@ -663,6 +702,9 @@ step and accounting for that final refusal path.
 | `lookup`, `same`, `span` and a character test | 48 + 64 + 48 + 32 |
 | **Total** | **4,032** |
 
+The argument conversion path from `atom` is also bounded by 192 bytes.
+`argument`, `convert`, `node` and `fail` cost 48 + 48 + 64 + 32.
+List construction starts only after conversion returns.
 The innermost `layout_query` has the same 64-byte frame as `atom`.
 Its `find_tag` and `find_field` calls each cost 48 bytes, like `lookup`.
 These paths reach the same bound. The host accepts this byte budget
@@ -695,15 +737,15 @@ only a lower bound. Trace lengths and sample counts can vary by run.
 
 ### Refuse one page short
 
-Two temporary copies of the same 48,128-byte compiler differ from the
+Two temporary copies of the same 53,760-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
-64 bytes beyond the static bound. This compiler needs 30 frames
+64 bytes beyond the static bound. This compiler needs 31 frames
 including the image, launch record, stack and leaf table. An 8 KiB request
-needs 31. The normal 16 KiB request needs 33.
+needs 32. The normal 16 KiB request needs 34.
 
 Suspend the smaller compiler, hold the remaining physical frames and abort
-it to return exactly 30 frames. The monitor must refuse the 31-frame launch
-without changing buffer or frame ownership. The 30-frame launch then uses
+it to return exactly 31 frames. The monitor must refuse the 32-frame launch
+without changing buffer or frame ownership. The 31-frame launch then uses
 the same input and destinations successfully. Release the held frames and
 retry both the refused compiler and the original NATIVE. Require identical
 assembly and diagnostics, unchanged input and saved output, and a second
@@ -718,20 +760,29 @@ It handles ASCII input, decimal integers with optional unsigned suffix,
 `true`, `false`, parentheses, unary minus, addition, subtraction,
 multiplication, less-than comparisons, conditional expressions and calls
 to earlier helpers.
-An external prototype accepts `void` or one integer parameter, optionally
-named. The `extern` keyword is optional. Compatible declarations share a
+An external prototype accepts `void` or up to five optionally named
+parameters. Each can be an integer, a complete named record or a
+single pointer to such a record. The `extern` keyword is optional.
+Compatible declarations share a
 signature. AS receives one `.extern` per referenced helper. A conflicting
 declaration points to the later name. A missing or extra argument points
 to the closing parenthesis, extra comma or unexpected first argument.
-A function takes either no arguments or one named integer parameter.
-It has an integer result, a final return and optional guarded returns.
+Only prototypes may return void or take records by value. CC refuses
+calls and definitions with either property. Definitions require names
+for all parameters. Pointer arguments preserve the tag and may add
+`const` to the pointee. Literal zero can supply a null pointer.
+Pointers can serve as conditions. The first four arguments can be
+computed. AS can load R8 only from an immediate, so a fifth argument
+must be a literal from 0 to 2,147,483,647 for an int or long parameter
+of either signedness. CC refuses other cases before emission.
+Each definition has an integer result, a final return and optional guarded returns.
 [FILTER](filter.md) adds a limited form of local declaration, fixed byte
 arrays, stores and non-nested loops. The entry is
 `long program_main(void)`. A helper can be local with `static` or
 exported from a separate translation.
 
 Everything outside those forms remains implementation work. In particular,
-pointer expressions, more integer ranks and literal forms, shifts, division,
+address-taking, dereference, pointer arithmetic, more integer ranks and literal forms, shifts, division,
 remainder, comparisons other than `<`, bitwise and logical operations,
 general statements and declarations, more arguments, general preprocessing,
 aggregate values, floating point and definitions after an emitted import

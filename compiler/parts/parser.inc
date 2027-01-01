@@ -14,6 +14,7 @@ static unsigned atom(void) {
     }
     if (take('-')) {
         unsigned v = expression(5);
+        if (type[v] > U64) fail(at, "unsupported pointer negation");
         v = convert(v, promote(type[v]));
         unsigned neg = node(NEGATE, type[v], at);
         if (neg) arg[neg] = v;
@@ -26,22 +27,29 @@ static unsigned atom(void) {
         return flag;
     }
     at = name();
-    unsigned current = body[0].symbol;
-    if (params[current] && same(at, body[0].formal)) return node(PARAM, params[current], at);
     unsigned fn = local_index(at);
     if (fn) return load_local(element(fn), at);
     fn = lookup(at);
-    if (!fn || fn == current) {
+    if (!fn || fn == body[0].symbol) {
         fail(at, "unknown name");
         return 0;
     }
     need('(');
+    if (!results[fn]) fail(at, "unsupported void call");
+    uint64_t types = params[fn];
+    if (by_value(types)) fail(at, "unsupported record argument");
     unsigned input = 0;
-    if (params[fn]) {
-        if (token == ')') fail(start, "too few arguments");
-        else input = convert(expression(1), params[fn]);
-        if (token == ',') fail(start, "too many arguments");
-    } else if (token != ')') fail(start, "too many arguments");
+    while (types && !error) {
+        if (token == ')') { fail(start, "too few arguments"); return 0; }
+        unsigned value = argument(expression(1), types, input);
+        input = append_argument(input, value);
+        types = types >> 8;
+        if (types) {
+            if (token == ')') fail(start, "too few arguments");
+            need(',');
+        }
+    }
+    if (token == ',' || (!params[fn] && token != ')')) fail(start, "too many arguments");
     need(')');
     return call(at, fn, input);
 }
@@ -75,6 +83,7 @@ static unsigned expression(unsigned min) {
             a = choice;
         } else {
             unsigned b = expression(priority(kind) + 1);
+            if (type[a] > U64 || type[b] > U64) fail(at, "unsupported pointer operation");
             unsigned t = common(type[a], type[b]);
             a = convert(a, t);
             b = convert(b, t);
@@ -95,20 +104,12 @@ static void function(void) {
     struct function_ir *f = &body[0];
     bool local = accept("static");
     if (!local && word("extern")) next();
-    unsigned result_type = integer();
+    unsigned result_type = accept("void") ? NONE : integer();
     bool main_function = word("program_main");
     unsigned at = declarator();
     unsigned previous = lookup(at);
     need('(');
-    unsigned parameter = NONE;
-    bool named = false;
-    if (!accept("void")) {
-        parameter = integer();
-        if (token != ')') {
-            f->formal = declarator();
-            named = true;
-        }
-    }
+    uint64_t parameter = parameter_list();
     need(')');
     bool prototype = take(';');
     if (error) return;
@@ -143,7 +144,9 @@ static void function(void) {
     }
     linkage[current] = local ? DEFINED : EXPORTED;
     if (!local) u->exports = u->exports + 1;
-    if (parameter && !named) fail(at, "missing parameter name");
+    if (!result_type) fail(at, "unsupported void definition");
+    definition_parameters(at, parameter);
+    if (error) return;
     need('{');
     unsigned result = statements();
     f->expression_type = type[result];

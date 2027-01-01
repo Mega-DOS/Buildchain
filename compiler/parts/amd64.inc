@@ -40,6 +40,33 @@ static void immediate(unsigned value) {
     }
 }
 
+static void argument_register(unsigned n) {
+    if (n == 1) emit("%rdi");
+    else if (n == 2) emit("%rsi");
+    else if (n == 3) emit("%rdx");
+    else if (n == 4) emit("%rcx");
+    else emit("%r8");
+}
+
+// RDI already holds argument one. Pop the other fixed slots in order.
+// Load the optional fifth literal last, after all nested calls.
+static void load_arguments(unsigned list, unsigned live) {
+    unsigned n = other[list];
+    for (unsigned i = 2; i <= n && i < 5; ++i) {
+        emit(" movq ");
+        slot(live);
+        live = live - 1;
+        emit(", ");
+        argument_register(i);
+        emit("\n");
+    }
+    if (n == 5) {
+        emit(" movq $");
+        decimal(arg[right[list]], false);
+        emit(", %r8\n");
+    }
+}
+
 static void lower(unsigned id, unsigned live) {
     if (error) return;
     if (depth == DEPTH) {
@@ -52,16 +79,28 @@ static void lower(unsigned id, unsigned live) {
     unsigned b = right[id];
     unsigned t = type[id];
     if (kind == LITERAL) immediate(a);
-    else if (kind == PARAM) emit(" movq -8(%rbp), %rax\n");
-    else if (kind == LOCAL) {
+    else if (kind == PARAM || kind == LOCAL) {
         emit(" movq ");
         slot(a);
         emit(", %rax\n");
     }
     else if (kind == CALL) {
         if (a) {
+            // Evaluate right to left. Protect each computed word across
+            // earlier arguments, including calls that use every register.
+            while (op[a] == ',') {
+                if (other[a] < 5) {
+                    lower(right[a], live);
+                    live += 1;
+                    emit(" movq %rax, ");
+                    slot(live);
+                    emit("\n");
+                }
+                a = arg[a];
+            }
             lower(a, live);
             emit(" movq %rax, %rdi\n");
+            if (op[arg[id]] == ',') load_arguments(arg[id], live);
         }
         emit(" call ");
         symbol(b, false);

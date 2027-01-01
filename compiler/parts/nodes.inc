@@ -14,7 +14,7 @@ static unsigned depth;
 static void release_function(void) {
     struct function_ir *f = &body[0];
     f->symbol = 0;
-    f->formal = 0;
+    f->parameters = 0;
     f->count = 0;
     f->expression_type = NONE;
     f->root = 0;
@@ -39,6 +39,17 @@ static unsigned node(unsigned kind, unsigned result, unsigned at) {
 }
 static unsigned convert(unsigned id, unsigned target) {
     if (!id || type[id] == target) return id;
+    // Integer zero and adding const to the same pointee are the only
+    // implicit pointer conversions here. Never erase a tag or drop const.
+    if (target > U64) {
+        if (type[id] + 64 != target && !(op[id] == LITERAL && !arg[id])) {
+            fail(origin[id], "incompatible pointer");
+            return 0;
+        }
+    } else if (type[id] > U64) {
+        fail(origin[id], "pointer used as integer");
+        return 0;
+    }
     unsigned result = node(CONVERT, target, origin[id]);
     if (result) arg[result] = id;
     return result;
@@ -52,6 +63,7 @@ static unsigned call(unsigned at, unsigned fn, unsigned input) {
     return id;
 }
 static unsigned alternatives(unsigned at, unsigned yes, unsigned no) {
+    if (type[yes] > U64 || type[no] > U64) fail(at, "unsupported pointer choice");
     unsigned t = common(type[yes], type[no]);
     yes = convert(yes, t);
     no = convert(no, t);

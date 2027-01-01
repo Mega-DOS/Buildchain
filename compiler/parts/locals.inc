@@ -1,5 +1,5 @@
 
-// Eight fixed value slots per function, including a possible parameter.
+// Eight fixed value slots per function, starting with its parameters.
 // Array elements are individually addressed, never exposed as pointers.
 // Zero width denotes a scalar. Ready values 1 and 2 distinguish stores
 // before a loop from stores that can be skipped on a zero-trip path.
@@ -18,7 +18,7 @@ static unsigned local_index(unsigned at) {
 
 static unsigned declare_local(unsigned t, unsigned at, unsigned size) {
     struct function_ir *f = &body[0];
-    if (local_index(at) || (params[f->symbol] && same(f->formal, at))) fail(at, "duplicate local");
+    if (local_index(at)) fail(at, "duplicate local");
     unsigned cells = size ? size : 1;
     if (cells > 8 - f->slots) fail(at, "local limit");
     if (error) return 0;
@@ -54,7 +54,7 @@ static unsigned element(unsigned index) {
 
 static unsigned load_local(unsigned cell, unsigned at) {
     if (!ready[cell]) fail(at, "uninitialized local");
-    unsigned id = node(LOCAL, cell_type[cell], at);
+    unsigned id = node(cell <= body[0].parameters ? PARAM : LOCAL, cell_type[cell], at);
     if (id) arg[id] = cell;
     return id;
 }

@@ -26,7 +26,7 @@ long write_log_byte(long byte) {
 
 static void empty_function(void) {
     const struct function_ir *f = &body[0];
-    assert(!f->symbol && !f->formal && !f->count && !f->expression_type && !f->root);
+    assert(!f->symbol && !f->parameters && !f->count && !f->expression_type && !f->root);
     assert(!f->locals && !f->slots);
     assert(!depth && !op[0] && !type[0] && !origin[0] && !arg[0] && !right[0] && !other[0]);
 }

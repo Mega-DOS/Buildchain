@@ -36,6 +36,8 @@ static void translate(void) {
             type_alias();
         } else if (accept("struct")) {
             record_definition();
+        } else if (word("enum")) {
+            fail(start, "unsupported enum");
         } else function();
         if (!error && f->root) generate(f);
         if (f->count > u->peak) u->peak = f->count;

@@ -5,7 +5,6 @@ static unsigned expression(unsigned min);
 // owns its early return. Loops have a matching end row and cannot nest.
 static unsigned statements(void) {
     struct function_ir *f = &body[0];
-    f->slots = params[f->symbol] ? 1 : 0;
     unsigned loop = 0;
     while (!error && !word("return")) {
         unsigned at = start;
@@ -54,7 +53,7 @@ static unsigned statements(void) {
             } else {
                 at = name();
                 unsigned index = local_index(at);
-                if (!index) fail(at, "unknown local");
+                if (index <= f->parameters) fail(at, "unknown local");
                 if (error) return 0;
                 cell = element(index);
             }

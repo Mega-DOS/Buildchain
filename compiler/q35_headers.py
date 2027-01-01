@@ -3,9 +3,11 @@
 See README.md. Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 """
 import headers as h
+import parameters
 import records
 from q35_calls import translate
 from test.q35.execution.check_compiler import get
+from test.q35.execution.check_streams import command
 from test.q35.execution.compiler_output import proof_reply
 from test.q35.execution.toolchain import drop, identity
 from test.q35.startup.check_guest import require
@@ -34,6 +36,33 @@ def recovery(boot, proof, folder, record, stream, graph, answer, kind, refusals)
     return saved
 
 
+def parameter_checks(boot, proof, record):
+    entries = parameters.prefix(ROOT)
+    folder = "headers/parameters"
+    client = recovery(boot, proof, folder, record, h.bundle(parameters.PROGRAM, entries),
+                      parameters.GRAPH, parameters.ANSWER, "long", parameters.refusals(entries))
+    require(client["static_stack_bytes"] == 192 and client["peak_nodes"] == 21,
+            "Unexpected parameter client cost")
+
+    # Translate and assemble the caller of the real prototype too. Its
+    # external provider is not present in this guest. Check the same
+    # caller that ran against Core's implementation in test_parameters.py.
+    root = boot.folder / folder / "wrapper"
+    stream = h.bundle(parameters.WRAPPER, entries)
+    asm, log = translate(boot, root, stream, "ASM")
+    require(b"external tui_init byte=109 argument=record *,int,int,record *,unsigned long "
+            b"result=bool\r\n" in log, "Wrong public parameter order")
+    command(boot.port, "create OBJ 16K")
+    command(boot.port, "create LOG 512")
+    boot.run("run AS ASM OBJ LOG")
+    obj = get(boot.port, "OBJ", root / "unit.obj")
+    require(get(boot.port, "LOG", root / "AS.log") == b"assembled\r\n", "Wrong AS log")
+    parameters.check_wrapper(asm, obj)
+    record["wrapper"] = dict(source=identity(stream), s=identity(asm), obj=identity(obj),
+                             evidence=log.decode())
+    drop(boot.port, "ASM", "OBJ", "LOG")
+
+
 def header_checks(boot, proof):
     root = boot.folder / "headers"
     record = boot.record["headers"] = dict(inputs="fixture stream")
@@ -53,6 +82,8 @@ def header_checks(boot, proof):
                      {b"program_main": []}, records.PAPER, "unsigned long", records.refusals())
     require(paper["static_stack_bytes"] == 96 and paper["peak_nodes"] == 57,
             "Unexpected public record client cost")
+    record["parameters"] = {}
+    parameter_checks(boot, proof, record["parameters"])
 
     # The reviewed AS predates ordinary objects. Check the unmodified
     # production CC output against the earlier ordinary and FILTER bytes.
