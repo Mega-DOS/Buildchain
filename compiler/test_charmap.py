@@ -13,6 +13,7 @@ import subprocess
 import sys
 from tempfile import mkdtemp
 
+from charmap_clear import check_witness
 from charmap_link import check_direct
 from charmap_storage import check_amd64
 
@@ -262,6 +263,7 @@ def check(core, work):
              "-nostdinc", "-isystem", Path(builtins) / "include", "-I", include]
     amd64 = [*flags, "-target", "x86_64-unknown-none-elf", "-mno-red-zone", "-fno-stack-protector"]
     check_interface(flags, amd64, work, header)
+    check_witness(flags, work)
     sources = ["charmap", "glyph_column", "check_charmap", "tui_second", "charmap_abi"]
     for name in sources:
         src = (core / "executive/test" if name == "tui_second" else HERE) / (name + ".c")

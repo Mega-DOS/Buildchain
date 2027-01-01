@@ -144,6 +144,48 @@ assembled callee, return without consuming a result and continue to
 the helper. Reject a pointer or a different record in place of the
 style. These host and Clang checks leave that native proof open.
 
+### Test the call with an independent callee
+
+On Linux AMD64 the same [driver](test_charmap.py) also runs a separate
+[link check](charmap_clear.py). Clang compiles [clear_grid](charmap_clear.c)
+against the installed public header. The [assembly witness](charmap_clear.s)
+supplies `program_main`, a 32-byte screen object and its own `tui_clear`.
+It never draws or dereferences the incoming pointer. The ordinary CHARMAP
+links above still use the installed TUI.
+
+The witness requires its screen address in RDI, `0x00abcdef00123456`
+in RSI and RSP equal to 8 modulo 16 at callee entry. It records the
+call separately and leaves −9 in RAX. The caller must return its own
+73. The [Linux entry](charmap_clear_host.s) adds the high registers
+outside the AS subset. Together they overwrite all nine volatile integer
+registers and check RBX, RBP, R12 through R15 and the restored stack.
+The Linux test links a position-independent executable and verifies
+that the screen address exceeds 32 bits before calling the witness.
+Distinct 64-bit values in RBP and R13 through R15 expose truncation
+even when the low halves survive.
+
+| Exit | Meaning |
+| ---: | --- |
+| 73 | Exactly one correct call and the caller returned 73 |
+| 1, 7 | Missing or repeated call |
+| 2, 3, 4 | Wrong pointer, packed style or stack alignment |
+| 5 | Wrong caller result, including forwarding RAX |
+| 6, 8 | Stack or preserved register changed |
+| 9 | Screen address too low to test pointer truncation |
+
+Private callers truncate RDI or a saved register to 32 bits. The
+driver also checks Clang’s error message for a void return from a
+`long` function. An unrelated record return must fail that comparison
+even with `void` in the filename. The retry must reproduce all three
+objects and the executable byte for byte. Other hosts skip this Linux execution check.
+
+For a native test, prepend the [ordinary program request](README.md#request-ordinary-program-objects)
+to the C caller at byte zero and supply the same headers. Assemble its
+output and the unchanged witness separately with AS. Link those two
+objects with counted LD and require 73 on a fresh launch. Omit the
+Linux entry. The ELF test adapts section directives for the host and
+does not establish native compilation or execution.
+
 ## What remains for native LD
 
 These are host objects. The [native linker](../experiments/ld/README.md#which-objects-can-ld-use)
