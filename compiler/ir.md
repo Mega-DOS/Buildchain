@@ -109,6 +109,33 @@ evaluating argument one. Only then does it populate the remaining
 registers. A nested call can overwrite all volatile registers without
 losing an earlier computed value.
 
+## Follow a static address
+
+In the [storage client](storage.py), `odd` occupies byte zero of BSS.
+The cell array starts at 4 and ends at 24,004. The screen starts at
+24,008. Each reservation emits explicit padding where needed and one
+local label. The object table at word 336 stores the original spelling
+offset, structure tag index, extent and definition flag. An extent of
+zero denotes one scalar. A compatible redeclaration reuses the first row.
+
+The [address parser](parts/storage.inc) turns array decay, a scalar
+address or a checked element address into an `&` row with the tagged
+pointer type. Its `arg` holds the object row and `right` the byte offset.
+The emitter derives the local label from the row number. For
+`&grid[1999]` it loads the address of `.B1` relative to RIP, then adds
+23,988. AS records a REL32 reference to a local BSS symbol. LD resolves
+the displacement to the array's first byte. The test checks all six
+linked addresses against their intended section offsets.
+
+The arrow token has value 128, outside the accepted input alphabet.
+An integer field reference becomes a `>` row with the parameter slot
+in `arg`, the field displacement in `right` and its resolved width and
+signedness in the type. A `.` statement holds a converted value and
+the destination field row. After computing the value in RAX, the emitter
+reloads the base pointer into RCX from its fixed slot, adds the field
+offset and stores four or eight bytes. No transient pointer must survive
+a nested call. A `!` row tests its operand and produces an int zero or one.
+
 ## Lifetime and recovery
 
 Stage 0 can initialize one table with a leading character field and one
@@ -130,8 +157,8 @@ heap or concurrent entry.
   byte size and alignment for each structure or enum. Structure fields
   retain the name, offset and type, including pointer and base
   qualification. Fields use codes 11–26 for either kind of tag.
-  Structure ranges start at word 80 or later. Enum ranges use indices
-  into the final 64 words starting at word 272. The low 16 bits of
+  Structure ranges start at word 80 or later. Enum ranges index words
+  272–335. Static object rows occupy words 336–399. The low 16 bits of
   each [enumerator](parts/enums.inc) locate its declaration in the
   40,960-byte workspace. The upper bits hold its value, at most 63.
   Each use becomes an `I32` literal at the use site. A layout query
@@ -163,8 +190,10 @@ private assembly. Both leave an incomplete destination. AS must refuse it.
 ## Cost
 
 The [seed assembly check](workspace_host.py) accounts for every zero-filled
-object. Enum support adds 512 bytes for names and values and four bytes
-for the count, increasing the total from 54,802 to 55,318 bytes.
+object. Static object support adds 512 bytes for 16 rows and eight bytes
+for the count and BSS cursor, increasing the total from 55,318 to 55,838
+bytes. The generated program owns the declared BSS. CC keeps only the
+table entries and the emitted directives.
 The initialized translation
 record occupies another 48 bytes, including the role request and padding.
 The following measurements use the unpadded 144-file
@@ -180,6 +209,7 @@ The following measurements use the unpadded 144-file
 | File index and saved cursors | 432 | Main row and eight optional headers, six 64-bit words each |
 | Integer typedefs | 260 | One count plus 16 spelling and type pairs |
 | Tags, fields and constants | 2,700 | Three counts, 16 five-word tags, 64 three-word fields and 64 one-word enumerators |
+| Static objects | 520 | Two counters and 16 four-word rows in the same wide array |
 | Signatures and spellings | 2,048 | 13 of 31 usable rows, 64 bytes per row |
 | Function record and recursion depth | 32 | One 28-byte record and one counter |
 | Local names, base slots, widths, types and readiness | 360 | One local and one value slot, 40 bytes |
@@ -229,11 +259,22 @@ The log occupies 297 bytes. Peak IR is 37 rows. The 578-byte object
 links to a 1,024-byte image. The deepest path uses 160 bytes through
 `program_main` and `choose` (128 + 32).
 
-NATIVE occupies thirteen code pages, one read-only page, one initialized
+The [storage client](README.md#allocate-static-record-storage) uses
+12 tags, 33 fields, 35 constants and three objects. These occupy 1,668
+bytes including the counters. The 4,329-byte stream and 2,312-byte
+assembly leave 34,319 bytes free. It uses 15 signatures, 31 peak IR
+rows and 405 log bytes. The 739-byte object links to a 1,536-byte PE
+with 24,040 bytes of BSS. The deepest path uses 128 bytes through
+`program_main` and `inspect` (48 + 80). Its launch costs 13 frames.
+The separate `tui_init` caller uses 4,149 stream bytes, 711 assembly
+bytes, 361 log bytes, 19 peak IR rows and 48 caller stack bytes. Its
+468-byte object reserves 24,032 bytes of BSS.
+
+NATIVE occupies fifteen code pages, two read-only pages, one initialized
 writable page and fourteen zero-filled pages. The 40 KiB array starts
 28 bytes into BSS, so it touches eleven of those pages at exact fit.
 A launch record, four committed stack pages and one leaf table bring
-the launch to 35 physical pages. The guard and PE header have no frame.
+the launch to 38 physical pages. The guard and PE header have no frame.
 The [stack check](README.md#measure-the-compiler-stack) covers the
 compiler's own 4,032-byte bound. The generated programs reserve 16 KiB
 each and use fixed call paths of 208 bytes for eight directories and

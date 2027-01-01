@@ -67,6 +67,17 @@ static void load_arguments(unsigned list, unsigned live) {
     }
 }
 
+static void member_address(unsigned id) {
+    emit(" movq ");
+    slot(arg[id]);
+    emit(", %rcx\n");
+    if (right[id]) {
+        emit(" addq $");
+        decimal(right[id], false);
+        emit(", %rcx\n");
+    }
+}
+
 static void lower(unsigned id, unsigned live) {
     if (error) return;
     if (depth == DEPTH) {
@@ -79,6 +90,24 @@ static void lower(unsigned id, unsigned live) {
     unsigned b = right[id];
     unsigned t = type[id];
     if (kind == LITERAL) immediate(a);
+    else if (kind == '&') {
+        emit(" leaq ");
+        object_label(a);
+        emit("(%rip), %rax\n");
+        if (b) {
+            emit(" addq $");
+            decimal(b, false);
+            emit(", %rax\n");
+        }
+    } else if (kind == '>') {
+        member_address(id);
+        if (t <= U32) emit(" movl (%rcx), %eax\n");
+        else emit(" movq (%rcx), %rax\n");
+        canonical(t);
+    } else if (kind == '!') {
+        lower(a, live);
+        emit(" testq %rax, %rax\n sete %al\n movzbq %al, %rax\n");
+    }
     else if (kind == PARAM || kind == LOCAL) {
         emit(" movq ");
         slot(a);
@@ -162,6 +191,11 @@ static void lower_statements(const struct function_ir *f) {
             emit(" movq %rax, ");
             slot(right[i]);
             emit("\n");
+        } else if (op[i] == '.') {
+            lower(arg[i], f->slots);
+            member_address(right[i]);
+            if (type[i] <= U32) emit(" movl %eax, (%rcx)\n");
+            else emit(" movq %rax, (%rcx)\n");
         } else if (op[i] == GUARD) {
             unsigned skip = u->labels;
             u->labels = skip + 1;

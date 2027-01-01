@@ -127,6 +127,5 @@ def public_inputs(core):
     path = entries[0][0]
     for n, name, at in ((1, "stddef", 300), (2, "stdint", 320)):
         yield name, bundle(main, entries[:n]), diagnostic(at, b"missing header", path)
-    # All declarations consumed. Resume in unchanged CHARMAP at its
-    # first file-scope storage declaration, after the helper prototype.
-    yield "storage", bundle(main, entries), diagnostic(275, b"expected type")
+    # Both storage declarations and the first guarded call are accepted.
+    yield "clear", bundle(main, entries), diagnostic(428, b"unsupported void call")

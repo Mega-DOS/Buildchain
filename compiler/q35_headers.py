@@ -6,6 +6,7 @@ import enums
 import headers as h
 import parameters
 import records
+import storage
 from q35_calls import translate
 from test.q35.execution.check_compiler import get
 from test.q35.execution.check_streams import command
@@ -51,18 +52,24 @@ def parameter_checks(boot, proof, record):
     record["wrapper"] = wrapper(boot, folder, entries)
 
 
-def wrapper(boot, folder, entries):
+def wrapper(boot, folder, entries, source=parameters.WRAPPER):
     root = boot.folder / folder / "wrapper"
-    stream = h.bundle(parameters.WRAPPER, entries)
+    stream = h.bundle(source, entries)
     asm, log = translate(boot, root, stream, "ASM")
-    require(b"external tui_init byte=109 argument=record *,int,int,record *,unsigned long "
-            b"result=bool\r\n" in log, "Wrong public parameter order")
+    at = source.index(b"tui_init(")
+    require(b"external tui_init byte=%d argument=record *,int,int,record *,unsigned long "
+            b"result=bool\r\n" % at in log, "Wrong public parameter order")
     command(boot.port, "create OBJ 16K")
     command(boot.port, "create LOG 512")
     boot.run("run AS ASM OBJ LOG")
     obj = get(boot.port, "OBJ", root / "unit.obj")
     require(get(boot.port, "LOG", root / "AS.log") == b"assembled\r\n", "Wrong AS log")
-    parameters.check_wrapper(asm, obj)
+    if source == parameters.WRAPPER:
+        require(at == 109, "Changed parameter wrapper position")
+        parameters.check_wrapper(asm, obj)
+    else:
+        require(at == 427, "Changed static caller position")
+        storage.check_object(obj, True)
     drop(boot.port, "ASM", "OBJ", "LOG")
     return dict(source=identity(stream), s=identity(asm), obj=identity(obj), evidence=log.decode())
 
@@ -95,6 +102,15 @@ def header_checks(boot, proof):
     require(client["static_stack_bytes"] == 160 and client["peak_nodes"] == 37,
             "Unexpected full header client cost")
     full["wrapper"] = wrapper(boot, "headers/enums", entries)
+    static = record["storage"] = {}
+    source, entries = storage.caller(ROOT)
+    client = recovery(boot, proof, "headers/storage", static, h.bundle(storage.PROGRAM, entries),
+                      storage.GRAPH, storage.ANSWER, "long", storage.refusals())
+    require(client["static_stack_bytes"] == 128 and client["peak_nodes"] == 31,
+            "Unexpected storage client cost")
+    product = root / "storage/client"
+    storage.check_image((product / "unit.exe").read_bytes(), (product / "unit.obj").read_bytes())
+    static["wrapper"] = wrapper(boot, "headers/storage", entries, source)
 
     # The reviewed AS predates ordinary objects. Check the unmodified
     # production CC output against the earlier ordinary and FILTER bytes.

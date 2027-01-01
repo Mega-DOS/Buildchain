@@ -10,10 +10,101 @@ import headers as h
 import model
 import ordinary
 import records
+import storage
 from workspace import SPACE
 
 
 class HeaderChecks:
+    def test_storage_capacity_conflicts_and_retry(self):
+        main = h.INCLUDE + b"long program_main(void){return !&a15;}"
+        good = h.bundle(main, [(b"a", storage.TAGS + storage.objects(16))])
+        self.check_header_retry(good, storage.refusals())
+        asm, _ = self.invoke("bootstrap", good, 32768)
+        self.assertEqual(asm.count(b".zero 8\n"), 16)
+        t = b"struct X {char b;};static struct X x[786432];"
+        code = t + b"long program_main(void){return !x;}"
+        asm, _ = self.invoke("bootstrap", code, 32768)
+        self.assertIn(b".zero 786432\n", asm)
+        self.image(asm)
+        for src in (t.replace(b"786432", b"786433"), t + b"static struct X y;"):
+            at = src.rindex(b"y;") if b"y;" in src else src.index(b"x[")
+            self.assertEqual(self.invoke("bootstrap", src + h.SIMPLE, 32768, 4096, 1),
+                             (b"", h.diagnostic(at, b"storage limit")))
+
+    def test_storage_declarations_and_aliases(self):
+        # One tentative declaration and one definition own the same
+        # storage. The last array element and the object are distinct.
+        src = (storage.TAGS + b"static struct A a[3];static struct A a[3]={0};"
+               b"static struct A b={};static struct A b;"
+               b"static long save(struct A *p,struct A *q){p->x=55;q->x=-1;return 0;}"
+               b"static long read(const struct A *p){return p->x;}"
+               b"long program_main(void){if(save(&a[2],&b)) return -1;"
+               b"return read(a)+read(&a[2])+read(&b);}")
+        asm, _ = self.invoke("bootstrap", src, 32768)
+        self.assertEqual(asm.count(b".zero "), 2)
+        self.assertIn(b".zero 24\n", asm)
+        self.assertIn(b".zero 8\n", asm)
+        self.image(asm)
+        self.assertIn(b"ret i64 54", self.clang_ir(src))
+
+    def test_storage_namespace_fields_and_locations(self):
+        prefix = storage.TAGS + b"static struct A here;"
+        stream = h.bundle(h.INCLUDE + b"long program_main(void){return !&here;}", [(b"a", prefix)])
+        bad = []
+        for tail, mark, why in (
+                (b"long here(void);", b"here", b"object name conflict"),
+                (b"typedef long here;", b"here", b"typedef name conflict"),
+                (b"enum E {here};", b"here", b"enumerator conflict"),
+                (b"typedef int T;static struct A T;", b"T;", b"typedef name conflict"),
+                (b"enum E {T};static struct A T;", b"T;", b"object name conflict"),
+                (b"static struct X x;", b"X", b"unknown tag"),
+                (b"enum E {T};static struct E x;", b"E x", b"wrong tag kind"),
+                (b"static struct A x[-1];", b"-", b"expected array extent"),
+                (b"static struct A x[4294967296];", b"4294", b"literal overflow"),
+                (b"static struct A x[98304];", b"x[", b"storage limit"),
+                (b"long f(void){return here;}", b"here", b"expected record address"),
+                (b"long f(long here){return !&here;}", b"here", b"expected static object"),
+                (b"static struct A v[1];long f(void){return !&v;}",
+                 b"&", b"unsupported array address"),
+                (b"long f(const struct A *p){p->x=1;return 0;}", b"x=", b"const field"),
+                (b"struct C{const int k;};long f(struct C *p){p->k=2;return 0;}",
+                 b"k=", b"const field"),
+                (b"struct C{char k;};long f(struct C *p){return p->k;}",
+                 b"k;", b"unsupported field type"),
+                (b"long f(struct A *p){return p->y;}", b"y", b"unknown field"),
+                (b"long f(long p){return p->x;}", b"->", b"expected record pointer"),
+                (b"long f(char *p){return p->x;}", b"->", b"expected record pointer"),
+                (b"long f(struct A *p){return p- >x;}", b">", b"expected identifier"),
+                (b"long f(struct A *p){p->x=p;return 1;}", b"p;", b"pointer used as integer")):
+            code = prefix + b"\r\n" + tail
+            bad.append((tail, h.bundle(h.INCLUDE + h.SIMPLE, [(b"a", code)]),
+                        h.diagnostic(code.rindex(mark), why, b"a")))
+        self.check_header_retry(stream, bad)
+
+    def test_storage_alignment_and_deep_addresses(self):
+        prefix = b"struct C {char c;};struct L {long x;};"
+        data = (prefix + b"static struct C pad[786417];static struct L last;"
+                b"long program_main(void){return !&last;}")
+        asm, _ = self.invoke("bootstrap", data, 32768)
+        self.assertIn(b".zero 7\n.B1:\n .zero 8\n", asm)
+        self.image(asm)
+        over = data.replace(b"786417", b"786425")
+        self.assertEqual(self.invoke("bootstrap", over, 32768, 4096, 1),
+                         (b"", h.diagnostic(over.index(b"last"), b"storage limit")))
+        for query in (b"&v[1]", b"v", b"p->x"):
+            data = (prefix + b"static struct L v[2];long g(struct L *p){if(" + b"("*23 +
+                    query + b")"*23 + b")return 1;return 0;}")
+            asm, _ = self.invoke("bootstrap", data, 32768)
+            self.invoke("as", asm, 16384)
+        # A legal layout can exceed a signed displacement even when
+        # no instance is allocated in this translation.
+        chain = b"struct T0 {long a,b,c,d;};" + b"".join(
+            b"struct T%d {struct T%d a,b,c,d;};" % (n, n-1) for n in range(1, 14))
+        code = (chain + b"struct H {struct T13 first;int x;};"
+                b"long f(struct H *p){return p->x;}")
+        self.assertEqual(self.invoke("bootstrap", code, 32768, 4096, 1),
+                         (b"", h.diagnostic(code.rindex(b"x"), b"field offset limit")))
+
     def test_enum_values_layout_and_scope(self):
         source = (b"enum A { A, middle, last, }; enum B { zero, one };"
                   b"struct C {char a; enum A A, next; char b;};"

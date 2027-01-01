@@ -80,7 +80,13 @@ static void next(void) {
     } else if (c >= 33 && c <= 126) {
         token = c;
         pos += 1;
-        if ((c == '-' || c == '+') && c == peek()) fail(start, "unsupported operator");
+        // A distinct token outside the input alphabet. Whitespace
+        // between '-' and '>' must never form an arrow.
+        if (c == '-' && peek() == '>') {
+            token = 128;
+            pos += 1;
+        }
+        else if ((c == '-' || c == '+') && c == peek()) fail(start, "unsupported operator");
     } else fail(start, "invalid byte");
 }
 

@@ -53,6 +53,16 @@ static unsigned statements(void) {
             } else {
                 at = name();
                 unsigned index = local_index(at);
+                if (!index && token == '(' && lookup(at) && !results[lookup(at)])
+                    fail(at, "unsupported void call");
+                if (index && index <= f->parameters && token == 128) {
+                    cell = member(load_local(index, at), true);
+                    need('=');
+                    unsigned value = expression(1);
+                    need(';');
+                    store_member(cell, value, at);
+                    continue;
+                }
                 if (index <= f->parameters) fail(at, "unknown local");
                 if (error) return 0;
                 cell = element(index);

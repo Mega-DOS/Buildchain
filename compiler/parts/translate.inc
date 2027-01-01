@@ -72,6 +72,8 @@ static void release_translation(void) {
     tags = 0;
     fields = 0;
     constants = 0;
+    objects = 0;
+    bss_bytes = 0;
     length = 0;
     pos = 0;
     start = 0;

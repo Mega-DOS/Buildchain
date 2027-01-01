@@ -12,6 +12,12 @@ static unsigned atom(void) {
         need(')');
         return inner;
     }
+    if (take('!')) {
+        unsigned v = expression(5);
+        unsigned id = node('!', I32, at);
+        if (id) arg[id] = v;
+        return id;
+    }
     if (take('-')) {
         unsigned v = expression(5);
         if (type[v] > U64) fail(at, "unsupported pointer negation");
@@ -31,6 +37,11 @@ static unsigned atom(void) {
     if (fn) return load_local(element(fn), at);
     fn = enumerator(at);
     if (fn) return enum_literal(fn, at);
+    fn = object_slot(at);
+    if (fn) {
+        if (!records[fn+2]) fail(at, "expected record address");
+        return address_node(fn, 0, at);
+    }
     fn = lookup(at);
     if (!fn || fn == body[0].symbol) {
         fail(at, "unknown name");
@@ -71,7 +82,8 @@ static unsigned expression(unsigned min) {
     // Keep nonrecursive layout queries alongside atom, so neither
     // needs the other's frame at maximum expression depth.
     unsigned a = word("sizeof") || word("alignof") || word("__builtin_offsetof")
-                 ? layout_query() : atom();
+                 ? layout_query() : token == '&' ? address_of() : atom();
+    if (!error && token == 128) a = member(a, false);
     while (!error && priority(token) >= min) {
         unsigned kind = token;
         unsigned at = start;
@@ -105,10 +117,15 @@ static void function(void) {
     struct translation *u = &unit[0];
     struct function_ir *f = &body[0];
     bool local = accept("static");
+    if (local && accept("struct")) {
+        object_definition();
+        return;
+    }
     unsigned result_type = function_result(local);
     if (error || result_type == 255) return;
     bool main_function = word("program_main");
     unsigned at = declarator();
+    if (!error && object_slot(at)) fail(at, "object name conflict");
     if (!error && enumerator(at)) fail(at, "enumerator conflict");
     unsigned previous = lookup(at);
     need('(');
