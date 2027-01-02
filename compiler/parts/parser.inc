@@ -13,13 +13,13 @@ static unsigned atom(void) {
         return inner;
     }
     if (take('!')) {
-        unsigned v = expression(5);
+        unsigned v = expression(8);
         unsigned id = node('!', I32, at);
         if (id) arg[id] = v;
         return id;
     }
     if (take('-')) {
-        unsigned v = expression(5);
+        unsigned v = expression(8);
         if (type[v] > U64) fail(at, "unsupported pointer negation");
         v = convert(v, promote(type[v]));
         unsigned neg = node(NEGATE, type[v], at);
@@ -69,10 +69,37 @@ static unsigned atom(void) {
 
 static unsigned priority(unsigned kind) {
     if (kind == '?') return 1;
-    if (kind == '<') return 2;
-    if (kind == '+' || kind == '-') return 3;
-    if (kind == '*') return 4;
+    if (kind == TOKEN_LOGICAL_OR) return 2;
+    if (kind == TOKEN_LOGICAL_AND) return 3;
+    if (kind == TOKEN_EQUAL) return 4;
+    if (kind == '<' || kind == '>' || kind == TOKEN_LESS_EQUAL ||
+        kind == TOKEN_GREATER_EQUAL) return 5;
+    if (kind == '+' || kind == '-') return 6;
+    if (kind == '*') return 7;
     return 0;
+}
+
+static bool logical_token(unsigned kind) {
+    return kind == TOKEN_LOGICAL_AND || kind == TOKEN_LOGICAL_OR;
+}
+
+static bool comparison_operation(unsigned kind) {
+    return kind >= OP_LESS && kind <= OP_EQUAL;
+}
+
+static bool logical_operation(unsigned kind) {
+    return kind == OP_LOGICAL_AND || kind == OP_LOGICAL_OR;
+}
+
+static unsigned operation(unsigned kind) {
+    if (kind == '<') return OP_LESS;
+    if (kind == TOKEN_LESS_EQUAL) return OP_LESS_EQUAL;
+    if (kind == '>') return OP_GREATER;
+    if (kind == TOKEN_GREATER_EQUAL) return OP_GREATER_EQUAL;
+    if (kind == TOKEN_EQUAL) return OP_EQUAL;
+    if (kind == TOKEN_LOGICAL_AND) return OP_LOGICAL_AND;
+    if (kind == TOKEN_LOGICAL_OR) return OP_LOGICAL_OR;
+    return kind;
 }
 
 static unsigned expression(unsigned min) {
@@ -88,7 +115,7 @@ static unsigned expression(unsigned min) {
         return a;
     }
     if (type[a] == NONE) fail(origin[a], "unsupported void call");
-    if (!error && token == 128) a = member(a, false);
+    if (!error && token == TOKEN_ARROW) a = member(a, false);
     while (!error && priority(token) >= min) {
         unsigned kind = token;
         unsigned at = start;
@@ -102,11 +129,15 @@ static unsigned expression(unsigned min) {
             a = choice;
         } else {
             unsigned b = expression(priority(kind) + 1);
-            if (type[a] > U64 || type[b] > U64) fail(at, "unsupported pointer operation");
-            unsigned t = common(type[a], type[b]);
-            a = convert(a, t);
-            b = convert(b, t);
-            unsigned id = node(kind, kind == '<' ? I32 : t, at);
+            unsigned t = I32;
+            if (!logical_token(kind)) {
+                if (type[a] > U64 || type[b] > U64) fail(at, "unsupported pointer operation");
+                t = common(type[a], type[b]);
+                a = convert(a, t);
+                b = convert(b, t);
+                if (operation(kind) >= OP_LESS && operation(kind) <= OP_EQUAL) t = I32;
+            }
+            unsigned id = node(operation(kind), t, at);
             if (id) {
                 arg[id] = a;
                 right[id] = b;

@@ -780,20 +780,20 @@ wc -c .build/compiler/cc.c
 shasum -a 256 .build/compiler/cc.c
 ```
 
-The result is 62,368 bytes with SHA-256
-`98b50412a8461c93d33b541033298b533147b4c528b66f97ffeebaf67f72e95f`.
-The largest part is 7,170 bytes. The host holds the parts and joined
-bytes together during assembly, 124,736 payload bytes plus metadata and
-interpreter overhead. During file publication the new copy needs 62,368
+The result is 66,374 bytes with SHA-256
+`47fda4d42784a072659b7d7ea24548398fc24325279a2980ec9bf4b9c1a322ca`.
+The largest part is 8,070 bytes. The host holds the parts and joined
+bytes together during assembly, 132,748 payload bytes plus metadata and
+interpreter overhead. During file publication the new copy needs 66,374
 bytes beside any retained output. A streaming implementation can fill the
 destination directly with a bounded copy buffer. On Q35 the host uploads
-the checked stream once. The guest receives one 64 KiB page-rounded
+the checked stream once. The guest receives seventeen 4 KiB pages for the
 source buffer. This test does not run a guest file collector.
 
-Stage 0 uses 413,140 of 507,904 arena bytes for the source and 350,772
-assembly bytes. AS produces 84,193 bytes and LD produces a 68,096-byte
+Stage 0 uses 439,278 of 507,904 arena bytes for the source and 372,904
+assembly bytes. AS produces 89,989 bytes and LD produces a 72,704-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
-exact instruction stream. The static bound is 4,032 bytes.
+exact instruction stream. The static bound remains 4,032 bytes.
 
 ### Qualify a deliberate source change
 
@@ -1014,8 +1014,8 @@ saved frame pointer and the fixed allocation in each prologue. The stream
 entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
-The 61,877-byte code section starts at 0x40001000. The first instruction
-of `expression` is at 0x4000BB53. The splice check uses a 32-byte frame
+The 65,742-byte code section starts at 0x40001000. The first instruction
+of `expression` is at 0x4000C6B8. The splice check uses a 32-byte frame
 and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
 including its return slot and saved RBP. Its calls from `put` and
 `compile_stream` leave the deepest path unchanged.
@@ -1084,15 +1084,15 @@ second exit or a change in the required call depths fails the check.
 
 ### Refuse one page short
 
-Two temporary copies of the same 68,096-byte compiler differ from the
+Two temporary copies of the same 72,704-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
-64 bytes beyond the static bound. This compiler needs 36 frames
+64 bytes beyond the static bound. This compiler needs 37 frames
 including the image, launch record, stack and leaf table. An 8 KiB request
-needs 37. The normal 16 KiB request needs 39.
+needs 38. The normal 16 KiB request needs 40.
 
 Suspend the smaller compiler, hold the remaining physical frames and abort
-it to return exactly 36 frames. The monitor must refuse the 37-frame launch
-without changing buffer or frame ownership. The 36-frame launch then uses
+it to return exactly 37 frames. The monitor must refuse the 38-frame launch
+without changing buffer or frame ownership. The 37-frame launch then uses
 the same input and destinations successfully. Release the held frames and
 retry both the refused compiler and the original NATIVE. Require identical
 assembly and diagnostics, unchanged input and saved output, and a second
@@ -1103,10 +1103,11 @@ figures in `compiler_stack.pressure` for compiler costs.
 ## Implementation gaps
 
 This is the first working path toward [C23](https://github.com/Mega-DOS/Design/blob/main/docs/adr/0002-restricted-c.md).
-It handles ASCII input, decimal and hexadecimal integers with optional unsigned suffix,
-`true`, `false`, parentheses, unary minus, logical negation, addition, subtraction,
-multiplication, less-than comparisons, conditional expressions and calls
-to earlier helpers.
+It handles ASCII input, simple unescaped printable character literals,
+decimal and hexadecimal integers with optional unsigned suffix, `true`, `false`,
+parentheses, unary minus, logical negation, addition, subtraction, multiplication,
+`<`, `<=`, `>`, `>=`, `==`, short-circuit `&&` and `||`, conditional expressions
+and calls to earlier helpers.
 An external prototype accepts `void` or up to five optionally named
 parameters. Each can be an integer including a named enum, a complete
 named record or a single pointer to plain `char` or such a record.
@@ -1132,9 +1133,9 @@ arrays, stores and non-nested loops. The entry is
 exported from a separate translation.
 
 Everything outside those forms remains implementation work. In particular,
-general address-taking and dereference, pointer arithmetic, more integer ranks
-and literal forms, shifts, division, remainder, comparisons other than `<`,
-bitwise operations, logical conjunction and disjunction,
+general address-taking and dereference, pointer arithmetic, more integer ranks,
+escaped and wide character literals, shifts, division, remainder, `!=`,
+bitwise operations,
 general statements and declarations, more arguments, general preprocessing,
 general aggregate values, floating point and definitions after an emitted import
 remain open.

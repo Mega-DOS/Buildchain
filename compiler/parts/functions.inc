@@ -68,7 +68,8 @@ static void generate(const struct function_ir *f) {
     unsigned live = f->slots;
     unsigned slots = live;
     for (unsigned i = 1; i <= f->count; ++i) {
-        if (op[i] == '+' || op[i] == '-' || op[i] == '*' || op[i] == '<') slots += 1;
+        if (op[i] == '+' || op[i] == '-' || op[i] == '*' || comparison_operation(op[i]))
+            slots += 1;
         if (op[i] == ',' && other[i] < 5) slots += 1;
         if (op[i] == CALL) record_call(current, i);
     }
