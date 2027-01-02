@@ -4,20 +4,35 @@
 compiler (CC), assembler (AS) and linker (LD) can build [COPY](#build-copy-from-c)
 and replacements for all three tools from self-contained C sources.
 
-Stage 0 also builds the [new compiler](compiler/README.md) on Q35.
-Use `make compiler-source` to check and join its
-[ordered parts](compiler/README.md#assemble-the-compiler-source) for inspection.
+Stage 0 also builds the [new compiler](compiler/README.md) on Q35. Routine
+host inspection compiles its ordinary `compiler/cc.c` entry, which includes
+the parts directly. `make compiler-source` checks and joins the
+[ordered parts](compiler/README.md#assemble-the-compiler-source) for the
+pinned Stage 0 and Q35 compatibility path.
 Once we remove CC, the new compiler works with the same AS and LD.
 It handles a small part of C23. It cannot yet compile its own source.
 
 | Start here | What you can check |
 | --- | --- |
-| [Build the new C23 compiler on Q35](compiler/README.md) | Remove Stage 0 CC and run 83 programs with the new compiler, AS and LD. |
+| [Inspect the new C23 compiler and build it on Q35](compiler/README.md) | Compile its ordinary host entry, then remove Stage 0 CC and run 83 programs with the new compiler, AS and LD. |
 | [Rebuild the Stage 0 tools on three fresh boots](https://github.com/Mega-DOS/Core/blob/eb324e30039bfddfb7d7194b389435084feb5703/docs/test/toolchain.md) | Compare two generations of replacements and check their answers independently. |
 | [Print TinyCC assembly on the host](experiments/ld-trial/README.md#reproduce-on-arm64-macos) | Inspect the call to a function from LD without booting a guest. |
 | [Compare both compilers on Q35](https://github.com/Mega-DOS/Core/blob/main/docs/test/ld-trial.md#run-the-trial) | Run both programs and compare their 64-bit results with Clang. |
 | [Rebuild LD from source](experiments/ld/README.md#rebuild-ld) | Drive the complete replacement source through seed CC, AS and LD. |
 | [Build the first compiler](#build-the-first-experiment) | Cross-build the original arithmetic experiment and run its host tests. |
+
+From Buildchain, `make compiler-host` builds the ordinary host compiler
+directly from `compiler/cc.c` and `experiments/ld/bootstrap_host.c`.
+`make test-compiler-entry` checks that the public host stream observes an
+edit to an included part. These commands do not join the parts or consult
+the Stage 0 digest. Use `make test-compiler MD_CORE=../Core-cc65` for the
+full bridge and migration qualification, including the pinned Stage 0 build.
+
+```sh
+make compiler-host test-compiler-entry
+CLANG=/path/to/clang make compiler-host test-compiler-entry
+make test-compiler MD_CORE=../Core-cc65
+```
 
 ## How a guest build works
 

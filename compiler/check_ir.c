@@ -1,10 +1,10 @@
-// Host-only observation of the joined source. See compiler/README.md.
+// Host-only observation of the ordinary compiler entry. See compiler/README.md.
 // Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 #include <assert.h>
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
-#include <cc.c>  // Generated in this test's private include directory.
+#include "cc.c"  // The ordinary compiler entry is compiled directly.
 
 static const char *input;
 static unsigned output_room, log_room;

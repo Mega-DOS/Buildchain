@@ -2,6 +2,7 @@
 # Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 MD_CORE ?= ../Core
 PYTHON ?= python3
+CLANG ?= clang
 export MD_CORE
 
 .PHONY: build test
@@ -59,11 +60,18 @@ tinycc-trial:
 test-tinycc-trial:
 	TINYCC="$(TINYCC)" $(PYTHON) -B experiments/ld-trial/test_tinycc.py
 
-.PHONY: compiler-source test-compiler
+.PHONY: compiler-source compiler-host test-compiler-entry test-compiler
 compiler-source:
 	$(PYTHON) -B compiler/source_parts.py
 
-test-compiler:
+compiler-host:
+	mkdir -p .build/compiler-host
+	$(CLANG) -std=c23 -Wall -Wextra -Werror -O2 compiler/cc.c experiments/ld/bootstrap_host.c -o .build/compiler-host/CC
+
+test-compiler-entry: compiler-host
+	$(PYTHON) -B compiler/test_source_entry.py
+
+test-compiler: test-compiler-entry
 	$(PYTHON) -B compiler/test_source_parts.py
 	$(PYTHON) -B compiler/test_compiler.py
 
