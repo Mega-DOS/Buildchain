@@ -104,6 +104,20 @@ compiler-selfhost:
 test-compiler-selfhost:
 	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_selfhost.py
 
+REBUILD_CC ?= .build/compiler-rebuild/inputs/CC
+REBUILD_STREAM_OBJECT ?= .build/compiler-rebuild/inputs/system.o
+REBUILD_SOURCE_DIR ?= compiler
+REBUILD_OUTPUT ?= .build/compiler-rebuild/CC
+
+.PHONY: compiler-rebuild test-compiler-rebuild
+compiler-rebuild:
+	$(PYTHON) -B compiler/rebuild.py --clang "$(CLANG)" --compiler "$(REBUILD_CC)" \
+		--source-dir "$(REBUILD_SOURCE_DIR)" --stream-object "$(REBUILD_STREAM_OBJECT)" \
+		-o "$(REBUILD_OUTPUT)"
+
+test-compiler-rebuild:
+	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_rebuild.py
+
 CORE ?= ../Core
 STAGE0 ?= ../Buildchain-reviewed
 .PHONY: compiler-q35

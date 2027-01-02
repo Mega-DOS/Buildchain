@@ -244,7 +244,7 @@ def read_unframed(path):
     return data
 
 
-def compile_program(audit, candidate, source, supplied_headers, label="program", expected=0):
+def translate_counted(audit, candidate, source, supplied_headers, label, translation, expected=0):
     source = source.absolute()
     root = read_unframed(source)
     headers = []
@@ -259,12 +259,10 @@ def compile_program(audit, candidate, source, supplied_headers, label="program",
         headers.append({"name": key, "path": str(path), "offset": len(frame),
                         **linux.identity(data)})
         frame.extend(data + b"\x1e")
-    translation = {"source": str(source), "root": linux.identity(root),
-                   "frame": label + ".frame", "headers": headers}
-    if label == "program":
-        audit.report["translation"] = translation
-    else:
-        audit.report["qualification"]["translations"][label] = translation
+    source_bytes = len(root) + sum(header["bytes"] for header in headers)
+    translation.update(source=str(source), root=linux.identity(root),
+                       frame=label + ".frame", headers=headers,
+                       original_source_bytes=source_bytes, framing_bytes=len(frame) - source_bytes)
     framed = audit.write(label + ".frame", frame, f"frame {label} input",
                          [source, *(header["path"] for header in headers)])
     translator = file_identity(candidate)
@@ -277,6 +275,15 @@ def compile_program(audit, candidate, source, supplied_headers, label="program",
     if expected == 0:
         check_translation(audit, label, len(frame), raw, translation)
     return raw
+
+
+def compile_program(audit, candidate, source, supplied_headers, label="program", expected=0):
+    translation = {}
+    if label == "program":
+        audit.report["translation"] = translation
+    else:
+        audit.report["qualification"]["translations"][label] = translation
+    return translate_counted(audit, candidate, source, supplied_headers, label, translation, expected)
 
 
 def measure_elf(audit, path):
@@ -378,6 +385,20 @@ def qualify_compiler(audit, clang, assembler, linker, system, candidate):
     checks.update(status="passed", reproduced=reproduced, elapsed_ns=perf_counter_ns() - started)
 
 
+def fixed_tools(audit, clang_name):
+    clang = audit.tool("clang", clang_name, b"clang version", (host.NO_DEFAULT_CONFIG, "--version"))
+    assembler = audit.tool("as", "as", b"GNU assembler")
+    linker = audit.tool("ld", "ld", b"GNU ld")
+    return clang, assembler, linker
+
+
+def publish_executable(audit, image):
+    pending = audit.work / "publish.pending"
+    shutil.copy2(image, pending)
+    audit.report["publication"] = {"image": image.name, "destination": str(audit.destination)}
+    audit.publish(pending, audit.destination)
+
+
 def main():
     started = perf_counter_ns()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -408,10 +429,7 @@ def main():
                 inputs = [args.compiler, args.source, *(Path(file) for _, file in args.header)]
             audit.protect(ADAPTER, *inputs, Path(sys.executable),
                           *(Path(row["path"]) for row in audit.report["driver"]))
-            clang = audit.tool("clang", args.clang, b"clang version",
-                               (host.NO_DEFAULT_CONFIG, "--version"))
-            assembler = audit.tool("as", "as", b"GNU assembler")
-            linker = audit.tool("ld", "ld", b"GNU ld")
+            clang, assembler, linker = fixed_tools(audit, args.clang)
             if args.action == "build":
                 label, raw = "compiler", translate_compiler(args, audit, clang, linker)
             else:
@@ -421,10 +439,7 @@ def main():
             image = assemble_and_link(audit, clang, assembler, linker, label, raw)
             if args.action == "build":
                 qualify_compiler(audit, clang, assembler, linker, work / "system.o", image)
-            pending = work / "publish.pending"
-            shutil.copy2(image, pending)
-            audit.report["publication"] = {"image": image.name, "destination": str(args.output)}
-            audit.publish(pending, args.output)
+            publish_executable(audit, image)
         except (OSError, ValueError) as exc:
             audit.finish(str(exc))
             raise
