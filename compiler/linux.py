@@ -91,6 +91,7 @@ def build(args, evidence):
     clang = evidence.tool("clang", args.clang, b"clang version")
     assembler = evidence.tool("as", "as", b"GNU assembler")
     linker = evidence.tool("ld", "ld", b"GNU ld")
+    objcopy = evidence.tool("objcopy", "objcopy", b"GNU objcopy")
     cc_source = HERE / "cc.c"
     runtime_source = HERE / "linux_runtime.c"
     # The ordinary entry selects these files directly, without the joined-source manifest.
@@ -117,13 +118,22 @@ def build(args, evidence):
                          f"{index}.as.out", f"{index}.as.log")
         objects.append(obj)
 
+    # Resolve calls among CC objects before hiding program definitions from the host runtime.
+    combined = work / "combined.o"
+    evidence.command("combine", [linker, "-r", "-o", combined, *objects],
+                     "combine.out", "combine.log")
+    entry = "stream_main" if args.stream else "program_main"
+    program = work / "program.o"
+    evidence.command("localize", [objcopy, f"--keep-global-symbol={entry}", combined, program],
+                     "localize.out", "localize.log")
+
     runtime = work / "runtime.o"
     runtime_flags = ("-DCOUNTED_STREAMS",) if args.stream else ()
     evidence.command("runtime", [clang, *CFLAGS, *runtime_flags, "-c", runtime_source, "-o", runtime],
                      "runtime.out", "runtime.log")
     image = work / "image"
     evidence.command("link", [clang, f"--ld-path={linker}", "-v", "-no-pie", "-Wl,-z,noexecstack",
-                              "-o", image, *objects, runtime], "link.out", "link.log")
+                              "-o", image, program, runtime], "link.out", "link.log")
     return image
 
 

@@ -64,6 +64,20 @@ class LinuxChecks(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr.decode())
                 self.assertEqual(self.run_program(), (0, b"", b"", answer))
 
+    def test_program_definitions_cannot_interpose_on_the_runtime(self):
+        entry = self.source("entry.c", b"long dprintf(void) { return 17; }\n"
+                            b"long program_main(void) { return dprintf(); }\n")
+        writer = self.source("writer.c", b"long write(void) { return 1; }\n")
+        for files, options, data, expected in (
+            ((entry,), (), b"", (0, b"", b"", b"0000000000000011\n")),
+            ((HERE / "filter.c", HERE / "transform.c", writer), ("--stream",),
+             b"\x00\xff", (0, b"\x01\x00", b"", b"0000000000000000\n")),
+        ):
+            with self.subTest(sources=files):
+                built = self.build(*files, options=options)
+                self.assertEqual(built.returncode, 0, built.stderr.decode())
+                self.assertEqual(self.run_program(data), expected)
+
     def test_failed_builds_keep_the_prior_image_and_mode_until_retry(self):
         built = self.build(HERE / "witness.c")
         self.assertEqual(built.returncode, 0, built.stderr.decode())
@@ -142,10 +156,12 @@ class LinuxChecks(unittest.TestCase):
             contents = path.read_bytes()
             self.assertEqual(report["artifacts"][label],
                              {"bytes": len(contents), "sha256": hashlib.sha256(contents).hexdigest()})
-        self.assertEqual(set(report["tools"]), {"clang", "as", "ld"})
+        self.assertEqual(set(report["tools"]), {"clang", "as", "ld", "objcopy"})
         stages = {stage["stage"]: stage for stage in report["stages"]}
         self.assertEqual(stages["translate 0"]["argv"], [str(compiler), "32768", "4096"])
         self.assertEqual(stages["translate 0"]["returncode"], 0)
+        self.assertEqual(stages["combine"]["argv"][1], "-r")
+        self.assertEqual(stages["localize"]["argv"][1], "--keep-global-symbol=program_main")
         self.assertGreater(stages["translate 0"]["elapsed_ns"], 0)
 
 
