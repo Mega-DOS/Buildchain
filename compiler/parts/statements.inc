@@ -30,7 +30,10 @@ static unsigned statements(void) {
             need(')');
             keyword("return");
             unsigned t = value_type(results[f->symbol]);
-            unsigned value = convert(expression(1), t);
+            unsigned value = 0;
+            if (t == NONE) {
+                if (token != ';') fail(start, "void return value");
+            } else value = convert(expression(1), t);
             need(';');
             unsigned id = node(GUARD, t, at);
             if (id) {
@@ -100,6 +103,7 @@ static unsigned statements(void) {
     if (results[f->symbol] == NONE) {
         if (take('}')) return 0;
         keyword("return");
+        if (token != ';') fail(start, "void return value");
         need(';');
         need('}');
         return 0;

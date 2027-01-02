@@ -258,7 +258,7 @@ static void lower_statements(const struct function_ir *f) {
             emit(" testq %rax, %rax\n je ");
             label(skip);
             emit("\n");
-            lower(right[i], f->slots);
+            if (right[i]) lower(right[i], f->slots);
             emit(" leave\n retq\n");
             label(skip);
             emit(":\n");

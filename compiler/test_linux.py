@@ -89,6 +89,10 @@ class LinuxChecks(unittest.TestCase):
         self.assertEqual(assembly.count(b".extern write_log_byte\n"), 1)
         self.assertEqual(assembly.count(b" leaq .L"), 4)
         self.assertEqual(assembly.count(b".section .rdata\n"), 1)
+        compiler_log = (evidence / "0.cc.log").read_bytes()
+        for name in (b"put", b"text", b"emit", b"report"):
+            self.assertRegex(compiler_log, rb"function " + name +
+                             rb" expression=void frame=\d+ result=none ")
         adapted = (evidence / "0.elf.s").read_bytes()
         self.assertNotIn(b".section .rdata\n", adapted)
         self.assertEqual(adapted.count(b".section .rodata\n"), 1)

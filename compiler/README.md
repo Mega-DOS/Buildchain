@@ -816,18 +816,18 @@ wc -c .build/compiler/cc.c
 shasum -a 256 .build/compiler/cc.c
 ```
 
-The result is 66,429 bytes with SHA-256
-`9d3277b62cce440b445e40333c8b6cd046a8443ac6ff24799190aca133553a1a`.
-The largest part is 8,538 bytes. The host holds the parts and joined
-bytes together during assembly, 132,858 payload bytes plus metadata and
-interpreter overhead. During file publication the new copy needs 66,429
+The result is 66,717 bytes with SHA-256
+`0fec026cbc177ba99ad6123a91b20f9abc8528c742b471034343d32fae44ee15`.
+The largest part is 8,552 bytes. The host holds the parts and joined
+bytes together during assembly, 133,434 payload bytes plus metadata and
+interpreter overhead. During file publication the new copy needs 66,717
 bytes beside any retained output. A streaming implementation can fill the
 destination directly with a bounded copy buffer. On Q35 the host uploads
 the checked stream once. The guest source buffer occupies seventeen 4 KiB
 pages after rounding. This test does not run a guest file collector.
 
-Stage 0 uses 442,790 of 507,904 arena bytes for the source and 376,361
-assembly bytes. AS produces 90,278 bytes and LD produces a 73,216-byte
+Stage 0 uses 445,326 of 507,904 arena bytes for the source and 378,609
+assembly bytes. AS produces 90,894 bytes and LD produces a 73,728-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
 exact instruction stream. The static bound is 4,032 bytes.
 
@@ -916,7 +916,9 @@ the same compiler instance after a failed translation.
    will need an explicit rank and range rule when long long arrives.
 3. `generate` takes the finished function IR and emits each export at
    its definition. It records source calls, result and argument ABI
-   classes, frame size and helper count in the diagnostic stream.
+   classes, frame size and helper count in the diagnostic stream. A void
+   definition records `result=none`; every supported value result records
+   `result=INTEGER`.
    `lower` emits symbolic System V AMD64 assembly. Each pending operand
    has a fixed slot.
    Saving RBP after the return address aligns RSP. The allocation is a
@@ -1050,8 +1052,8 @@ saved frame pointer and the fixed allocation in each prologue. The stream
 entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
-The 66,539-byte code section starts at 0x40001000. The first instruction
-of `expression` is at 0x4000C7A0. The splice check uses a 32-byte frame
+The 66,912-byte code section starts at 0x40001000. The first instruction
+of `expression` is at 0x4000C887. The splice check uses a 32-byte frame
 and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
 including its return slot and saved RBP. Its calls from `put` and
 `compile_stream` leave the deepest path unchanged.
@@ -1120,15 +1122,15 @@ second exit or a change in the required call depths fails the check.
 
 ### Refuse one page short
 
-Two temporary copies of the same 73,216-byte compiler differ from the
+Two temporary copies of the same 73,728-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
-64 bytes beyond the static bound. This compiler needs 36 frames
+64 bytes beyond the static bound. This compiler needs 37 frames
 including the image, launch record, stack and leaf table. An 8 KiB request
-needs 37. The normal 16 KiB request needs 39.
+needs 38. The normal 16 KiB request needs 40.
 
 Suspend the smaller compiler, hold the remaining physical frames and abort
-it to return exactly 36 frames. The monitor must refuse the 37-frame launch
-without changing buffer or frame ownership. The 36-frame launch then uses
+it to return exactly 37 frames. The monitor must refuse the 38-frame launch
+without changing buffer or frame ownership. The 37-frame launch then uses
 the same input and destinations successfully. Release the held frames and
 retry both the refused compiler and the original NATIVE. Require identical
 assembly and diagnostics, unchanged input and saved output, and a second
@@ -1154,7 +1156,8 @@ declaration points to the later name. A missing or extra argument points
 to the closing parenthesis, extra comma or unexpected first argument.
 Only prototypes may take records by value. Calls support
 [void statements and two-field literals](#call-a-void-function). Void
-definitions can end at the closing brace or with `return;`.
+definitions can end at the closing brace, with `return;`, or with a guarded
+`if` that returns no value. A value on any void return is refused.
 Definitions require names
 for all parameters. Pointer arguments preserve the tag and may add
 `const` to the pointee. Literal zero can supply a null pointer.

@@ -9,8 +9,8 @@ enums.inc 1982
 locals.inc 2311
 storage.inc 4858
 parameters.inc 4444
-statements.inc 4014
+statements.inc 4201
 parser.inc 7026
-amd64.inc 8538
-functions.inc 3583
+amd64.inc 8552
+functions.inc 3670
 translate.inc 3694

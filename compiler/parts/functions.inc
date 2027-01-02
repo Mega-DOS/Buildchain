@@ -80,7 +80,10 @@ static void generate(const struct function_ir *f) {
     describe(f->expression_type);
     report(" frame=");
     decimal(frame, true);
-    report(" result=INTEGER argument=");
+    report(" result=");
+    if (results[current] == NONE) report("none");
+    else report("INTEGER");
+    report(" argument=");
     describe_parameters(params[current], true);
     report(" helpers=0\r\n");
     symbol(current, false);

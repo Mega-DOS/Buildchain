@@ -226,9 +226,14 @@ EFER=0000000000000d00
         caller = ordinary.REQUEST + ordinary.CALLER
         other = (b"int helper(int x){return x ? x : 7;}\n"
                  b"long program_main(void){return helper(0);}")
+        void_good = (b"static void stop(bool now){if(now)return;}"
+                     b"long program_main(void){stop(false);stop(true);return 7;}")
+        void_bad = void_good.replace(b"return;", b"return 1;")
         undeclared = ordinary.CALLER.split(b"\n", 1)[1]
         fit, over = next((a, b) for why, a, b in limits() if why == "IR limit")
-        sequence = [(caller, 0), (undeclared, 1), (other, 0), (fit, 0), (over, 1), (fit, 0)]
+        sequence = [(caller, 0), (undeclared, 1), (other, 0),
+                    (void_good, 0), (void_bad, 1), (void_good, 0),
+                    (fit, 0), (over, 1), (fit, 0)]
         sequence += [(src, 1) for _, src, _, _ in refusals()]
         sequence += [(other, 0), (caller, 1, 263), (caller, 2, 264, 5), (caller, 0)]
         # Compare every result and status with an independent fresh invocation.
@@ -243,6 +248,24 @@ EFER=0000000000000d00
             log.extend(messages + b"exit %d\n" % status)
         actual = subprocess.run(args, capture_output=True, timeout=10, check=True)
         self.assertEqual((actual.stdout, actual.stderr), (output, log))
+
+    def test_void_returns_have_no_result_class_and_recover(self):
+        source = (b"static void stop(bool now){if(now)return;}"
+                  b"long program_main(void){stop(false);stop(true);return 7;}")
+        assembly, evidence = self.invoke("bootstrap", source, 32768)
+        self.assertIn(b"function stop expression=void frame=16 "
+                      b"result=none argument=INTEGER helpers=0\r\n", evidence)
+        self.assertEqual(assembly.count(b" call stop\n"), 2)
+        self.assertEqual(model.run(assembly)[0], 7)
+
+        for bad in (source.replace(b"return;", b"return 1;"),
+                    source.replace(b"if(now)return;", b"return 1;")):
+            with self.subTest(source=bad):
+                at = bad.index(b"return 1") + len(b"return ")
+                self.assertEqual(self.invoke("bootstrap", bad, 32768, 4096, 1),
+                                 (b"", b"byte %d - void return value\r\n" % at))
+                self.assertEqual(self.invoke("bootstrap", source, 32768),
+                                 (assembly, evidence))
 
     def test_ir_reclaimed_for_each_function_and_bounded_within_one(self):
         expr = b" + ".join([b"1"]*10)
