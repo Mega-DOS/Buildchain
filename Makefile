@@ -73,7 +73,7 @@ compiler-host:
 test-compiler-entry: compiler-host
 	$(PYTHON) -B compiler/test_source_entry.py
 
-test-compiler: test-compiler-entry test-compiler-guest
+test-compiler: test-compiler-entry test-compiler-guest test-compiler-tools
 	$(PYTHON) -B compiler/test_source_parts.py
 	$(PYTHON) -B compiler/test_compiler.py
 
@@ -126,6 +126,18 @@ compiler-guest-q35:
 
 compare-compiler-guest:
 	$(PYTHON) -B compiler/compare_guest.py "$(GUEST_QEMU10_REPORT)" "$(GUEST_QEMU11_REPORT)"
+
+.PHONY: compiler-tools compiler-assembler compiler-linker test-compiler-tools
+compiler-tools: compiler-assembler compiler-linker
+
+compiler-assembler:
+	$(PYTHON) -B compiler/build_compiler_as.py
+
+compiler-linker:
+	$(PYTHON) -B compiler/build_compiler_ld.py
+
+test-compiler-tools:
+	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_guest_tools.py
 
 REBUILD_CC ?= .build/compiler-rebuild/inputs/CC
 REBUILD_STREAM_OBJECT ?= .build/compiler-rebuild/inputs/system.o

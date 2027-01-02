@@ -3,8 +3,21 @@
 // Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 #include "streams.h"
 
-enum { LIMIT = 128*1024, BSS_LIMIT = 768*1024, STACK_LIMIT = 256*1024,
-       SYMBOLS = 1024, SITES = 4096, MEMBERS = 4,
+#ifndef LD_LIMIT
+#define LD_LIMIT (128 * 1024)
+#endif
+#ifndef LD_BSS_LIMIT
+#define LD_BSS_LIMIT (768 * 1024)
+#endif
+#ifndef LD_SYMBOLS
+#define LD_SYMBOLS 1024
+#endif
+#ifndef LD_SITES
+#define LD_SITES 4096
+#endif
+
+enum { LIMIT = LD_LIMIT, BSS_LIMIT = LD_BSS_LIMIT, STACK_LIMIT = 256*1024,
+       SYMBOLS = LD_SYMBOLS, SITES = LD_SITES, MEMBERS = 4,
        BASE = 0x40000000, TEXT = 0x1000, PREFIX = 12,
        PE = 192, OPT = PE + 24, TABLE = OPT + 240 };
 static uint8_t obj[LIMIT], image[LIMIT + 4096];
