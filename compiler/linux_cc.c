@@ -33,15 +33,13 @@ static const char *protected_output;
 static const char *root_snapshot;
 static FILE *header_evidence;
 
-static void record_header(const char *path, const struct stat *file, unsigned row, unsigned mark) {
+static void record_header(const char *path, const struct stat *file, unsigned count, unsigned mark) {
     if (!header_evidence) return;
-    unsigned first = files[row+FILE_FIRST];
-    unsigned count = files[row+FILE_END] - first;
-    // A NUL ends the pathname. The byte count bounds the immutable payload.
+    // A NUL ends the pathname. The byte count bounds the captured payload.
     if (fprintf(header_evidence, "%llu %llu %u %s", (unsigned long long)file->st_dev,
                 (unsigned long long)file->st_ino, count, path) < 0 ||
         fputc(0, header_evidence) == EOF ||
-        fwrite(workspace + first, 1, count, header_evidence) != count || fflush(header_evidence))
+        fwrite(workspace + length, 1, count, header_evidence) != count || fflush(header_evidence))
         fail(mark, "header evidence failed");
 }
 
@@ -55,7 +53,7 @@ static void snapshot_root(unsigned count) {
     if (fclose(copy) || !complete) fail(0, "source snapshot failed");
 }
 
-static bool append_source(int fd, unsigned row, unsigned mark) {
+static bool append_source(int fd, const char *path, const struct stat *file, unsigned row, unsigned mark) {
     FILE *input = fdopen(fd, "rb");
     if (!input) {
         close(fd);
@@ -68,7 +66,8 @@ static bool append_source(int fd, unsigned row, unsigned mark) {
     bool failed = ferror(input);
     if (fclose(input) || failed) fail(mark, "read failed");
     else if (extra) fail(mark, "workspace full");
-    else if (!row && root_snapshot) snapshot_root(count);
+    else if (row) record_header(path, file, count, mark);
+    else if (root_snapshot) snapshot_root(count);
     if (error) return false;
     for (unsigned i = 0; i < count; ++i) {
         unsigned byte = workspace[length + i];
@@ -132,17 +131,14 @@ static int open_source(const char *path, unsigned mark, bool root) {
         fail(mark, "read failed");
         return -1;
     }
-    if (!append_source(fd, row, mark)) {
+    if (!append_source(fd, path, &file, row, mark)) {
         free(name);
         return -1;
     }
     opened[i].path = name;
     opened[i].device = file.st_dev;
     opened[i].inode = file.st_ino;
-    if (!root) {
-        headers = i;
-        record_header(path, &file, row, mark);
-    }
+    if (!root) headers = i;
     return (int)row;
 }
 

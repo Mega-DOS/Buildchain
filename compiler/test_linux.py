@@ -121,6 +121,18 @@ class LinuxChecks(unittest.TestCase):
         self.assertNotEqual(malformed.returncode, 0)
         self.check_acquired_headers(malformed, [outer, early, last])
         self.assertEqual(self.exe.read_bytes(), saved)
+
+        rejected = b"long tail(void) { return 22; }\0\n"
+        last.write_bytes(rejected)
+        invalid = self.build(root)
+        self.assertNotEqual(invalid.returncode, 0)
+        evidence = Path(invalid.stdout.decode().strip())
+        at = sum(file.stat().st_size for file in (root, outer, early)) + rejected.index(b"\0")
+        self.assertEqual((evidence / "0.cc.log").read_bytes(), b"byte %d - invalid byte\r\n" % at)
+        self.assertEqual((evidence / "0.s").read_bytes(), b"")
+        self.check_acquired_headers(invalid, [outer, early, last])
+        self.assertEqual(self.exe.read_bytes(), saved)
+
         last.unlink()
         missing = self.build(root)
         self.assertNotEqual(missing.returncode, 0)

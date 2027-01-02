@@ -80,8 +80,9 @@ The driver prints a fresh sibling directory for each attempt. Clang builds
 [Linux adapter](linux_cc.c) includes the ordinary [compiler entry](cc.c)
 and serves both named and counted inputs. For each translation, CC opens
 the original root path and records its bytes in the indexed `.source` file
-once a bounded read completes. CC saves each newly acquired header's bytes
-in the indexed `.headers` capture. Each translation in `report.json` lists
+once a bounded read completes. CC saves each header's bytes in the indexed
+`.headers` capture once its bounded read completes, including bytes that
+fail source validation. Each translation in `report.json` lists
 its headers with the selected absolute path, device and inode, and capture
 file, byte offset, size and SHA-256. These identities describe the bytes
 CC acquired and survive a later include or translation failure. Read the
