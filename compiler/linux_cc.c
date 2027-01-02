@@ -33,6 +33,41 @@ static const char *protected_output;
 static const char *root_snapshot;
 static FILE *header_evidence;
 
+struct evidence_identity {
+    dev_t device;
+    ino_t inode;
+    bool created;
+};
+static struct evidence_identity capture_identity, snapshot_identity;
+
+static FILE *create_evidence(const char *path, struct evidence_identity *identity) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+    if (fd < 0) return nullptr;
+    // A missing standard stream must still fail when the compiler writes.
+    if (fd <= STDERR_FILENO) {
+        int moved = fcntl(fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+        close(fd);
+        if (moved < 0) return nullptr;
+        fd = moved;
+    }
+    struct stat file;
+    if (fstat(fd, &file)) {
+        close(fd);
+        return nullptr;
+    }
+    FILE *stream = fdopen(fd, "wb");
+    if (!stream) {
+        close(fd);
+        return nullptr;
+    }
+    *identity = (struct evidence_identity){file.st_dev, file.st_ino, true};
+    return stream;
+}
+
+static bool is_evidence(const struct stat *file, const struct evidence_identity *identity) {
+    return identity->created && file->st_dev == identity->device && file->st_ino == identity->inode;
+}
+
 static void record_header(const char *path, const struct stat *file, unsigned count, unsigned mark) {
     if (!header_evidence) return;
     // A NUL ends the pathname. The byte count bounds the captured payload.
@@ -44,7 +79,7 @@ static void record_header(const char *path, const struct stat *file, unsigned co
 }
 
 static void snapshot_root(unsigned count) {
-    FILE *copy = fopen(root_snapshot, "wbx");
+    FILE *copy = create_evidence(root_snapshot, &snapshot_identity);
     if (!copy) {
         fail(0, "source snapshot failed");
         return;
@@ -94,6 +129,8 @@ static int open_source(const char *path, unsigned mark, bool root) {
     }
     struct stat file, destination;
     if (fstat(fd, &file) || !S_ISREG(file.st_mode)) fail(mark, "read failed");
+    else if (is_evidence(&file, &capture_identity) || is_evidence(&file, &snapshot_identity))
+        fail(mark, "source aliases evidence");
     else if (protected_output && !stat(protected_output, &destination) &&
              file.st_dev == destination.st_dev && file.st_ino == destination.st_ino)
         fail(mark, "output aliases input source");
@@ -193,7 +230,7 @@ int main(int argc, char **argv) {
     log_room = strtoul(argv[2], nullptr, 10);
     files[0] = 1;
     if (header_capture) {
-        header_evidence = fopen(header_capture, "wbx");
+        header_evidence = create_evidence(header_capture, &capture_identity);
         if (!header_evidence) fail(0, "header evidence failed");
     }
     if (!error && open_source(argv[4], 0, true) < 0) fail(0, "missing source");

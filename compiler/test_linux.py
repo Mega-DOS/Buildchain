@@ -158,6 +158,74 @@ class LinuxChecks(unittest.TestCase):
         self.assertEqual(refused.returncode, 1)
         self.assertEqual(refused.stderr, b"byte %d - output full\r\n" % len(text))
 
+    def test_direct_cc_refuses_its_own_evidence_as_source(self):
+        compiler = self.compile_cc()
+        body = b"long program_main(void) { return 7; }\n"
+        fd_source = self.source("fd.c", b"#include <3>\n" + body)
+        alias_source = self.source("alias.c", b'#include "leaf.h"\n' + body)
+        alias = self.work / "leaf.h"
+        for source, option, name in ((fd_source, "--header-evidence", "fd.headers"),
+                                     (alias_source, "--header-evidence", "alias.headers"),
+                                     (alias_source, "--snapshot", "alias.source")):
+            artifact = self.work / name
+            with self.subTest(artifact=name):
+                alias.symlink_to(artifact)
+                refused = subprocess.run([compiler, "32768", "4096", "--source", source,
+                                          option, artifact, "-I", "/proc/self/fd"],
+                                         capture_output=True, timeout=10)
+                alias.unlink()
+                self.assertEqual(refused.returncode, 1)
+                self.assertEqual(refused.stderr, b"byte 0 - source aliases evidence\r\n")
+                self.assertEqual(refused.stdout, b"")
+                self.assertEqual(artifact.read_bytes(), source.read_bytes() if option == "--snapshot" else b"")
+
+    def test_driver_rejects_its_header_capture_and_keeps_the_saved_program(self):
+        root = self.source("root.c", b"long program_main(void) { return 41; }\n")
+        built = self.build(root)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
+        saved = self.exe.read_bytes()
+        root.write_bytes(b'#include "leaf.h"\nlong program_main(void) { return 42; }\n')
+        leaf = self.work / "leaf.h"
+        leaf.symlink_to("/proc/self/fd/3")
+        refused = self.build(root)
+        self.assertNotEqual(refused.returncode, 0)
+        evidence = Path(refused.stdout.decode().strip())
+        self.assertEqual((evidence / "0.cc.log").read_bytes(), b"byte 0 - source aliases evidence\r\n")
+        self.assertEqual((evidence / "0.headers").read_bytes(), b"")
+        self.assertEqual((evidence / "0.s").read_bytes(), b"")
+        self.assertEqual(self.exe.read_bytes(), saved)
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
+        leaf.unlink()
+        self.source("leaf.h", b"/* original header */\n")
+        retry = self.build(root)
+        self.assertEqual(retry.returncode, 0, retry.stderr.decode())
+        self.check_acquired_headers(retry, [leaf])
+        self.assertEqual(self.run_program(), (0, b"", b"", b"000000000000002a\n"))
+
+    def test_direct_cc_keeps_evidence_out_of_closed_standard_streams(self):
+        compiler = self.compile_cc()
+        body = b"long program_main(void) { return 7; }\n"
+        root = self.source("root.c", body)
+        command = [compiler, "32768", "4096", "--source", root]
+        normal = subprocess.run(command, capture_output=True, timeout=10, check=True)
+        for stream in (1, 2):
+            for artifacts in (("capture",), ("snapshot",), ("capture", "snapshot")):
+                with self.subTest(stream=stream, artifacts=artifacts):
+                    case = self.work / f"{stream}-{'-'.join(artifacts)}"
+                    case.mkdir()
+                    paths = {kind: case / kind for kind in artifacts}
+                    options = [part for kind, path in paths.items() for part in
+                               ("--header-evidence" if kind == "capture" else "--snapshot", path)]
+                    refused = subprocess.run(["sh", "-c", f'exec "$@" {stream}>&-', "sh",
+                                              *command, *options], capture_output=True, timeout=10)
+                    self.assertEqual(refused.returncode, stream)
+                    self.assertEqual(refused.stdout, b"" if stream == 1 else normal.stdout)
+                    self.assertEqual(refused.stderr, b"byte %d - output full\r\n" % len(body)
+                                     if stream == 1 else b"")
+                    for kind, path in paths.items():
+                        self.assertEqual(path.read_bytes(), b"" if kind == "capture" else body)
+
     def test_witness_keeps_the_high_word_of_the_result(self):
         built = self.build(HERE / "witness.c")
         self.assertEqual(built.returncode, 0, built.stderr.decode())

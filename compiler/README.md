@@ -85,7 +85,8 @@ once a bounded read completes. CC saves each header's bytes in the indexed
 fail source validation. Each translation in `report.json` lists
 its headers with the selected absolute path, device and inode, and capture
 file, byte offset, size and SHA-256. These identities describe the bytes
-CC acquired and survive a later include or translation failure. Read the
+CC acquired and survive a later include or translation failure. CC refuses
+its own evidence files as source inputs, including aliases. Read the
 unaltered `.s` and `.cc.log` files for assembly and diagnostics.
 
 GNU AS reads the separate `.elf.s` files. The driver removes an exact
