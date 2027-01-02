@@ -13,13 +13,13 @@ static unsigned atom(void) {
         return inner;
     }
     if (take('!')) {
-        unsigned v = expression(5);
+        unsigned v = expression(7);
         unsigned id = node('!', I32, at);
         if (id) arg[id] = v;
         return id;
     }
     if (take('-')) {
-        unsigned v = expression(5);
+        unsigned v = expression(7);
         if (type[v] > U64) fail(at, "unsupported pointer negation");
         v = convert(v, promote(type[v]));
         unsigned neg = node(NEGATE, type[v], at);
@@ -69,9 +69,11 @@ static unsigned atom(void) {
 
 static unsigned priority(unsigned kind) {
     if (kind == '?') return 1;
-    if (kind == '<') return 2;
-    if (kind == '+' || kind == '-') return 3;
-    if (kind == '*') return 4;
+    if (kind == '&') return 2;
+    if (kind == '<' || kind == '>') return 3;
+    if (kind == TOKEN_SHIFT_LEFT || kind == TOKEN_SHIFT_RIGHT) return 4;
+    if (kind == '+' || kind == '-') return 5;
+    if (kind == '*' || kind == '/' || kind == '%') return 6;
     return 0;
 }
 
@@ -88,7 +90,7 @@ static unsigned expression(unsigned min) {
         return a;
     }
     if (type[a] == NONE) fail(origin[a], "unsupported void call");
-    if (!error && token == 128) a = member(a, false);
+    if (!error && token == TOKEN_ARROW) a = member(a, false);
     while (!error && priority(token) >= min) {
         unsigned kind = token;
         unsigned at = start;
@@ -103,10 +105,23 @@ static unsigned expression(unsigned min) {
         } else {
             unsigned b = expression(priority(kind) + 1);
             if (type[a] > U64 || type[b] > U64) fail(at, "unsupported pointer operation");
-            unsigned t = common(type[a], type[b]);
-            a = convert(a, t);
-            b = convert(b, t);
-            unsigned id = node(kind, kind == '<' ? I32 : t, at);
+            unsigned t = NONE;
+            if (kind == TOKEN_SHIFT_LEFT || kind == TOKEN_SHIFT_RIGHT) {
+                a = convert(a, promote(type[a]));
+                b = convert(b, promote(type[b]));
+                t = type[a];
+            } else {
+                t = common(type[a], type[b]);
+                a = convert(a, t);
+                b = convert(b, t);
+            }
+            if ((kind == '/' || kind == '%') && t != U32 && t != U64)
+                fail(at, "unsigned division required");
+            unsigned id = node(kind == '>' ? OP_GREATER
+                               : kind == TOKEN_SHIFT_LEFT ? OP_SHIFT_LEFT
+                               : kind == TOKEN_SHIFT_RIGHT ? OP_SHIFT_RIGHT
+                               : kind == '&' ? OP_BIT_AND : kind,
+                               kind == '<' || kind == '>' ? I32 : t, at);
             if (id) {
                 arg[id] = a;
                 right[id] = b;

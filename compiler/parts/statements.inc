@@ -57,7 +57,7 @@ static unsigned statements(void) {
             } else {
                 at = name();
                 unsigned index = local_index(at);
-                if (index && index <= f->parameters && token == 128) {
+                if (index && index <= f->parameters && token == TOKEN_ARROW) {
                     cell = member(load_local(index, at), true);
                     need('=');
                     unsigned value = expression(1);

@@ -111,12 +111,45 @@ One Linux reference run used `/usr/bin/clang` (Clang 23.1.8) and
 `/usr/bin/as`, `/usr/bin/ld` and `/usr/bin/objcopy` (GNU binutils
 2.47.20260726). The 284-byte witness produced 757 bytes of raw assembly,
 a 1,040-byte assembler object, a 1,192-byte localized object and a
-13,016-byte ELF executable. Clang bootstrapped the 90,328-byte CC
+13,016-byte ELF executable. Clang bootstrapped the 90,592-byte CC
 in 1.10 s. Translation took 1.3 ms, assembly 2.1 ms, the relocatable link
 2.1 ms, localization 1.5 ms, entry compilation 638 ms, final linking
 32 ms, publication under 1 ms and execution about 1 ms. The complete
 build took 2.00 s. The same host built the 13,392-byte FILTER executable
 in 1.36 s and ran it in about 1 ms.
+
+### Run the compiler calculations
+
+[The calculation source](arithmetic.c) copies the expressions that bound a
+decimal digit, align a record offset and advance or inspect a packed parameter
+signature. [The Linux checks](test_linux.py) supply small independent callers
+and run the resulting AMD64 programs through the same production CC path.
+
+```sh
+python3 -B compiler/test_linux.py \
+  LinuxChecks.test_compiler_record_offset_alignment_expressions \
+  LinuxChecks.test_compiler_decimal_limit_diagnostics_and_retry \
+  LinuxChecks.test_compiler_packed_parameter_type_expressions
+```
+
+The alignment caller covers 0, 1, 7, 8 and 9 at an eight-byte boundary and
+keeps `0x80000000u` intact; it returns `0000000080000028`. The literal caller
+accepts `4294967295u`, rejects the first larger decimal magnitude at its source
+byte, keeps the saved program after a separate malformed division, and succeeds
+on retry. The packed caller constructs byte types 1, 2, 5, 8 and 10 and reads
+the first, third and fifth positions; it returns `0000000000018895`.
+
+Unsigned `/` and `%` clear RDX, use `divq %rcx` and leave the quotient in RAX
+or move the remainder from RDX. Variable `<<` and `>>` use CL, bitwise `&` uses
+`andq`, and unsigned `>` uses `cmpq` with `seta`. These are inline instructions:
+there is no runtime division helper or new external symbol. The existing SysV
+AMD64 interface is unchanged: integer arguments arrive in RDI then RSI, results
+leave in RAX, and RCX and RDX are caller-saved temporaries. Native `.role`,
+export and INTEGER evidence also remain unchanged for the [#21 compiler](https://github.com/Mega-DOS/Buildchain/issues/21).
+
+On the reference Linux host, the 703-byte calculation source produces 2,321
+bytes of raw assembly. Its five fixed frames are 64, 48, 16, 16 and 16 bytes,
+and every function reports `helpers=0`.
 
 ### Run Stage 0 on the same host
 
@@ -780,18 +813,18 @@ wc -c .build/compiler/cc.c
 shasum -a 256 .build/compiler/cc.c
 ```
 
-The result is 62,368 bytes with SHA-256
-`98b50412a8461c93d33b541033298b533147b4c528b66f97ffeebaf67f72e95f`.
-The largest part is 7,170 bytes. The host holds the parts and joined
-bytes together during assembly, 124,736 payload bytes plus metadata and
-interpreter overhead. During file publication the new copy needs 62,368
+The result is 64,778 bytes with SHA-256
+`511afb6b5d63fd092dc2dcfbba1160fa0d1c146d0438a8ee228e3d9534208b25`.
+The largest part is 7,765 bytes. The host holds the parts and joined
+bytes together during assembly, 129,556 payload bytes plus metadata and
+interpreter overhead. During file publication the new copy needs 64,778
 bytes beside any retained output. A streaming implementation can fill the
 destination directly with a bounded copy buffer. On Q35 the host uploads
 the checked stream once. The guest receives one 64 KiB page-rounded
 source buffer. This test does not run a guest file collector.
 
-Stage 0 uses 413,140 of 507,904 arena bytes for the source and 350,772
-assembly bytes. AS produces 84,193 bytes and LD produces a 68,096-byte
+Stage 0 uses 431,006 of 507,904 arena bytes for the source and 366,228
+assembly bytes. AS produces 87,970 bytes and LD produces a 71,680-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
 exact instruction stream. The static bound is 4,032 bytes.
 
@@ -1014,8 +1047,8 @@ saved frame pointer and the fixed allocation in each prologue. The stream
 entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
-The 61,877-byte code section starts at 0x40001000. The first instruction
-of `expression` is at 0x4000BB53. The splice check uses a 32-byte frame
+The 64,560-byte code section starts at 0x40001000. The first sampled instruction
+of `expression` is at 0x4000BE9B. The splice check uses a 32-byte frame
 and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
 including its return slot and saved RBP. Its calls from `put` and
 `compile_stream` leave the deepest path unchanged.
@@ -1084,7 +1117,7 @@ second exit or a change in the required call depths fails the check.
 
 ### Refuse one page short
 
-Two temporary copies of the same 68,096-byte compiler differ from the
+Two temporary copies of the same 71,680-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
 64 bytes beyond the static bound. This compiler needs 36 frames
 including the image, launch record, stack and leaf table. An 8 KiB request

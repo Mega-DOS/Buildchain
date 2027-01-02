@@ -176,10 +176,22 @@ static void lower(unsigned id, unsigned live) {
         if (kind == '+') emit(" addq %rcx, %rax\n");
         else if (kind == '-') emit(" subq %rcx, %rax\n");
         else if (kind == '*') emit(" imulq %rcx, %rax\n");
-        else if (kind == '<') {
+        else if (kind == '/') emit(" xorq %rdx, %rdx\n divq %rcx\n");
+        else if (kind == '%') {
+            emit(" xorq %rdx, %rdx\n divq %rcx\n movq %rdx, %rax\n");
+        }
+        else if (kind == OP_SHIFT_LEFT) emit(" shlq %cl, %rax\n");
+        else if (kind == OP_SHIFT_RIGHT) emit(" shrq %cl, %rax\n");
+        else if (kind == OP_BIT_AND) emit(" andq %rcx, %rax\n");
+        else if (kind == '<' || kind == OP_GREATER) {
             emit(" cmpq %rcx, %rax\n");
-            if (type[a] == U32 || type[a] == U64) emit(" setb %al\n");
-            else emit(" setl %al\n");
+            if (kind == '<') {
+                if (type[a] == U32 || type[a] == U64) emit(" setb %al\n");
+                else emit(" setl %al\n");
+            } else {
+                if (type[a] == U32 || type[a] == U64) emit(" seta %al\n");
+                else emit(" setg %al\n");
+            }
             emit(" movzbq %al, %rax\n");
         }
         else fail(origin[id], "unknown IR node");

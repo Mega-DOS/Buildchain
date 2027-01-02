@@ -10,6 +10,16 @@ enum { NONE, BOOL, CHAR, I8, U8, I16, U16, I32, U32, I64, U64 };
 enum { DEFINED, DECLARED, IMPORTED, EXPORTED };
 enum { LITERAL, CONVERT, PARAM, CALL, NEGATE, SELECT, LOCAL, GUARD, LOOP };
 
+// Compound lexical tokens and typed operations have separate identities.
+// Initialize objects instead of growing the Stage 0 enumerator table.
+static unsigned TOKEN_ARROW;
+static unsigned TOKEN_SHIFT_LEFT;
+static unsigned TOKEN_SHIFT_RIGHT;
+static unsigned OP_GREATER;
+static unsigned OP_SHIFT_LEFT;
+static unsigned OP_SHIFT_RIGHT;
+static unsigned OP_BIT_AND;
+
 // Stage 0 supports one initialized record table and one zero-filled
 // table of unsigned fields. Each has one owner here. All storage is
 // static, with one active stream and one active function at a time.
@@ -23,6 +33,17 @@ struct function_ir {
     unsigned locals, slots;
 };
 static struct function_ir body[1];
+
+static void initialize_opcodes(void) {
+    unsigned code = 128;
+    TOKEN_ARROW = code;
+    TOKEN_SHIFT_LEFT = 129;
+    TOKEN_SHIFT_RIGHT = 130;
+    OP_GREATER = 16;
+    OP_SHIFT_LEFT = 17;
+    OP_SHIFT_RIGHT = 18;
+    OP_BIT_AND = 19;
+}
 
 // Once input ends, stage assembly immediately after its last byte.
 // Offsets into the original source remain valid through translation.
