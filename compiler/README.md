@@ -111,7 +111,7 @@ One Linux reference run used `/usr/bin/clang` (Clang 23.1.8) and
 `/usr/bin/as`, `/usr/bin/ld` and `/usr/bin/objcopy` (GNU binutils
 2.47.20260726). The 284-byte witness produced 757 bytes of raw assembly,
 a 1,040-byte assembler object, a 1,192-byte localized object and a
-13,016-byte ELF executable. Clang bootstrapped the 90,328-byte CC
+13,016-byte ELF executable. Clang bootstrapped the 90,400-byte CC
 in 1.10 s. Translation took 1.3 ms, assembly 2.1 ms, the relocatable link
 2.1 ms, localization 1.5 ms, entry compilation 638 ms, final linking
 32 ms, publication under 1 ms and execution about 1 ms. The complete
@@ -185,7 +185,7 @@ process stack bound.
 | Linked program | 68,096-byte compiler PE | 94,976-byte ELF |
 
 One reference scale run used the tool versions above. Its bootstrapped CC
-was 90,328 bytes; the host executables were 137,368-byte Clang,
+was 90,400 bytes; the host executables were 137,368-byte Clang,
 829,976-byte GNU AS, 1,594,224-byte GNU LD and 189,168-byte GNU objcopy.
 The combined and localized objects were each 85,232 bytes and the fixed
 runtime object was 1,912 bytes. These host executable sizes describe that

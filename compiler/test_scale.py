@@ -3,11 +3,13 @@
 Mega-DOS contributors and OpenAI Codex. MIT, see ../LICENSE.
 """
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from shutil import copy2
 
 import scale
 import source_parts
@@ -36,12 +38,16 @@ class ScaleChecks(unittest.TestCase):
              "--diagnostic-limit", str(scale.HOST_LOG), source],
             capture_output=True, timeout=180)
 
-    def run_program(self):
+    def run_program(self, path=None):
         with tempfile.TemporaryFile() as result:
             fd = result.fileno()
-            run = subprocess.run([self.exe, str(fd)], pass_fds=(fd,), timeout=10)
+            run = subprocess.run([path or self.exe, str(fd)], pass_fds=(fd,), timeout=10)
             result.seek(0)
             return run.returncode, result.read()
+
+    def scale(self, directory, output):
+        return subprocess.run([sys.executable, "-B", HERE / "scale.py", "--output", output,
+                               directory], capture_output=True, timeout=180)
 
     @staticmethod
     def evidence(result):
@@ -123,6 +129,55 @@ class ScaleChecks(unittest.TestCase):
         retried = self.build(source, exact)
         self.assertEqual(retried.returncode, 0, retried.stderr.decode())
         self.assertEqual(self.exe.read_bytes(), fitted_image)
+        self.assertEqual(self.run_program(), (0, f"{scale.answer():016x}\n".encode()))
+
+    def test_generation_refuses_output_aliases_before_writing(self):
+        built = self.build(HERE / "witness.c")
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        saved = self.exe.read_bytes()
+        self.assertEqual(self.run_program(), (0, b"0000000100000001\n"))
+
+        for kind in ("same path", "hardlink", "source symlink", "output symlink"):
+            with self.subTest(kind=kind):
+                case = self.work / kind
+                directory = case / "sources"
+                directory.mkdir(parents=True)
+                generated = directory / "scale.c"
+                output = case / "program"
+                retained = output
+                if kind == "same path":
+                    output = generated
+                    retained = generated
+                    copy2(self.exe, retained)
+                elif kind == "hardlink":
+                    copy2(self.exe, output)
+                    os.link(output, generated)
+                elif kind == "source symlink":
+                    copy2(self.exe, output)
+                    generated.symlink_to(output)
+                else:
+                    copy2(self.exe, generated)
+                    output.symlink_to(generated)
+                    retained = generated
+
+                refused = self.scale(directory, output)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual(refused.stdout, b"")
+                self.assertIn(b"output aliases generated source", refused.stderr)
+                self.assertEqual(retained.read_bytes(), saved)
+                self.assertEqual(self.run_program(retained), (0, b"0000000100000001\n"))
+
+        retry = self.work / "retry"
+        retry.mkdir()
+        sentinel = self.work / "unrelated-source-target"
+        sentinel.write_bytes(b"do not follow this target\n")
+        generated = retry / "scale.c"
+        generated.symlink_to(sentinel)
+        retried = self.scale(retry, self.exe)
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+        self.assertEqual(sentinel.read_bytes(), b"do not follow this target\n")
+        self.assertFalse(generated.is_symlink())
+        self.assertEqual(generated.read_bytes(), scale.translation())
         self.assertEqual(self.run_program(), (0, f"{scale.answer():016x}\n".encode()))
 
 

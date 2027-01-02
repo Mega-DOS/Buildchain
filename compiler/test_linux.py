@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from shutil import copy2, copytree
 
 
 HERE = Path(__file__).resolve().parent
@@ -84,6 +85,60 @@ class LinuxChecks(unittest.TestCase):
         built = self.build(source)
         self.assertEqual(built.returncode, 0, built.stderr.decode())
         self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000001\n"))
+
+    def test_private_checkout_metacharacters_and_hostile_include_paths(self):
+        checkout = self.work / "checkout-'\"$\\\t"
+        compiler = checkout / "compiler"
+        copytree(HERE, compiler, ignore=lambda _directory, names: {
+            name for name in names if name == "__pycache__"
+        })
+        adapter = checkout / "experiments" / "ld" / "bootstrap_host.c"
+        adapter.parent.mkdir(parents=True)
+        copy2(HERE.parent / "experiments" / "ld" / "bootstrap_host.c", adapter)
+        script = compiler / "linux.py"
+        source = compiler / "witness.c"
+        self.exe = self.work / "metachar-program"
+
+        def build(environment=None):
+            return subprocess.run([sys.executable, "-B", script, "-o", self.exe, source],
+                                  capture_output=True, timeout=60, env=environment)
+
+        built = build()
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000001\n"))
+        saved = self.exe.read_bytes()
+
+        missing = compiler / "parts" / "tokens.inc"
+        missing.unlink()
+        fallback = self.work / "ambient" / "parts" / "tokens.inc"
+        fallback.parent.mkdir(parents=True)
+        copy2(HERE / "parts" / "tokens.inc", fallback)
+        hostile = os.environ.copy()
+        for variable in ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH"):
+            hostile[variable] = str(fallback.parent.parent)
+
+        refused = build(hostile)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"parts/tokens.inc", refused.stderr)
+        self.assertEqual(self.exe.read_bytes(), saved)
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000001\n"))
+
+        copy2(HERE / "parts" / "tokens.inc", missing)
+        (fallback.parent.parent / "assert.h").write_text(
+            "#error ambient include path reached compiler bootstrap\n", encoding="ascii")
+        retried = build(hostile)
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000001\n"))
+        evidence = Path(retried.stdout.decode().strip())
+        report = json.loads((evidence / "report.json").read_text())
+        self.assertEqual(report["compiler_environment"]["unset"],
+                         ["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
+                          "OBJC_INCLUDE_PATH"])
+        support = {Path(path) for path in report["support_sources"]}
+        self.assertIn((compiler / "cc.c").resolve(), support)
+        dependencies = (evidence / "compiler.sources").read_bytes()
+        self.assertIn(b"cc.o: cc.c", dependencies)
+        self.assertNotIn(str(checkout).encode(), dependencies)
 
     def test_link_separately_translated_caller_and_edited_helper(self):
         role = b"#pragma megados role program\n"

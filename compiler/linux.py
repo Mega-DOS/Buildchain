@@ -8,7 +8,6 @@ import json
 import os
 import platform
 import re
-import shlex
 import shutil
 import stat
 import subprocess
@@ -30,6 +29,8 @@ HOST_DEPTH = 24
 HOST_WORKSPACE = 1048576
 HOST_WORKSPACE_LIMIT = 16777216
 CFLAGS = ("-std=c23", "-Wall", "-Wextra", "-Werror", "-O2")
+INCLUDE_PATH_VARIABLES = ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
+                          "OBJC_INCLUDE_PATH")
 
 
 def identity(data):
@@ -56,13 +57,16 @@ class Evidence:
                                      "bytes": path.resolve().stat().st_size}
         return path
 
-    def command(self, stage, args, output, diagnostics, source=None):
+    def command(self, stage, args, output, diagnostics, source=None, cwd=None,
+                environment=None):
         started = perf_counter_ns()
-        result = subprocess.run(args, input=source, capture_output=True)
-        self.report["stages"].append(
-            {"stage": stage, "argv": list(map(str, args)), "elapsed_ns": perf_counter_ns() - started,
-             "returncode": result.returncode, "stdout": output, "stderr": diagnostics}
-        )
+        result = subprocess.run(args, input=source, capture_output=True, cwd=cwd, env=environment)
+        record = {"stage": stage, "argv": list(map(str, args)),
+                  "elapsed_ns": perf_counter_ns() - started,
+                  "returncode": result.returncode, "stdout": output, "stderr": diagnostics}
+        if cwd is not None:
+            record["cwd"] = str(cwd)
+        self.report["stages"].append(record)
         (self.work / output).write_bytes(result.stdout)
         (self.work / diagnostics).write_bytes(result.stderr)
         if result.returncode:
@@ -129,19 +133,52 @@ def translation_requirements(source, assembly, diagnostics):
             "functions": len(re.findall(rb"(?m)^function ", diagnostics))}
 
 
-def compiler_sources(evidence, clang, flags, source):
+def compiler_sources(evidence, clang, flags, source, environment):
     """Ask the selected compiler for the exact hosted include closure."""
+    directory = source.parent.resolve(strict=True)
+    source = source.resolve(strict=True)
+    try:
+        entry = source.relative_to(directory)
+    except ValueError as exc:
+        raise ValueError("compiler source is outside its directory") from exc
     dependencies = evidence.command("identify compiler sources",
-                                    [clang, *flags, "-MM", source],
-                                    "compiler.sources", "compiler.sources.log")
-    rule = dependencies.replace(b"\\\n", b" ").decode()
-    _target, separator, names = rule.partition(":")
-    if not separator:
+                                    [clang, *flags, "-MM", entry],
+                                    "compiler.sources", "compiler.sources.log",
+                                    cwd=directory, environment=environment)
+    rule = dependencies.replace(b"\\\n", b" ")
+    target, separator, names = rule.partition(b":")
+    if not separator or target.strip() != b"cc.o":
         raise ValueError("missing compiler source dependencies")
-    paths = [Path(name).absolute() for name in shlex.split(names)]
-    if source not in paths or any(not path.is_file() for path in paths):
+    paths = []
+    for encoded in names.split():
+        try:
+            name = encoded.decode("ascii")
+        except UnicodeDecodeError as exc:
+            raise ValueError("unsafe compiler source dependency") from exc
+        relative = Path(name)
+        if (relative.is_absolute() or not re.fullmatch(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+",
+                                                       name)
+                or ".." in relative.parts):
+            raise ValueError(f"unsafe compiler source dependency: {name}")
+        try:
+            path = (directory / relative).resolve(strict=True)
+            path.relative_to(directory)
+        except (FileNotFoundError, ValueError) as exc:
+            raise ValueError(f"invalid compiler source dependency: {name}") from exc
+        if not path.is_file() or path in paths:
+            raise ValueError(f"invalid compiler source dependency: {name}")
+        paths.append(path)
+    if source not in paths or paths[0] != source:
         raise ValueError("invalid compiler source dependencies")
     return paths
+
+
+def compiler_environment():
+    """Keep repository includes independent of ambient compiler search paths."""
+    environment = os.environ.copy()
+    for variable in INCLUDE_PATH_VARIABLES:
+        environment.pop(variable, None)
+    return environment
 
 
 def publish_image(image, destination):
@@ -167,6 +204,8 @@ def build(args, evidence):
     objcopy = evidence.tool("objcopy", "objcopy", b"GNU objcopy")
     cc_source = HERE / "cc.c"
     runtime_source = HERE / "linux_runtime.c"
+    environment = compiler_environment()
+    evidence.report["compiler_environment"] = {"unset": list(INCLUDE_PATH_VARIABLES)}
     evidence.report["compiler_limits"] = {
         "workspace_bytes": args.workspace_limit,
         "assembly_bytes": HOST_ASSEMBLY_LIMIT,
@@ -185,13 +224,13 @@ def build(args, evidence):
               f"-DCC_HOST_LOG={HOST_DIAGNOSTIC_LIMIT}",
               f"-DCC_HOST_FUNCTIONS={HOST_FUNCTIONS}", f"-DCC_HOST_NODES={HOST_NODES}",
               f"-DCC_HOST_DEPTH={HOST_DEPTH}"]
-    support = [*compiler_sources(evidence, clang, [*CFLAGS, *hosted], cc_source),
+    support = [*compiler_sources(evidence, clang, [*CFLAGS, *hosted], cc_source, environment),
                ADAPTER, runtime_source]
     evidence.report["support_sources"] = {
         str(path): identity(path.read_bytes()) for path in dict.fromkeys(support)
     }
     evidence.command("bootstrap", [clang, *CFLAGS, *hosted, cc_source, ADAPTER, "-o", compiler],
-                     "bootstrap.out", "bootstrap.log")
+                     "bootstrap.out", "bootstrap.log", environment=environment)
     entry = "stream_main" if args.stream else "program_main"
     entry_prefix = f"function {entry} ".encode()
     entries = []
@@ -231,7 +270,7 @@ def build(args, evidence):
     runtime = work / "runtime.o"
     runtime_flags = ("-DCOUNTED_STREAMS",) if args.stream else ()
     evidence.command("runtime", [clang, *CFLAGS, *runtime_flags, "-c", runtime_source, "-o", runtime],
-                     "runtime.out", "runtime.log")
+                     "runtime.out", "runtime.log", environment=environment)
     image = work / "image"
     evidence.command("link", [clang, f"--ld-path={linker}", "-v", "-no-pie", "-Wl,-z,noexecstack",
                               "-o", image, program, runtime], "link.out", "link.log")

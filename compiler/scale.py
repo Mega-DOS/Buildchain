@@ -12,6 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 import linux
 
@@ -76,11 +77,30 @@ def translation(change=0, overflow=False):
             + entry())
 
 
-def write_sources(directory, change=0):
+def output_aliases_generated_source(directory, output):
+    """Reject every spelling and inode alias before either path is changed."""
+    generated = (Path(directory) / "scale.c").absolute()
+    output = Path(output).absolute()
+    if generated.resolve(strict=False) == output.resolve(strict=False):
+        return True
+    try:
+        return generated.samefile(output)
+    except FileNotFoundError:
+        return False
+
+
+def write_sources(directory, change=0, output=None):
     directory = Path(directory)
+    if output is not None and output_aliases_generated_source(directory, output):
+        raise ValueError(f"output aliases generated source: {directory / 'scale.c'}")
+    contents = translation(change)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "scale.c"
-    path.write_bytes(translation(change))
+    with TemporaryDirectory(prefix=".scale.", dir=directory) as staging:
+        pending = Path(staging) / path.name
+        if pending.write_bytes(contents) != len(contents) or pending.read_bytes() != contents:
+            raise OSError(f"incomplete staged source: {pending}")
+        pending.replace(path)
     return [path]
 
 
@@ -142,15 +162,20 @@ def main():
     parser.add_argument("--clang", default="clang")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    paths = write_sources(args.directory, args.change)
+    try:
+        paths = write_sources(args.directory, args.change, args.output)
+    except (OSError, ValueError) as exc:
+        print(f"scale.py: {exc}", file=sys.stderr)
+        return 1
     print(*(str(path) for path in paths), sep="\n", flush=True)
     if args.output:
         command = [sys.executable, "-B", HERE / "linux.py", "--clang", args.clang,
                    "--workspace-limit", str(HOST_SPACE),
                    "--assembly-limit", str(HOST_OUTPUT),
                    "--diagnostic-limit", str(HOST_LOG), "-o", args.output, *paths]
-        raise SystemExit(subprocess.run(command).returncode)
+        return subprocess.run(command).returncode
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
