@@ -17,9 +17,9 @@ full records.inc 6568
 full enumfixed.inc 553
 full enumstore.inc 262
 full enums.inc 2124
-full locals.inc 2951
-full storage.inc 15243
-full parameters.inc 4442
+full locals.inc 3017
+full storage.inc 15626
+full parameters.inc 4670
 full statements.inc 10828
 full parser.inc 9552
 full amd64.inc 11487

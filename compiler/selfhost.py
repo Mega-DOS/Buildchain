@@ -30,7 +30,8 @@ WITNESS_ROOT = (b"#pragma megados role program\n"
 WITNESS_HEADER = b"#ifndef VALUE_H\n#define VALUE_H 1\n#define VALUE %s\n#endif\n"
 SEED_LIMITS = ("-DCC_HOST_SPACE=4194304", "-DCC_HOST_OUTPUT=" + OUTPUT_LIMIT,
                "-DCC_HOST_LOG=" + LOG_LIMIT, "-DCC_HOST_FUNCTIONS=256",
-               "-DCC_HOST_NODES=1024", "-DCC_HOST_DEPTH=24", "-DCC_HOST_OBJECTS=128")
+               "-DCC_HOST_NODES=1024", "-DCC_HOST_DEPTH=24", "-DCC_HOST_OBJECTS=128",
+               "-DCC_HOST_STORAGE=8388608")
 
 
 def file_identity(path):
@@ -38,7 +39,9 @@ def file_identity(path):
 
 
 class Audit(linux.Evidence):
-    def __init__(self, work, output, action):
+    def __init__(self, work, output, action, started=None):
+        self.started = started if started is not None else perf_counter_ns()
+        self.destination = output
         super().__init__(work, output)
         self.report = {"action": action, "output": str(output), "status": "failed",
                        "subprocess_environment": ENVIRONMENT, "stages": [],
@@ -75,16 +78,27 @@ class Audit(linux.Evidence):
             raise ValueError(f"{stage}: {Path(args[0]).name} exited {result.returncode}, expected {expected}")
         return (self.work / output).read_bytes()
 
+    def protect(self, *paths):
+        if self.destination.exists():
+            for path in paths:
+                if path and path.exists() and path.samefile(self.destination):
+                    raise ValueError(f"publication aliases an input: {path}")
+
     def tool(self, key, name, version_prefix, arguments=("--version",)):
+        selected = shutil.which(name)
+        if selected:
+            self.protect(Path(selected), Path(selected).resolve(strict=True))
         tool = super().tool(key, name, version_prefix, arguments)
         self.report["tools"][key].update(linux.identity(tool.read_bytes()))
         return tool
 
     def write(self, name, data, stage, inputs):
+        started = perf_counter_ns()
         (self.work / name).write_bytes(data)
         self.producers[name] = stage
         self.report["stages"].append({"stage": stage, "inputs": list(map(str, inputs)),
-                                       "outputs": [name], "returncode": 0})
+                                       "outputs": [name], "returncode": 0,
+                                       "elapsed_ns": perf_counter_ns() - started})
         return self.work / name
 
     def write_report(self):
@@ -92,6 +106,7 @@ class Audit(linux.Evidence):
         if stages and stages[-1]["stage"] == "publish":
             status = stages[-1]["returncode"]
             self.report["status"] = {None: "ready", 0: "published", 1: "failed"}[status]
+        self.report["elapsed_ns"] = perf_counter_ns() - self.started
         super().write_report()
 
     def finish(self, error=None):
@@ -110,33 +125,61 @@ def dependencies(depfile):
     target, separator, names = rule.partition(b":")
     if not separator or target != depfile.stem.encode() + b".o":
         raise ValueError(f"invalid Clang dependency rule in {depfile.name}")
-    words = re.findall(rb"(?:\\[ #\\]|[^\s])+", names)
+    if re.search(rb"[\t\r\n]|\\(?![ #])", names.rstrip(b"\n")):
+        raise ValueError(f"ambiguous Clang dependency path in {depfile.name}")
+    words = re.findall(rb"(?:\\[ #]|[^\s])+", names)
     paths = [Path(os.fsdecode(re.sub(rb"\\([ #\\])", rb"\1", word).replace(b"$$", b"$")))
              for word in words]
     return [file_identity(depfile.parent / path) for path in paths]
 
 
 def clang_object(audit, clang, label, source, name, flags=()):
+    # Clang's Make output normalizes a literal backslash to a slash and
+    # emits literal tabs. Reject ambiguous checkout paths before compiling.
+    if any(c in os.fspath(source) for c in "\\\t\r\n"):
+        raise ValueError(f"ambiguous Clang dependency path: {source!r}")
     object_name, dep_name = name + ".o", name + ".d"
-    audit.command(f"compile {label}", [clang, *HOST_FLAGS, *flags, "-MD", "-MF", dep_name,
+    audit.command(f"compile {label}", [clang, *HOST_FLAGS, *flags, "-H", "-fshow-skipped-includes",
+                                      "-MD", "-MF", dep_name,
                                       "-MT", object_name, "-c", source, "-o", object_name],
                   name + ".clang.out", name + ".clang.log", inputs=[source],
                   outputs=[object_name, dep_name])
-    audit.report["stages"][-1]["dependencies"] = dependencies(audit.work / dep_name)
+    # -H preserves literal backslashes in included names even when -MD
+    # would identify a different file at a slash-normalized path.
+    for line in (audit.work / (name + ".clang.log")).read_bytes().split(b"\n"):
+        if re.match(rb"^\.+ .*?[\\\t\r]", line):
+            raise ValueError(f"ambiguous Clang dependency path: {line!r}")
+    inventory = dependencies(audit.work / dep_name)
+    audit.report["stages"][-1]["dependencies"] = inventory
+    audit.protect(*(Path(row["path"]) for row in inventory))
     return audit.work / object_name
 
 
 def link(audit, clang, linker, label, name, *objects):
     trace = audit.command(f"link {label}", [clang, host.NO_DEFAULT_CONFIG, f"--ld-path={linker}",
-                                           "-v", "-no-pie", "-Wl,-z,noexecstack,-t", "-o", name,
+                                           "-v", "-no-pie", "-Wl,-z,noexecstack,-t,-t", "-o", name,
                                            *(obj.name for obj in objects)],
                           name + ".link.out", name + ".link.log", inputs=objects,
                           outputs=[name])
+    # A second GNU ld trace flag includes each selected archive member
+    # as (archive)member. Record both identities alongside the raw trace.
     inputs = []
-    for line in trace.splitlines():
-        path = audit.work / os.fsdecode(line)
-        inputs.append(file_identity(path))
     audit.report["stages"][-1]["linker_inputs"] = inputs
+    for i, line in enumerate(trace.splitlines()):
+        selected = re.fullmatch(rb"\((.+)\)(.+)", line)
+        path = audit.work / os.fsdecode(selected[1] if selected else line)
+        audit.protect(path)
+        row = file_identity(path)
+        if selected:
+            if "ar" not in audit.report["tools"]:
+                audit.tool("ar", "ar", b"GNU ar")
+            ar = audit.report["tools"]["ar"]["path"]
+            member = os.fsdecode(selected[2])
+            stem = f"{name}.member-{i}"
+            contents = audit.command(f"read {label} archive member {i}", [ar, "p", path, member],
+                                     stem + ".o", stem + ".log", inputs=[path])
+            row["member"] = {"name": member, **linux.identity(contents)}
+        inputs.append(row)
     return audit.work / name
 
 
@@ -155,6 +198,7 @@ def check_translation(audit, label, source_bytes, raw, translation):
     diagnostics = (audit.work / (label + ".cc.log")).read_bytes()
     translation["requirements"] = linux.translation_requirements(
         source_bytes, raw, diagnostics)
+    translation["requirements"]["diagnostic_bytes"] = len(diagnostics)
     entries = [line for line in diagnostics.splitlines() if line.startswith(b"function stream_main ")]
     if len(entries) != 1 or b" result=INTEGER argument=none " not in entries[0]:
         raise ValueError("expected one no-argument integer stream_main")
@@ -231,6 +275,21 @@ def compile_program(audit, candidate, source, supplied_headers, label="program",
     return raw
 
 
+def measure_elf(audit, path):
+    if "size" not in audit.report["tools"]:
+        audit.tool("size", "size", b"GNU size")
+    size = audit.report["tools"]["size"]["path"]
+    listing = audit.command(f"measure {path.name}", [size, "-A", "-d", path.name],
+                            path.name + ".size", path.name + ".size.log", inputs=[path])
+    sections = {name.decode("ascii"): int(count) for name, count in
+                re.findall(rb"(?m)^(\.\S+)\s+(\d+)\s+\d+$", listing)}
+    if not sections.get(".text"):
+        raise ValueError(f"missing executable section in {path.name}")
+    row = {"bytes": path.stat().st_size, "sections": sections}
+    audit.report.setdefault("elf_files", {})[path.name] = row
+    return row
+
+
 def assemble_and_link(audit, clang, assembler, linker, label, raw, system=None, image="image"):
     work = audit.work
     elf = audit.write(label + ".elf.s", linux.elf_assembly(raw), f"adapt {label} assembly",
@@ -240,11 +299,24 @@ def assemble_and_link(audit, clang, assembler, linker, label, raw, system=None, 
                   label + ".as.out", label + ".as.log", inputs=[elf], outputs=[object_name])
     if system is None:
         system = clang_object(audit, clang, "stream adapter", ADAPTER, "system")
-    return link(audit, clang, linker, label, image, work / object_name, system)
+    executable = link(audit, clang, linker, label, image, work / object_name, system)
+    obj = measure_elf(audit, work / object_name)
+    linked = measure_elf(audit, executable)
+    if label in ("compiler", "program"):
+        translation = audit.report["translation"]
+    else:
+        translation = audit.report["qualification"]["translations"][label]
+    sections = obj["sections"]
+    translation["requirements"].update(
+        object_bytes=obj["bytes"], image_bytes=linked["bytes"],
+        text_bytes=sections[".text"], rodata_bytes=sections.get(".rodata", 0),
+        data_bytes=sections.get(".data", 0), bss_bytes=sections.get(".bss", 0))
+    return executable
 
 
 def qualify_compiler(audit, clang, assembler, linker, system, candidate):
     work = audit.work
+    started = perf_counter_ns()
     checks = {"status": "failed", "translator": file_identity(candidate), "translations": {}}
     audit.report["qualification"] = checks
     root = audit.write("witness.c", WITNESS_ROOT, "write qualification root", [Path(__file__)])
@@ -269,13 +341,15 @@ def qualify_compiler(audit, clang, assembler, linker, system, candidate):
     def publish_witness(label, value, answer):
         raw = translate(label, value)
         image = assemble_and_link(audit, clang, assembler, linker, label, raw, system, label + ".elf")
+        publishing = perf_counter_ns()
         pending = work / "witness.pending"
         shutil.copy2(image, pending)
         linux.publish_image(pending, witness)
         stage = f"publish {label}"
         audit.producers[witness.name] = stage
         audit.report["stages"].append({"stage": stage, "inputs": [str(image)],
-                                       "outputs": [witness.name], "returncode": 0})
+                                       "outputs": [witness.name], "returncode": 0,
+                                       "elapsed_ns": perf_counter_ns() - publishing})
         execute(label, answer)
         return image
 
@@ -297,10 +371,11 @@ def qualify_compiler(audit, clang, assembler, linker, system, candidate):
         if original.read_bytes() != restored.read_bytes():
             raise ValueError(f"qualification retry changed {original.name}")
         reproduced.append({"original": original.name, "restored": restored.name})
-    checks.update(status="passed", reproduced=reproduced)
+    checks.update(status="passed", reproduced=reproduced, elapsed_ns=perf_counter_ns() - started)
 
 
 def main():
+    started = perf_counter_ns()
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     build = commands.add_parser("build", help="translate the ordinary compiler with a named seed")
@@ -321,15 +396,14 @@ def main():
         args.output = args.output.parent.resolve(strict=True) / args.output.name
         work = Path(tempfile.mkdtemp(prefix=f".{args.output.name}.", dir=args.output.parent))
         print(work, flush=True)
-        audit = Audit(work, args.output, args.action)
+        audit = Audit(work, args.output, args.action, started)
         try:
             if args.action == "build":
                 inputs = [ROOT, host.ENTRY, args.seed]
             else:
                 inputs = [args.compiler, args.source, *(Path(file) for _, file in args.header)]
-            for path in [ADAPTER, *inputs]:
-                if path and path.exists() and args.output.exists() and path.samefile(args.output):
-                    raise ValueError(f"publication aliases an input: {path}")
+            audit.protect(ADAPTER, *inputs, Path(sys.executable),
+                          *(Path(row["path"]) for row in audit.report["driver"]))
             clang = audit.tool("clang", args.clang, b"clang version",
                                (host.NO_DEFAULT_CONFIG, "--version"))
             assembler = audit.tool("as", "as", b"GNU assembler")

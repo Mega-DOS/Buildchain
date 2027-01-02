@@ -24,11 +24,10 @@
 #endif
 #define STORAGE CC_HOST_STORAGE
 
-enum {
-    SPACE = CC_HOST_SPACE,
-    OUTPUT = CC_HOST_OUTPUT,
-    LOG = CC_HOST_LOG,
-    NODES = CC_HOST_NODES,
-    FUNCTIONS = CC_HOST_FUNCTIONS,
-    DEPTH = CC_HOST_DEPTH,
-};
+// Hosted capacities can exceed the 16-bit values of fixed enumerators.
+#define SPACE CC_HOST_SPACE
+#define OUTPUT CC_HOST_OUTPUT
+#define LOG CC_HOST_LOG
+#define NODES CC_HOST_NODES
+#define FUNCTIONS CC_HOST_FUNCTIONS
+#define DEPTH CC_HOST_DEPTH

@@ -487,27 +487,65 @@ class LinuxChecks(unittest.TestCase):
              b"1;", b"incompatible pointer"),
         ))
 
-    def test_full_profile_self_source_frontier_is_pinned(self):
+    def test_record_zero_lists_require_record_boundaries(self):
+        source = (b"struct P{unsigned a,b;};static struct P p[]={{0,0}};"
+                  b"long program_main(void){return sizeof p;}")
+        self.check_full_program(source, 8, (
+            (source.replace(b"{{0,0}}", b"{0,0}"), b"0};", b"expected braced record"),
+        ))
+
+    def test_fifth_argument_must_be_an_integer_literal(self):
+        source = (b"static long sum(long a,long b,long c,long d,long e){return a+b+c+d+e;}"
+                  b"long program_main(void){return sum(1,2,3,4,32);}")
+        self.check_full_program(source, 42, (
+            (source.replace(b"32)", b"nullptr)"), b"nullptr", b"unsupported fifth argument"),
+        ))
+
+    def test_const_record_storage_does_not_decay_to_mutable(self):
+        source = (b"struct P{char name[2];};static struct P rows[2];"
+                  b"long program_main(void){const struct P *p=rows;"
+                  b"const char *s=p->name;return s[0];}")
+        self.check_full_program(source, 0, (
+            (source.replace(b"static struct", b"static const struct"),
+             b"rows[2]", b"expected pointer"),
+            (source.replace(b"struct P rows[2]", b"struct P const row")
+             .replace(b"p=rows", b"p=&row"), b"row;", b"expected pointer"),
+            (source.replace(b"const char *s", b"char *s"), b"name;return", b"incompatible pointer"),
+        ))
+
+    def test_block_static_and_automatic_redeclarations_conflict_both_ways(self):
+        source = (b"long program_main(void){{static unsigned a[2];}"
+                  b"unsigned a=1;return a;}")
+        self.check_full_program(source, 1, (
+            (source.replace(b"{{", b"{").replace(b";}", b";", 1),
+             b"a=1", b"duplicate local"),
+            (b"long program_main(void){unsigned a=1;static unsigned a[2];return a;}",
+             b"a[2]", b"duplicate local"),
+            (b"static unsigned a[2];unsigned a=1;long program_main(void){return 0;}",
+             b"a=1", b"object name conflict"),
+        ))
+
+    def test_full_profile_counted_source_uses_the_header_inventory(self):
+        # This separately exercises the fixed composition, including its
+        # conditional directives inside functions. The Linux self-host
+        # pipeline uses the ordinary source tree and its hosted adapters.
         full_source = full_parts.source()
         self.assertEqual(full_source.index(b"[29]"), 1882)
-        # Supply enough hosted backing to reach the language frontier,
-        # independently of the driver's default object and output limits.
         compiler = self.work / "CC"
         command = host.command(os.environ.get("CLANG", "clang"), compiler)
         command[1:1] = ["-DCC_HOST_FUNCTIONS=256", "-DCC_HOST_OBJECTS=128",
                         "-DCC_HOST_SPACE=2097152", "-DCC_HOST_OUTPUT=1048576"]
         subprocess.run(command, check=True, env=host.clang_environment())
-        # The empty counted header inventory enables directive processing
-        # without modifying a single byte of the compiler source.
-        for suffix, mark, at, diagnostic in (
-                (b"", b"#define FILE_WORDS", 16040, b"expected type"),
-                (b"\x1eH\n", b"#ifdef CC_HOSTED\n        if", 114085,
-                 b"expected identifier")):
-            with self.subTest(inventory=suffix):
-                self.assertEqual(full_source.index(mark), at)
-                refused = self.counted(full_source + suffix, 1048576, 65536)
-                self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
-                                 (1, b"", b"byte %d - %s\r\n" % (at, diagnostic)))
+        self.assertEqual(full_source.index(b"#ifndef CC_HOSTED"), 3468)
+        refused = self.counted(full_source, 1048576, 65536)
+        self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
+                         (1, b"", b"byte 3468 - expected type\r\n"))
+        accepted = self.counted(full_source + b"\x1eH\n", 1048576, 65536)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr.decode())
+        self.assertEqual(accepted.stdout.count(b"\nstream_main:\n"), 1)
+        self.assertEqual(len(accepted.stdout), 733913)
+        self.assertIn(b"source=115759 assembly=733913 peak_nodes=803\r\ncompiled\r\n",
+                      accepted.stderr)
 
     def test_full_profile_forward_definitions_and_local_recursion(self):
         source = self.source(
@@ -609,7 +647,7 @@ class LinuxChecks(unittest.TestCase):
             "locals": "f6a1246bfa72e79adef08937ce6e0c7ab71772414e0c3b542337b14ed78d892b",
             "storage": "a8a851fa88150c6693c207778d81bdffc9048c020354e021979e9450a881f329",
             "enums": "b85f1206c55bddcc4878a58328a40f58b2198b03672e33ff1e1bc689bd2c1503",
-            "parameters": "419e18e5f0ccc83ce545b10cb3870a9da436d0378c8d3885b0cf1ed7a66fd256",
+            "parameters": "42e06f4b4f7f2954597680d625e7a8f8d0f7cdc8cb8e1cc6dd296314538fe24f",
             "parser": "b5aa3da7bc217e53e15df04a0d20f51513c00820de79d585cd01076e522c04f2",
         }
         parser_file = (HERE / "full" / "parser.inc").read_bytes()
@@ -714,7 +752,7 @@ class LinuxChecks(unittest.TestCase):
         exact_log = (evidence / "0.cc.log").stat().st_size
         self.assertEqual((requirements["source_bytes"], exact_workspace, exact_nodes,
                           exact_objects, requirements["functions"]),
-                         (len(EXPRESSION_SOURCE), 313351, 804, 64, 68))
+                         (len(EXPRESSION_SOURCE), 313838, 804, 64, 68))
         self.assertIn(b"function expression expression=unsigned frame=496 ",
                       (evidence / "0.cc.log").read_bytes())
         assembly = (evidence / "0.s").read_bytes()

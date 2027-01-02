@@ -73,15 +73,15 @@ Expect bytes `01 ff 00 02 01 0e 0b` and result `0000000000000000`.
 The focused test also checks EOF, a closed output pipe and a helper edit
 whose seven output bytes are `02 00 01 03 02 0f 0c`.
 
-### Attempt the Linux self-host build
+### Build the compiler on AMD64 Linux
 
 [Buildchain #41](https://github.com/Mega-DOS/Buildchain/issues/41) uses a
 Clang-built named-source CC as its initial seed. That CC reads
 [`selfhost.c`](selfhost.c), which selects a 4 MiB workspace, a 2 MiB assembly
 stream, a 256 KiB diagnostic stream, 256 signature rows, 1,024 node rows and
-128 static-object rows. The root requests 8 MiB of zero-filled storage through
-the hosted storage limit once that adapter is available. It includes the
-ordinary `cc.c` and selects its counted-source path.
+128 static-object rows. The seed and the target each allow 8 MiB of
+zero-filled storage. The root includes the ordinary `cc.c` and selects
+its counted-source path. Install Python 3, Clang and GNU binutils first.
 
 ```sh
 make compiler-selfhost
@@ -96,25 +96,28 @@ python3 -B compiler/selfhost.py build -o .build/compiler-selfhost/CC
 python3 -B compiler/selfhost.py build --seed path/to/seed -o .build/compiler-selfhost/CC
 ```
 
-Each attempt prints the path to a fresh sibling directory. The `report.json`
-there identifies each tool, command, producer, Clang dependency, linker
-input and artifact. The seed saves the original root and the headers it
-acquires as it performs include selection and translation. The report
-records the byte count and SHA-256 of these inputs and build outputs.
+Each attempt prints the path to a fresh sibling directory. Its `report.json`
+lists tools, commands, elapsed times in nanoseconds, artifacts, SHA-256
+digests and producers. The named seed saves the original root and the 30
+headers it acquires during translation. It handles preprocessing directly.
+The build uses neither a joined source nor an intermediate `.i` file.
 
-On this revision the attempt exits 1 at `profile_full.h:11 - unsupported
-directive`. The named seed reads `cc.c`, `profile_full.h` and
-`full/preamble.inc`, then stops at the first `#if defined(CC_HOSTED)`.
-The attempt preserves the diagnostic and empty `compiler.raw.s` in the
-reported directory. A previous `.build/compiler-selfhost/CC` stays in place.
-`make test-compiler-selfhost` reproduces the exact refusal and exercises
-the pre-publication checks with a Clang-built CC as a stand-in.
-
-Once the seed completes translation, the driver retains `compiler.raw.s`
-and adapts the role, read-only data, BSS alignment and stack declarations for
-ELF. GNU AS builds `compiler.o`. Clang builds `system.o` from the fixed
+The driver retains `compiler.raw.s` and adapts the role, read-only data,
+BSS alignment and stack declarations for ELF. GNU AS builds `compiler.o`.
+Clang builds `system.o` from the fixed
 [`bootstrap_host.c`](../experiments/ld/bootstrap_host.c) stream adapter.
-GNU LD links those objects through the Clang driver.
+GNU LD links those objects through the Clang driver. The report lists
+Clang dependencies and linker inputs, including selected archive members
+read with GNU ar. Avoid tabs, line breaks and backslashes in paths to
+Clang inputs because dependency files can lose that information.
+GNU size measures sections in both the generated object and the executable.
+
+One reference build took 3.38 seconds, including 0.23 seconds for candidate
+checks. It translated 118,935 source bytes into 733,921 assembly bytes
+and wrote 58,407 diagnostic bytes. It used 852,856 shared bytes, 803 peak
+IR rows, 92 static objects and 166 emitted functions. The 196,560-byte
+object had 4,522,748 bytes of BSS. The linked CC occupied 161,712 bytes
+on disk and had 4,522,832 bytes of BSS.
 
 Before publishing CC, the driver gives that exact candidate a counted
 frame containing an original root and guarded header. The witness includes
@@ -123,7 +126,11 @@ status to 42. A malformed header must preserve the runnable 42 image.
 Restoring the valid header must reproduce the frame, assembly, object and
 executable byte for byte. The report includes the candidate path and hash,
 its inputs, and each witness execution. The driver atomically publishes CC
-after those checks pass.
+after those checks pass. A failed translation preserves any previous CC.
+Run `make test-compiler-selfhost` to exercise the full build, a saved-seed
+retry, a storage-limited failure and the published compiler. This checks
+one generation on Linux. It leaves guest builds and fixed-point comparison
+to later work.
 
 To compile one counted-stream program with the generated CC, supply a C
 root with `long stream_main(void)` and the headers it may include, keyed by
@@ -231,20 +238,21 @@ named objects, pointer locals, compatible pointer choices and `nullptr`.
 A `for` loop declares one initialized integer and increments a local with
 `++i` or `i++`. Its `continue` runs the increment before testing again.
 A chain of `else if` branches shares one exit. Nested controls still have
-a limit of 16.
+a limit of 16. A record array can use `{0}` or separately braced records.
+The compiler rejects multi-value brace elision and top-level `const` record
+objects, including arrays of those records.
 
 ```sh
 python3 -B -m unittest \
-  compiler.test_linux.LinuxChecks.test_full_profile_self_source_frontier_is_pinned
+  compiler.test_linux.LinuxChecks.test_full_profile_counted_source_uses_the_header_inventory
 ```
 
 This test sends the exact [full source](full_parts.py) through the counted
 entry with 2 MiB shared space, 1 MiB output, 256 signature rows and 128 object
-rows. The raw stream stops at byte 16,040 on `#define FILE_WORDS`. Appending
-the empty header inventory (RS, H, LF) enables top-level directives.
-Compilation then reaches the `#ifdef CC_HOSTED` inside `compile_stream` at
-byte 114,085 and reports `expected identifier` with no assembly output.
-Completing this step requires recognizing directives within functions.
+rows. The raw stream stops at byte 3,468 on `#ifndef CC_HOSTED`. Appending
+the empty header inventory (RS, H, LF) enables directives, including
+conditionals inside functions. This separate test translates all 115,759
+framed bytes and emits 733,913 assembly bytes with 803 peak IR rows.
 
 ### Run the production expression parser on Linux
 
@@ -282,8 +290,8 @@ right-hand calls, neighboring records and the last-valid/first-invalid bounds
 are exercised. Values and addresses are spilled before a nested call, so no
 result depends on volatile RCX.
 
-One reference fixture measures 38,000 source bytes, 275,351 assembly bytes,
-313,351 shared bytes, 803 peak IR rows, 64 static objects, 68 emitted functions
+One reference fixture measures 38,033 source bytes, 275,805 assembly bytes,
+313,838 shared bytes, 803 peak IR rows, 64 static objects, 68 emitted functions
 and 19,034 diagnostic bytes. It needs exactly 804 node rows, 64 object rows and
 72 signature rows. The tests refuse 803, 63 and 71 respectively. The exact
 output, log and shared bounds are also checked one unit below, with the
@@ -291,8 +299,8 @@ fitted image retained and a byte-identical retry. At the nesting limit the
 CC-generated fixed frames from `stream_main` through scanner trivia account
 for 30,784 bytes.
 
-The deterministic full composition is now 114,890 bytes with SHA-256
-`eba53175a55abeb58985574e3bc6b8dd93b098b449eaa83dce1b84752de13a05`.
+The deterministic full composition is now 115,756 bytes with SHA-256
+`eeaa856c24e62a915cb2e016d551ae00bfb59ecd4ea3044b18d1cedf58a826e1`.
 The base composition and its source, assembly, arena and stack identities are
 unchanged. See the [profile decision and merge danger](profiles.md) before
 changing either composition.

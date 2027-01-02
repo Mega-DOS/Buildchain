@@ -20,6 +20,9 @@ static unsigned parameter_type(void) {
     unsigned t = U64 + 1 + tag_index(name(), false);
     if (accept("const")) qualified = true;
     if (take('*')) return t + 32 + (qualified ? 64 : 0);
+    // Static declarations also use this parser. Until their type can
+    // carry a top-level qualifier, reject it before any writable decay.
+    if (qualified) fail(start, "expected pointer");
     return t;
 }
 
@@ -108,7 +111,8 @@ static unsigned argument(unsigned value, uint64_t types, unsigned list) {
     if (op[list] == ',' && other[list] == 4) {
         // AS can only load R8 from a signed 32-bit immediate. Accept
         // literals whose bits already represent the destination value.
-        if (op[value] != LITERAL || arg[value] > 2147483647 || types < I32 || types > U64) {
+        if (op[value] != LITERAL || type[value] > U64 || arg[value] > 2147483647 ||
+            types < I32 || types > U64) {
             fail(origin[value], "unsupported fifth argument");
             return 0;
         }

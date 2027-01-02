@@ -37,9 +37,11 @@ static unsigned local_index(unsigned at) {
     return 0;
 }
 
+static bool static_in_scope(unsigned at);
+
 static unsigned declare_local(unsigned t, unsigned at, unsigned size) {
     struct function_ir *f = &body[0];
-    if (local_index(at)) fail(at, "duplicate local");
+    if (local_index(at) || static_in_scope(at)) fail(at, "duplicate local");
     unsigned cells = size ? size : 1;
     if (cells > LOCAL_LIMIT - active_slots) fail(at, "local limit");
     if (error) return 0;

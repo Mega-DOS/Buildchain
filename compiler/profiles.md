@@ -31,14 +31,14 @@ Keep two explicit ordered compositions behind one selection in [`cc.c`](cc.c):
 - `profile_base.h` selects the base modules. `profile_full.h` selects the full
   modules and a capacity adapter. Linux defines `CC_HOSTED`.
 - `CC_FULL_GUEST` is a named, rejected seam until Buildchain #43/#44 supply a
-  separately reviewed capacity adapter. Buildchain #41 targets
-  full-hosted-to-full-hosted self-compilation.
+  separately reviewed capacity adapter. Buildchain #41 builds the
+  [hosted compiler from its full source](README.md#build-the-compiler-on-amd64-linux).
 
-The profiles share the byte-identical header/file model, name/signature table,
-integer rules, enumeration model, parameter rules and translation lifecycle.
-They deliberately pair only modules whose behavior differs: stream ownership,
-tokens, IR lifecycle, record/object state, locals, storage, statements, parser,
-AMD64 lowering and frame accounting.
+The profiles share the byte-identical integer rules. The full profile owns
+the file and header model, preprocessing, name and signature tables,
+enumeration and parameter rules, stream ownership, tokens, IR lifecycle,
+record and object state, locals, storage, statements, parser, AMD64
+lowering, frame accounting and translation lifecycle.
 
 ## Common contract
 

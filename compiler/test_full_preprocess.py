@@ -30,17 +30,16 @@ class FullPreprocessChecks(unittest.TestCase):
 
     def hosted_root(self):
         root = self.work / "hosted.c"
-        # These configure the target, while the translating CC uses Linux's
-        # larger workspace. The target's enum limits fit CC's enumerator range.
+        # The compiler-sized target uses capacities beyond the enumerator range.
         root.write_bytes(
             b"#define CC_HOSTED\n"
-            b"#define CC_HOST_SPACE 61440\n"
-            b"#define CC_HOST_OUTPUT 32768\n"
-            b"#define CC_HOST_LOG 4096\n"
-            b"#define CC_HOST_FUNCTIONS 32\n"
+            b"#define CC_HOST_SPACE 4194304\n"
+            b"#define CC_HOST_OUTPUT 2097152\n"
+            b"#define CC_HOST_LOG 262144\n"
+            b"#define CC_HOST_FUNCTIONS 256\n"
             b"#define CC_HOST_NODES 1024\n"
             b"#define CC_HOST_DEPTH 24\n"
-            b"#define CC_HOST_OBJECTS 32\n"
+            b"#define CC_HOST_OBJECTS 128\n"
             b"#define CC_HOST_STORAGE 8388608\n"
             b'#include "cc.c"\n')
         return root
@@ -68,9 +67,13 @@ class FullPreprocessChecks(unittest.TestCase):
             "full/translate.inc",
         ))
         output = self.output.read_bytes()
-        self.assertIn(b"SPACE = 61440 , OUTPUT = 32768 , LOG = 4096 , "
-                      b"NODES = 1024 , FUNCTIONS = 32 , DEPTH = 24", output)
-        self.assertIn(b"static unsigned object_capacity = 32 ;", output)
+        self.assertIn(b"static uint8_t workspace [ 4194304 ] ;", output)
+        self.assertIn(b"static uint8_t diagnostics [ 262144 ] ;", output)
+        self.assertIn(b"used >= 2097152", output)
+        self.assertIn(b"static uint64_t names [ 256 ] ;", output)
+        self.assertIn(b"static uint8_t op [ 1024 ] ;", output)
+        self.assertIn(b"depth == 24", output)
+        self.assertIn(b"objects == ( 128 ? 128 : 16 )", output)
         self.assertIn(b"offset > 8388608 || bytes > 8388608 - offset", output)
         self.assertIn(b"static void preprocess_translation ( void )", output)
         self.assertNotIn(b"CC_HOST_", output)
@@ -81,7 +84,7 @@ class FullPreprocessChecks(unittest.TestCase):
                 capture_output=True, timeout=30)
             self.assertEqual(checked.returncode, 0, checked.stderr.decode())
 
-    def test_hosted_root_translation_reaches_the_record_array_member(self):
+    def test_small_seed_refuses_the_hosted_root_at_its_object_bound(self):
         root = self.hosted_root()
         self.output.write_bytes(b"previous output\n")
         result = subprocess.run(
@@ -89,10 +92,10 @@ class FullPreprocessChecks(unittest.TestCase):
              "-I", HERE, root], capture_output=True, timeout=120)
         self.assertNotEqual(result.returncode, 0)
         state = HERE / "full/state.inc"
-        self.assertEqual(state.read_bytes().splitlines()[39].strip(), b"char request[29];")
+        self.assertIn(b"internal_linkage[FUNCTIONS]", state.read_bytes().splitlines()[55])
         evidence = Path(result.stdout.decode().strip())
         self.assertEqual((evidence / "0.cc.log").read_bytes(),
-                         f"{state}:40 - unexpected token\r\n".encode())
+                         f"{state}:56 - object limit\r\n".encode())
         self.assertEqual((evidence / "0.source").read_bytes(), root.read_bytes())
         self.assertEqual((evidence / "0.s").read_bytes(), b"")
         self.assertEqual(self.output.read_bytes(), b"previous output\n")

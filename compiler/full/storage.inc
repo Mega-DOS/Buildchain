@@ -34,9 +34,12 @@ static void zero_initializer(void) {
 }
 
 // A missing array bound is resolved only after a nonempty list.
-static unsigned zero_list(unsigned extent, bool infer) {
+static unsigned zero_list(unsigned extent, bool infer, bool record) {
     unsigned count = 0;
     while (!error && token != '}') {
+        // {0} covers the whole aggregate. Further unbraced zeroes
+        // could belong to the same record, so never infer a row per zero.
+        if (record && count) fail(start, "expected braced record");
         if (!infer && count == extent) fail(start, "too many initializers");
         zero_initializer();
         count += 1;
@@ -240,12 +243,17 @@ static void object_definition(unsigned base, unsigned at) {
                 initialized_data(base, at, extent, array);
                 return;
             }
-            if (array) extent = zero_list(extent, !extent);
-            else zero_list(1, false);
+            if (array) extent = zero_list(extent, !extent, record);
+            else zero_list(1, false, false);
         } else zero_initializer();
     } else if (array && !extent) fail(start, "expected initializer");
     need(';');
     if (!error) zero_storage(base, at, extent, initialized);
+}
+
+static bool static_in_scope(unsigned at) {
+    unsigned slot = object_slot(at);
+    return slot && (records[slot+3] >> 2) == scope_depth + 1;
 }
 
 // The label and storage outlive the block. Retire only the borrowed
