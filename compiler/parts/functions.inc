@@ -69,6 +69,7 @@ static void generate(const struct function_ir *f) {
     unsigned slots = live;
     for (unsigned i = 1; i <= f->count; ++i) {
         if (op[i] == '+' || op[i] == '-' || op[i] == '*' || op[i] == '<') slots += 1;
+        if (op[i] == '[') slots += 1;
         if (op[i] == ',' && other[i] < 5) slots += 1;
         if (op[i] == CALL) record_call(current, i);
     }
@@ -101,6 +102,7 @@ static void generate(const struct function_ir *f) {
         types = types >> 8;
     }
     lower_statements(f);
-    lower(f->root, live);
+    if (results[current] != NONE) lower(f->root, live);
     emit(" leave\n retq\n");
+    emit_strings(f);
 }

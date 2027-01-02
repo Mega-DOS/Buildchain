@@ -1,5 +1,5 @@
 streams.inc 2898
-tokens.inc 4592
+tokens.inc 5465
 headers.inc 5698
 names.inc 2264
 integers.inc 2067
@@ -9,8 +9,8 @@ enums.inc 1982
 locals.inc 2311
 storage.inc 4858
 parameters.inc 4444
-statements.inc 3168
-parser.inc 6224
-amd64.inc 7170
-functions.inc 3494
-translate.inc 3611
+statements.inc 4014
+parser.inc 7026
+amd64.inc 8538
+functions.inc 3583
+translate.inc 3694

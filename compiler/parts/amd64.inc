@@ -90,6 +90,11 @@ static void lower(unsigned id, unsigned live) {
     unsigned b = right[id];
     unsigned t = type[id];
     if (kind == LITERAL) immediate(a);
+    else if (kind == 34) {
+        emit(" leaq ");
+        label(a);
+        emit("(%rip), %rax\n");
+    }
     else if (kind == '{') {
         immediate(b);
         emit(" shlq $32, %rax\n movq %rax, %rcx\n");
@@ -118,6 +123,16 @@ static void lower(unsigned id, unsigned live) {
         emit(" movq ");
         slot(a);
         emit(", %rax\n");
+    } else if (kind == '[') {
+        lower(a, live);
+        emit(" movq %rax, ");
+        slot(live+1);
+        emit("\n");
+        lower(b, live+1);
+        emit(" movq %rax, %rcx\n movq ");
+        slot(live+1);
+        emit(", %rax\n movzbq (%rax,%rcx), %rax\n");
+        canonical(t);
     }
     else if (kind == CALL) {
         if (a) {
@@ -186,6 +201,38 @@ static void lower(unsigned id, unsigned live) {
         canonical(t);
     }
     depth = depth - 1;
+}
+
+static void emit_strings(const struct function_ir *f) {
+    bool section = false;
+    for (unsigned id = 1; id <= f->count; ++id) {
+        if (op[id] == 34) {
+            if (!section) {
+                emit(".section .rdata\n");
+                section = true;
+            }
+            label(arg[id]);
+            emit(":\n");
+            unsigned i = origin[id] + 1;
+            while (workspace[i] != 34) {
+                unsigned c = workspace[i];
+                i += 1;
+                if (c == 92) {
+                    c = workspace[i];
+                    i += 1;
+                    if (c == 'n') c = 10;
+                    else if (c == 'r') c = 13;
+                    else if (c == 't') c = 9;
+                    else if (c == '0') c = 0;
+                }
+                emit(" .byte ");
+                decimal(c, false);
+                emit("\n");
+            }
+            emit(" .byte 0\n");
+        }
+    }
+    if (section) emit(".text\n");
 }
 
 static void lower_statements(const struct function_ir *f) {

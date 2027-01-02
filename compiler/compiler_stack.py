@@ -9,12 +9,13 @@ import re
 
 DEPTH = 24
 ENTRY = 0x40001000
-EXPRESSION = 0x4000BB53
-TEXT_BYTES = 61877
+# Native LD prefixes the ordinary object's text with a 12-byte entry stub.
+EXPRESSION = 0x4000C7A0
+TEXT_BYTES = 66539
 # The two recursion guards, direct transfers and handwritten stream runtime
 # below are assumptions about these exact CC instructions. Review changes.
-ASSEMBLY = "0e5f57ac3c2c7f166f4f1abec8983ae1dc695014aae460ea4522e6b649361b85"
-IMAGE = "4a3f05468bc01f872c0a0458c82eb63e29615054f38832e2df929c8c8b57ca7a"
+ASSEMBLY = "1c22215509dff68cf70245ff2879f3bc5827e406f7696d8f05162cf637ddf139"
+IMAGE = "955bee8e06a4d62d854a4a5aeb105ed20d03804e2e8d3cf25b243bbb61c0c405"
 
 
 def nested_call(levels):
