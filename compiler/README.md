@@ -134,14 +134,17 @@ for tool in ccstream as ld; do
 done
 "$stage0_clang" -std=c23 -Wall -Wextra -Werror -O2 -c compiler/linux_runtime.c -o "$stage0/entry.o"
 linux_ld=$(command -v ld)
-stage0_run() {
+stage0_run() (
+    candidate=$(mktemp "$stage0/.linear.XXXXXX") || exit 1
+    trap 'rm -f -- "$candidate"' EXIT
     "$stage0/ccstream" 32768 4096 <"$1" >"$stage0/linear.s" 2>"$stage0/linear.log" &&
     as --64 -o "$stage0/linear.o" "$stage0/linear.s" &&
     "$stage0_clang" --ld-path="$linux_ld" -no-pie -Wl,-z,noexecstack \
-        -o "$stage0/linear" "$stage0/linear.o" "$stage0/entry.o" &&
+        -o "$candidate" "$stage0/linear.o" "$stage0/entry.o" &&
+    mv -fT -- "$candidate" "$stage0/linear" &&
     "$stage0/linear" 3 3>"$stage0/result" &&
     cat "$stage0/result"
-}
+)
 time stage0_run experiments/cc65/linear.c
 sed 's/total = 2/total = 3/' experiments/cc65/linear.c >"$stage0/edited.c"
 time stage0_run "$stage0/edited.c"
@@ -151,6 +154,33 @@ Expect `000000000000001d` (29) and `000000000000001e` (30). In the
 same reference run, the Stage 0 example was 206 source bytes, 838 assembly
 bytes, 1,048 object bytes and 12,960 executable bytes. Translation took
 0.8 ms, assembly 2 ms, linking 29 ms and execution about 1 ms.
+
+The linker writes a sibling candidate and the recipe replaces `linear`
+after a successful link. Try an unresolved call, check the saved image
+and then define the missing helper.
+
+```sh
+cp -p "$stage0/linear" "$stage0/linear.saved"
+cat >"$stage0/unresolved.c" <<'EOF'
+long extern_foo(void);
+long program_main(void) { return extern_foo(); }
+EOF
+if stage0_run "$stage0/unresolved.c" 2>"$stage0/unresolved.log"; then
+    printf '%s\n' 'unexpected successful link' >&2
+else
+    grep -F 'undefined reference' "$stage0/unresolved.log" &&
+    cmp "$stage0/linear.saved" "$stage0/linear" &&
+    "$stage0/linear" 3 3>"$stage0/saved-result" &&
+    cat "$stage0/saved-result"
+fi
+
+sed '1c\long extern_foo(void) { return 31; }' "$stage0/unresolved.c" >"$stage0/corrected.c"
+stage0_run "$stage0/corrected.c"
+```
+
+Expect an undefined reference to `extern_foo`, the same image bytes and
+result `000000000000001e` (30) from the saved program, and
+`000000000000001f` (31) after the corrected retry.
 
 ## What the last program proves
 
