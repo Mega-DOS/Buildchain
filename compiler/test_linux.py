@@ -293,7 +293,11 @@ class LinuxChecks(unittest.TestCase):
                          instructions + b'.section .note.GNU-stack,"",@progbits\n')
         self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000011\n"))
         translation = report["translations"][0]
-        self.assertEqual(translation, {"source": str(source), "input": "0.source", "compiler": "CC"})
+        self.assertEqual(translation, {
+            "source": str(source), "input": "0.source", "compiler": "CC",
+            "requirements": {"source_bytes": 168, "assembly_bytes": 186,
+                             "workspace_bytes": 354, "peak_nodes": 2, "functions": 1},
+        })
         for label, path in (("CC", compiler), ("0.source", source), ("image", self.exe)):
             contents = path.read_bytes()
             self.assertEqual(report["artifacts"][label],

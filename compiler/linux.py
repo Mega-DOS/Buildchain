@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import stat
 import subprocess
@@ -42,7 +43,8 @@ class Evidence:
         if version_prefix not in version.partition(b"\n")[0]:
             raise ValueError(f"expected {version_prefix.decode()} from {path}")
         self.report["tools"][key] = {"path": str(path), "realpath": str(path.resolve()),
-                                     "version": version.decode(errors="replace").strip()}
+                                     "version": version.decode(errors="replace").strip(),
+                                     "bytes": path.resolve().stat().st_size}
         return path
 
     def command(self, stage, args, output, diagnostics, source=None):
@@ -103,6 +105,21 @@ def elf_assembly(raw):
     return raw + b'.section .note.GNU-stack,"",@progbits\n'
 
 
+def translation_requirements(source, assembly, diagnostics):
+    """Extract CC's bounded per-translation charges from its own evidence."""
+    match = re.search(rb"source=(\d+) assembly=(\d+) peak_nodes=(\d+)\r\ncompiled\r\n$",
+                      diagnostics)
+    if not match:
+        raise ValueError("missing compiler requirements")
+    source_bytes, assembly_bytes, peak_nodes = map(int, match.groups())
+    if source_bytes != len(source) or assembly_bytes != len(assembly):
+        raise ValueError("compiler requirements disagree with streams")
+    return {"source_bytes": source_bytes, "assembly_bytes": assembly_bytes,
+            "workspace_bytes": source_bytes + assembly_bytes,
+            "peak_nodes": peak_nodes,
+            "functions": len(re.findall(rb"(?m)^function ", diagnostics))}
+
+
 def publish_image(image, destination):
     try:
         mode = destination.lstat().st_mode
@@ -141,12 +158,14 @@ def build(args, evidence):
         data = source.read_bytes()
         snapshot = f"{index}.source"
         (work / snapshot).write_bytes(data)
-        evidence.report["translations"].append(
-            {"source": str(source.absolute()), "input": snapshot, "compiler": compiler.name}
-        )
+        translation = {"source": str(source.absolute()), "input": snapshot,
+                       "compiler": compiler.name}
+        evidence.report["translations"].append(translation)
         raw = evidence.command(f"translate {index}", [compiler, str(args.assembly_limit), "4096"],
                                f"{index}.s", f"{index}.cc.log", data)
-        entries.extend(line for line in (work / f"{index}.cc.log").read_bytes().splitlines()
+        diagnostics = (work / f"{index}.cc.log").read_bytes()
+        translation["requirements"] = translation_requirements(data, raw, diagnostics)
+        entries.extend(line for line in diagnostics.splitlines()
                        if line.startswith(entry_prefix))
         adapted = work / f"{index}.elf.s"
         adapted.write_bytes(elf_assembly(raw))

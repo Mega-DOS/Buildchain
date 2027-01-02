@@ -93,9 +93,9 @@ Clang compiles [the fixed Linux entry](linux_runtime.c) and invokes the
 resolved GNU linker with the system startup objects and C library. Read
 `link.log` for that invocation.
 
-`report.json` records tool paths and versions, the commands and elapsed
-times in nanoseconds, every translation's compiler and input, and byte
-counts and SHA-256 identities for the sources and artifacts. Its `image`
+`report.json` records tool paths, versions and executable sizes, the commands
+and elapsed times in nanoseconds, every translation's compiler and input, and
+byte counts and SHA-256 identities for the sources and artifacts. Its `image`
 identity describes the linked candidate. The driver refuses an output path
 that names an input source, including a symlink or hardlink alias. A successful
 command moves the candidate to `-o` with one rename on the destination
@@ -117,6 +117,63 @@ in 1.10 s. Translation took 1.3 ms, assembly 2.1 ms, the relocatable link
 32 ms, publication under 1 ms and execution about 1 ms. The complete
 build took 2.00 s. The same host built the 13,392-byte FILTER executable
 in 1.36 s and ran it in about 1 ms.
+
+### Compile at compiler scale
+
+[Buildchain #34](https://github.com/Mega-DOS/Buildchain/issues/34) keeps a
+larger host-only qualification separate from the short Linux witness. Sixteen
+translation units each define twelve reachable leaf functions and one
+reachable aggregator. A seventeenth entry calls every aggregator. The 2,304
+independently predictable values form one arithmetic series; no generated
+function or declaration is dead. Their aggregate source is larger than the
+62,368-byte joined compiler source, their 209 definitions exceed its current
+105 functions and their aggregate assembly exceeds its current output. Every
+source and assembly pair still passes through the compiler's fixed
+per-translation workspace. Build and run it without a Core checkout.
+
+```sh
+make compiler-scale
+work=.build/compiler-scale
+"$work/program" 3 3>"$work/result"
+cat "$work/result"
+make test-compiler-scale
+```
+
+Expect `0000000294fa2d80`. The generator's `--change 1` option changes the
+last value in the last leaf, and therefore the independent answer, by one.
+The focused check builds both variants and requires different executable
+bytes. It then moves the real tokens in that last large unit until source
+plus staged assembly occupies all 40,960 workspace bytes. One further byte
+must report `workspace full` at its physical offset without publishing a
+partial assembly or replacing the working executable. An exact-fit retry
+must reproduce the saved image byte for byte.
+
+For each translation, `report.json` records source, assembly, their combined
+workspace charge, peak IR rows and function count under `requirements`.
+The artifact identities and stage times account for CC, GNU AS, the
+relocatable GNU LD step, objcopy, the runtime object and the final link.
+The qualification computes a 384-byte maximum fixed call path from the
+generated System V frames. GNU AS and LD have no lower configured capacity
+in this run; CC's 32,768-byte assembly ceiling and shared 40,960-byte
+workspace remain the governing per-translation limits.
+
+| Requirement | Current Stage 0 compiler build | Linux scale qualification |
+| --- | ---: | ---: |
+| Source input | 62,368 bytes | 196,903 bytes across 17 units; 12,272 largest |
+| Reachable definitions | 105 compiler functions | 209 generated functions |
+| Assembly output | 350,772 bytes | 371,529 bytes total; 23,114 largest |
+| Peak source plus assembly | 413,140 bytes in the Stage 0 arena | 35,386 normal; 40,960 exact fit |
+| Static stack bound | 4,032 bytes | 384 bytes |
+| Assembler products | 84,193-byte compiler object | 98,456 bytes across 17 objects |
+| Linked program | 68,096-byte compiler PE | 95,376-byte ELF |
+
+One reference scale run used the tool versions above. Its bootstrapped CC
+was 90,328 bytes; the host executables were 137,368-byte Clang,
+829,976-byte GNU AS, 1,594,224-byte GNU LD and 189,168-byte GNU objcopy.
+The combined and localized objects were each 85,632 bytes and the fixed
+runtime object was 1,912 bytes. These host executable sizes describe that
+installation, not compiler capacities; the report records them so another
+run can identify what actually handled assembly and linking.
 
 ### Run Stage 0 on the same host
 
