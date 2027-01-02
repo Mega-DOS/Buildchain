@@ -176,6 +176,10 @@ def link(audit, clang, linker, label, name, *objects):
             ar = audit.report["tools"]["ar"]["path"]
             member = os.fsdecode(selected[2])
             stem = f"{name}.member-{i}"
+            listing = audit.command(f"list {label} archive members {i}", [ar, "t", path],
+                                    stem + ".list", stem + ".list.log", inputs=[path])
+            if listing.splitlines().count(selected[2]) != 1:
+                raise ValueError(f"ambiguous archive member: {member}")
             contents = audit.command(f"read {label} archive member {i}", [ar, "p", path, member],
                                      stem + ".o", stem + ".log", inputs=[path])
             row["member"] = {"name": member, **linux.identity(contents)}

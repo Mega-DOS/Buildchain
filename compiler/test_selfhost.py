@@ -304,6 +304,30 @@ class EvidenceChecks(unittest.TestCase):
                                                   "bytes": member.stat().st_size,
                                                   "sha256": hashlib.sha256(member.read_bytes()).hexdigest()})
 
+    def test_duplicate_archive_member_names_are_refused(self):
+        audit = selfhost.Audit(self.folder, self.folder / "published", "archive test")
+        clang = audit.tool("clang", os.environ.get("CLANG", "clang"), b"clang version",
+                           (selfhost.host.NO_DEFAULT_CONFIG, "--version"))
+        linker = audit.tool("ld", "ld", b"GNU ld")
+        self.source.write_text("int helper(void); int main(void){return helper();}")
+        main = selfhost.clang_object(audit, clang, "main", self.source, "main")
+        members = []
+        for directory, definition in (("first", "int irrelevant(void){return 1;}"),
+                                      ("second", "int helper(void){return 42;}")):
+            root = self.folder / directory
+            root.mkdir()
+            source = root / "member.c"
+            source.write_text(definition)
+            member = root / "member.o"
+            subprocess.run([clang, selfhost.host.NO_DEFAULT_CONFIG, *selfhost.host.CFLAGS,
+                            "-c", source, "-o", member], check=True, timeout=30)
+            members.append(member)
+        archive = self.folder / "members.a"
+        subprocess.run(["ar", "qc", archive, *members], check=True, timeout=30)
+        subprocess.run(["ranlib", archive], check=True, timeout=30)
+        with self.assertRaisesRegex(ValueError, "ambiguous archive member"):
+            selfhost.link(audit, clang, linker, "test", "program", main, archive)
+
     def test_section_charges_and_timing_are_from_the_generated_files(self):
         result = self.compile(self.folder / "program")
         self.assertEqual(result.returncode, 0, result.stderr)
