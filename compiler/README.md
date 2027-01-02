@@ -332,6 +332,33 @@ compiler's 737 KiB assembly, large object/image buffers and role-aware tool
 path require the capacity work owned by Buildchain #44. Rebuilding AS and LD,
 and removing those two imported seeds, remain separate later steps.
 
+### Build the compiler-capacity guest tools
+
+The default `AS.EXE` and `LD.EXE` profiles remain unchanged. The production
+compiler route opts into distinct images and records every selected definition
+in their manifests:
+
+```sh
+make compiler-tools MD_CORE=../Core-cc65
+make test-compiler-tools MD_CORE=../Core-cc65
+```
+
+The products are `.build/compiler-as/COMPILER-AS.EXE` and
+`.build/compiler-ld/COMPILER-LD.EXE`, each beside its own `manifest.json`.
+Upload them to the guest as `AS` and `LD`; their on-box stream interface is
+unchanged. `AS` accepts one counted input stream containing at most 1 MiB of
+assembly and writes at most a 256 KiB object. `LD` accepts either one object or
+an exact `MDL0` collection of two through four objects totaling at most 256
+KiB, and writes the linked image. Both retain the existing diagnostic stream,
+256 KiB stack ceiling and status convention. The compiler profile permits 8
+MiB of BSS; AS has 4,096 internal symbols and 8,192 fixups, and LD has 4,096
+COFF symbols and 8,192 relocation sites.
+
+The host test translates the exact `guest-sources.txt` closure, assembles the
+raw compiler and `guest_stream.s` separately, frames them as `MDL0`, links the
+result and validates the PE. A PE produced for the Mega-DOS launch ABI is not
+executed as a Linux host program; the Q35 generation observer owns execution.
+
 ### Print through the compiler's text helpers
 
 The Linux test extracts `text`, `emit` and `report` unchanged from
