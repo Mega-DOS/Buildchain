@@ -2,7 +2,7 @@
 // The live prefix 1..body[0].count belongs to one function. Every row
 // has an operation, resolved type and physical source byte. CALL.arg is
 // zero, one converted operand or the last comma row of an argument list.
-// CALL.right selects the signature.
+// CALL.right selects the signature. CALL.other marks a standalone call.
 // SELECT uses all three operands. Slot zero is read-only failure state.
 static uint8_t op[NODES];
 static uint8_t type[NODES];
@@ -72,7 +72,8 @@ static unsigned call(unsigned at, unsigned fn, unsigned input) {
     return id;
 }
 static unsigned alternatives(unsigned at, unsigned yes, unsigned no) {
-    if (type[yes] > U64 || type[no] > U64) fail(at, "unsupported pointer choice");
+    // Pointer codes rank above integers and qualified pointers above
+    // unqualified ones. convert checks equal pointees or a literal zero.
     unsigned t = common(type[yes], type[no]);
     yes = convert(yes, t);
     no = convert(no, t);

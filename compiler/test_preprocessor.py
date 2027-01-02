@@ -224,7 +224,7 @@ class PreprocessorChecks(unittest.TestCase):
         framing = b"\x1eH\nunused.h\n\x1e"
         invalid = (
             (b"#define VALUE /* unterminated\n", b"byte 14 - unterminated comment\r\n"),
-            (b"#define VALUE 1++2\n", b"byte 15 - unsupported operator\r\n"),
+            (b"#define VALUE 1--2\n", b"byte 15 - unsupported operator\r\n"),
         )
         for definition, diagnostic in invalid:
             with self.subTest(definition=definition):
@@ -236,8 +236,9 @@ class PreprocessorChecks(unittest.TestCase):
                 self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
                                  (1, b"", diagnostic))
 
-        corrected = (b"#define VALUE 42 /* closed */\n"
-                     b"long program_main(void) { return VALUE; }\n" + framing)
+        corrected = (b"#define VALUE 42 /* closed */\n#define STEP ++\n"
+                     b"long program_main(void) { unsigned v=0;"
+                     b"for(unsigned i=0;i<1;STEP i)v+=VALUE;return v; }\n" + framing)
         retried = subprocess.run(
             [compiler, "32768", "4096"], input=corrected,
             capture_output=True, timeout=10)

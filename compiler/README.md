@@ -136,27 +136,49 @@ accepts and runs matching supplied-header inputs. Separate frames reject
 overflow and an unterminated comment at the first byte, then scan a valid name
 with the same running scanner state.
 
-One reference translation measures 8,774 source bytes, 73,854 assembly bytes,
-82,628 shared bytes, 15 functions, 748 peak IR rows, 21 static objects and
-4,467 diagnostic bytes. GNU AS/LD build a 23,128-byte object and 26,688-byte
-Linux executable. The complete assembly also passes native AS and links against
-a separate stream-support object; its fixed-frame path is 1,840 bytes.
+One reference translation measures 12,443 source bytes, 106,415 assembly
+bytes, 118,858 shared bytes, 21 functions, 803 peak IR rows, 22 static
+objects and 6,875 diagnostic bytes.
 
 The hosted full profile defaults to 1 MiB shared, 512 KiB assembly, 64 KiB
 diagnostics, 1,024 node rows and 32 object rows. The focused test repeats at
-the exact measured bounds (749 allocated node rows), refuses one fewer shared,
+the exact measured bounds (804 allocated node rows), refuses one fewer shared,
 node, object, output and log unit, retains the fitted executable, then retries
 byte-identically. The base profile remains exactly 72,519 source plus 413,938
-assembly bytes: 486,457 live, 21,447 free, with its reviewed identities and
-4,032-byte stack bound. A companion full-profile check fills all eight fixed
-local slots and exactly 786,432 BSS bytes, refuses the ninth slot and one extra
-BSS byte at their first diagnostics, retains the fitted images and retries
-byte-identically.
+assembly bytes, with 486,457 live, 21,447 free and a 4,032-byte stack bound.
+The full profile checks 16 local slots, 786,432 bytes of zero-filled storage
+and 131,072 bytes of initialized data at capacity and one unit over.
 
-Buildchain #39 moved the exact full composition through that anonymous capacity
-`enum`. Its next self-compilation frontier is byte 1,882, the `[` in the
-`char request[29]` record member. Record-array members and the following
-designated initializer remain future language work, not fixture exceptions.
+### Check the compiler source with the counted entry
+
+[Buildchain #41](https://github.com/Mega-DOS/Buildchain/issues/41) takes the
+full profile past the former byte 1,882 failure on `char request[29]`. The
+compiler lays out array members and checks constant indexes. It infers
+bounds from zero lists, character strings and lists of record initializers.
+Record designators advance in field order. Initializers can combine strings
+and zeroes, leaving gaps, padding and unmentioned fields zero-filled. A
+bound can use literals, enumerators, parentheses, addition, subtraction
+and multiplication within the unsigned 32-bit range.
+
+The production parser also handles block-scope static arrays, `sizeof` on
+named objects, pointer locals, compatible pointer choices and `nullptr`.
+A `for` loop declares one initialized integer and increments a local with
+`++i` or `i++`. Its `continue` runs the increment before testing again.
+A chain of `else if` branches shares one exit. Nested controls still have
+a limit of 16.
+
+```sh
+python3 -B -m unittest \
+  compiler.test_linux.LinuxChecks.test_full_profile_self_source_frontier_is_pinned
+```
+
+This test sends the exact [full source](full_parts.py) through the counted
+entry with 2 MiB shared space, 1 MiB output, 256 signature rows and 128 object
+rows. The raw stream stops at byte 16,040 on `#define FILE_WORDS`. Appending
+the empty header inventory (RS, H, LF) enables top-level directives.
+Compilation then reaches the `#ifdef CC_HOSTED` inside `compile_stream` at
+byte 114,085 and reports `expected identifier` with no assembly output.
+Completing this step requires recognizing directives within functions.
 
 ### Run the production expression parser on Linux
 
@@ -194,18 +216,17 @@ right-hand calls, neighboring records and the last-valid/first-invalid bounds
 are exercised. Values and addresses are spilled before a nested call, so no
 result depends on volatile RCX.
 
-One reference fixture measures 32,361 source bytes, 231,971 assembly bytes,
-264,332 shared bytes, 748 peak IR rows, 63 static objects, 60 emitted functions
-and 15,705 diagnostic bytes. It needs exactly 749 node rows, 63 object rows and
-64 signature rows; 748, 62 and 63 respectively are refused. The exact output,
-log and shared bounds are also checked one unit below, with the fitted image
-retained and a byte-identical retry. At the nesting limit the CC-generated
-fixed frames from `stream_main` through scanner trivia account for 30,352
-bytes. Raw assembly passes native AS and links with a separately translated
-stream-support object as well as passing GNU AS/LD on Linux.
+One reference fixture measures 38,000 source bytes, 275,351 assembly bytes,
+313,351 shared bytes, 803 peak IR rows, 64 static objects, 68 emitted functions
+and 19,034 diagnostic bytes. It needs exactly 804 node rows, 64 object rows and
+72 signature rows. The tests refuse 803, 63 and 71 respectively. The exact
+output, log and shared bounds are also checked one unit below, with the
+fitted image retained and a byte-identical retry. At the nesting limit the
+CC-generated fixed frames from `stream_main` through scanner trivia account
+for 30,784 bytes.
 
-The deterministic full composition is now 84,686 bytes with SHA-256
-`9b057a3079b266558f80c75d0686ec34ab5aef59f0c498fe31f252e047cd6108`.
+The deterministic full composition is now 114,890 bytes with SHA-256
+`eba53175a55abeb58985574e3bc6b8dd93b098b449eaa83dce1b84752de13a05`.
 The base composition and its source, assembly, arena and stack identities are
 unchanged. See the [profile decision and merge danger](profiles.md) before
 changing either composition.
@@ -219,8 +240,8 @@ Each indexed `.source` file contains the bytes sent to that CC. Read the
 unaltered `.s` and `.cc.log` files for its assembly and diagnostics.
 
 GNU AS reads the separate `.elf.s` files. The driver removes an exact
-leading `.role program` line, aligns the base of the first `.bss`
-declaration to eight bytes and appends the ELF non-executable stack note.
+leading `.role program` line, aligns the bases of `.bss` and `.data` to eight
+bytes and appends the ELF non-executable stack note.
 The program instructions, labels and compiler-supplied padding pass through
 verbatim. The driver checks the compiler's diagnostic records for exactly
 one selected function with no arguments. GNU LD combines the translated

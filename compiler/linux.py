@@ -155,6 +155,7 @@ def elf_assembly(raw):
     raw = raw.removeprefix(b".role program\n")
     raw = raw.replace(b".section .rdata\n", b".section .rodata\n")
     raw = raw.replace(b"\n.bss\n", b"\n.bss\n.balign 8\n", 1)
+    raw = raw.replace(b"\n.data\n", b"\n.data\n.balign 8\n", 1)
     return raw + b'.section .note.GNU-stack,"",@progbits\n'
 
 

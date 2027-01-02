@@ -1,6 +1,7 @@
 
 // Byte offsets refer to the unmodified input, including CR and LF.
 // Restrict lookahead (including comments) to one physical file.
+enum { TOKEN_INCREMENT = 131 };
 static unsigned file_begin;
 static unsigned limit;
 static unsigned line_head;
@@ -237,11 +238,11 @@ static void raw_next(void) {
         else if (c == '|' && peek() == '|') { token = TOKEN_LOGICAL_OR; pos += 1; }
         else if (c == '<' && peek() == '<') { token = TOKEN_SHIFT_LEFT; pos += 1; }
         else if (c == '>' && peek() == '>') { token = TOKEN_SHIFT_RIGHT; pos += 1; }
-        else if (c == '+' && peek() == '=') {
-            token = c + 128;
+        else if (c == '+' && (peek() == '=' || peek() == '+')) {
+            token = peek() == '+' ? TOKEN_INCREMENT : c + 128;
             pos += 1;
         }
-        else if ((c == '-' || c == '+') && c == peek()) fail(start, "unsupported operator");
+        else if (c == '-' && peek() == '-') fail(start, "unsupported operator");
     } else fail(start, "invalid byte");
 }
 

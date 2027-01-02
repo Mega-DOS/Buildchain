@@ -81,9 +81,12 @@ explicit paired variants, guarded by the deterministic manifests and
 differential corpus. Byte-identical modules are never copied into `full/`.
 
 Hosted full defaults remain 32 signature and 32 object rows. The expression
-fixture explicitly selects the bounded maximum of 64 for each; its exact
-minimum is 64 signature and 63 object rows. This does not widen the base/native
-capacities or introduce a second workspace owner.
+fixture selects its exact minimum of 72 signature and 64 object rows.
+Buildchain #41 raises the full local-slot bound to 16 for the directive
+parser and keeps the base at eight. Block-scope static arrays consume
+object rows. Leaving a scope retires their names and preserves their
+storage. The [counted source check](README.md#check-the-compiler-source-with-the-counted-entry)
+uses explicitly selected hosted capacities above the driver defaults.
 
 ## Merge danger
 

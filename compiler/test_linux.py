@@ -306,12 +306,208 @@ class LinuxChecks(unittest.TestCase):
         self.assertEqual(built.returncode, 0, built.stderr.decode())
         self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000da4\n"))
 
+    def check_full_program(self, source, answer, invalid):
+        good = self.source("full.c", source)
+        built = self.build(good)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        expected = (0, b"", b"", b"%016x\n" % answer)
+        self.assertEqual(self.run_program(), expected)
+        assembly = self.counted(source)
+        self.assertEqual(assembly.returncode, 0, assembly.stderr.decode())
+        for malformed, mark, diagnostic in invalid:
+            with self.subTest(malformed=malformed):
+                refused = self.counted(malformed)
+                self.assertEqual((refused.returncode, refused.stdout), (1, b""))
+                self.assertEqual(refused.stderr, b"byte %d - %s\r\n" %
+                                 (malformed.index(mark), diagnostic))
+        retry = self.counted(source)
+        self.assertEqual((retry.returncode, retry.stdout, retry.stderr),
+                         (0, assembly.stdout, assembly.stderr))
+        self.assertEqual(self.run_program(), expected)
+
+    def test_record_array_member_layout_and_indexing(self):
+        source = (
+            b"struct item{char tag;char name[3];unsigned words[2];unsigned tail;};"
+            b"static struct item table[2];"
+            b"static unsigned bump(unsigned i){return i+1;}"
+            b"long program_main(void){struct item *p=&table[1];"
+            b"table[0].tail=7;p->name[bump(1)]=bump(2);"
+            b"table[bump(0)].words[1]=bump(4);p->tail=9;"
+            b"return sizeof(struct item)+__builtin_offsetof(struct item,words)+"
+            b"table[0].tail+table[1].name[2]+p->words[bump(0)]+p->tail;}")
+        self.check_full_program(source, 16 + 4 + 7 + 3 + 5 + 9, (
+            (source.replace(b"name[2]", b"name[3]"), b"3]+p", b"invalid array index"),
+            (source.replace(b"words[1]", b"words[2]"), b"2]=bump", b"invalid array index"),
+            (source.replace(b"char name[3]", b"char name[0]"), b"0]", b"expected array extent"),
+            (source.replace(b"words[2]", b"words[1073741824]"), b"words[", b"record size limit"),
+            (source.replace(b"char name", b"const char name"), b"name[bump", b"const field"),
+        ))
+
+    def test_inferred_static_extents_and_zero_initializers(self):
+        source = (
+            b"static unsigned values[] = {0,0,0,};"
+            b"static unsigned count = 0;"
+            b"long program_main(void){values[2]=7;return values[2]+values[1]+count;}")
+        self.check_full_program(source, 7, (
+            (source.replace(b"values[2]=7", b"values[3]=7"), b"3]=7", b"invalid array index"),
+            (source.replace(b"[]", b"[2]"), b"0,};", b"too many initializers"),
+            (source.replace(b" = {0,0,0,}", b""), b";", b"expected initializer"),
+            (source.replace(b"{0,0,0,}", b"{}"), b"}", b"expected initializer"),
+            (source.replace(b"count = 0", b"count = 1"), b"1;", b"expected zero initializer"),
+        ))
+
+    def test_designated_record_strings_and_mutable_static_data(self):
+        source = (
+            b"struct entry{unsigned first;char text[5];unsigned last;};"
+            b'static char plain[]="x" "y";'
+            b'static struct entry rows[]={{.text="a\\nb",0},{.text="12345",}};'
+            b'long program_main(void){rows[0].text[0]=7;plain[1]=5;'
+            b"return rows[0].first+rows[0].text[0]+rows[0].text[1]+"
+            b"rows[0].text[2]+rows[0].text[3]+rows[0].text[4]+rows[0].last+"
+            b"rows[1].text[4]+rows[1].last+plain[1]+plain[2];}")
+        self.check_full_program(source, 7 + 10 + 98 + 53 + 5, (
+            (source.replace(b"rows[]", b"rows[1]"), b'{.text="1', b"too many initializers"),
+            (source.replace(b"plain[2]", b"plain[3]"), b"3];", b"invalid array index"),
+            (source.replace(b"12345", b"123456"), b'"123456"', b"string too long"),
+            (source.replace(b".text=", b".missing="), b"missing", b"unknown field"),
+            (source.replace(b".text=", b".last="), b'"a', b"expected zero initializer"),
+            (source.replace(b",0}", b",0,0}"), b"0}", b"too many initializers"),
+        ))
+
+    def test_initialized_data_limit_and_retry(self):
+        source = (b'static char bytes[131072]="A";'
+                  b"long program_main(void){return bytes[0]+bytes[131071];}")
+        self.check_full_program(source, 65, (
+            (source.replace(b"131072", b"131073"), b"bytes[", b"data limit"),
+        ))
+
+    def test_checked_constant_array_extent_expressions(self):
+        source = (
+            b"enum { WIDTH=3, COUNT=2 };"
+            b"struct row {char text[WIDTH+1];unsigned tag;};"
+            b"static struct row rows[1+COUNT*(WIDTH-1)];"
+            b"long program_main(void){rows[4].text[3]=42;"
+            b"return rows[4].text[3]+sizeof(struct row);}")
+        self.check_full_program(source, 50, (
+            (source.replace(b"4].text", b"5].text"), b"5]", b"invalid array index"),
+            (source.replace(b"WIDTH+1", b"COUNT-2"), b"COUNT-2", b"expected array extent"),
+            (source.replace(b"WIDTH+1", b"2147483648u*2"), b"*2", b"array extent overflow"),
+            (source.replace(b"WIDTH+1", b"4294967295u+1"), b"+1", b"array extent overflow"),
+            (source.replace(b"WIDTH+1", b"0-1"), b"-1", b"array extent overflow"),
+            (b"static unsigned n;" + source.replace(b"WIDTH+1", b"n"),
+             b"n];", b"expected array extent"),
+        ))
+
+    def test_for_declaration_increment_continue_and_scope(self):
+        source = (
+            b"long program_main(void){unsigned sum=0;"
+            b"for(unsigned i=0;i<4;++i){if(i==1)continue;"
+            b"for(unsigned j=0;j<3;j++){if(j==1)continue;sum+=i+j;}}"
+            b"for(unsigned i=5;i<2;i++)sum+=100;"
+            b"unsigned i=3;return sum+i;}")
+        self.check_full_program(source, 19, (
+            (source.replace(b"++i", b"++k"), b"k)", b"unknown local"),
+            (source.replace(b"++i", b"+ +i"), b"+ +i", b"expected identifier"),
+            (source.replace(b"unsigned i=3;", b""), b"i;}", b"unknown name"),
+            (source.replace(b"j++", b"j"), b"){if(j", b"unexpected token"),
+        ))
+
+    def test_block_static_arrays_size_const_and_lifetime(self):
+        source = (
+            b"typedef unsigned char byte;"
+            b"static unsigned next(void){static unsigned state[2];"
+            b"state[1]=state[1]+1;return state[1]+sizeof(state);}"
+            b"long program_main(void){unsigned sum=next();"
+            b'{static const byte name[]="a" "b";sum+=sizeof name+name[1];}'
+            b'{static const char name[]="c";sum+=name[0];}'
+            b"return sum+next();}")
+        self.check_full_program(source, 9 + 3 + 98 + 99 + 10, (
+            (source.replace(b"sum+=name[0]", b"name[0]=1"), b"name[0]", b"const object"),
+            (source.replace(b"return sum+", b"return name[0]+"), b"name[0]+", b"unknown name"),
+            (source.replace(b"sizeof name", b"sizeof bad"), b"bad", b"unknown object"),
+        ))
+
+    def test_discarded_call_executes_once(self):
+        source = (b"static unsigned count;"
+                  b"static unsigned bump(unsigned x){count+=x;return 0;}"
+                  b"long program_main(void){bump(42);return count;}")
+        self.check_full_program(source, 42, (
+            (source.replace(b"bump(42)", b"bump()"), b");return", b"too few arguments"),
+            (source.replace(b"bump(42)", b"bump(42)+1"), b"+1", b"unexpected token"),
+        ))
+
+    def test_compatible_pointer_choice(self):
+        source = (
+            b"static char text[2];"
+            b"static long first(const char *s){return s?s[0]:0;}"
+            b'long program_main(void){text[0]=5;return first(1?text:"z")+first(0?0:"A");}')
+        self.check_full_program(source, 70, (
+            (source.replace(b"0?0:", b"0?1:"), b'1:"A"', b"incompatible pointer"),
+            (source.replace(b"char text", b"unsigned char text"),
+             b'text:"z"', b"incompatible pointer"),
+        ))
+
+    def test_flat_condition_chain_and_nested_control(self):
+        branches = [b"if(x==%d) v=%d;" % (i, i + 1) for i in range(24)]
+        source = (b"static unsigned pick(unsigned x){unsigned v=0;"
+                  + b"else ".join(branches) + b"else v=7;return v;}"
+                  b"long program_main(void){return pick(0)+pick(23)+pick(24);}")
+        self.check_full_program(source, 32, (
+            (source.replace(b"x==23", b"x=="), b") v=24", b"expected identifier"),
+        ))
+
+    def test_local_character_pointers_and_member_array_decay(self):
+        source = (
+            b"struct row{unsigned head;char request[4];};"
+            b'static struct row rows[]={{.request="abc"}};'
+            b"static long sum(const char *s){return s[0]+s[1];}"
+            b"long program_main(void){struct row *row=&rows[0];"
+            b"const char *request=rows[0].request;char *p=row->request;"
+            b"p[1]=2;return sum(request)+row->request[1]+request[2];}")
+        self.check_full_program(source, 200, (
+            (source.replace(b"p[1]=2", b"request[1]=2"), b"request[1]=", b"const pointer"),
+            (source.replace(b"p=row->request", b"p=request"),
+             b"request;p[", b"incompatible pointer"),
+            (source.replace(b"char request", b"const char request"),
+             b"request;p[", b"incompatible pointer"),
+        ))
+
+    def test_nullptr_resets_a_static_pointer(self):
+        source = (
+            b"static const char *message;"
+            b"static unsigned seen(const char *s){return !s;}"
+            b'long program_main(void){message="present";unsigned result=seen(message);'
+            b"message=nullptr;return result+seen(message)+seen(nullptr);}")
+        self.check_full_program(source, 2, (
+            (source.replace(b"message=nullptr", b"char *drop=message"),
+             b"message;return", b"incompatible pointer"),
+            (source.replace(b"message=nullptr", b"result=nullptr"),
+             b"nullptr;", b"pointer used as integer"),
+            (source.replace(b"message=nullptr", b"message=1"),
+             b"1;", b"incompatible pointer"),
+        ))
+
     def test_full_profile_self_source_frontier_is_pinned(self):
         full_source = full_parts.source()
         self.assertEqual(full_source.index(b"[29]"), 1882)
-        refused = self.counted(full_source)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn(b"byte 1882 - unexpected token\r\n", refused.stderr)
+        # Supply enough hosted backing to reach the language frontier,
+        # independently of the driver's default object and output limits.
+        compiler = self.work / "CC"
+        command = host.command(os.environ.get("CLANG", "clang"), compiler)
+        command[1:1] = ["-DCC_HOST_FUNCTIONS=256", "-DCC_HOST_OBJECTS=128",
+                        "-DCC_HOST_SPACE=2097152", "-DCC_HOST_OUTPUT=1048576"]
+        subprocess.run(command, check=True, env=host.clang_environment())
+        # The empty counted header inventory enables directive processing
+        # without modifying a single byte of the compiler source.
+        for suffix, mark, at, diagnostic in (
+                (b"", b"#define FILE_WORDS", 16040, b"expected type"),
+                (b"\x1eH\n", b"#ifdef CC_HOSTED\n        if", 114085,
+                 b"expected identifier")):
+            with self.subTest(inventory=suffix):
+                self.assertEqual(full_source.index(mark), at)
+                refused = self.counted(full_source + suffix, 1048576, 65536)
+                self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
+                                 (1, b"", b"byte %d - %s\r\n" % (at, diagnostic)))
 
     def test_full_profile_forward_definitions_and_local_recursion(self):
         source = self.source(
@@ -406,15 +602,15 @@ class LinuxChecks(unittest.TestCase):
 
     def test_production_expression_parser_typed_ir_failures_bounds_and_retry(self):
         component_hashes = {
-            "tokens": "c9413aee6ef9521befa3a24fa4224de3f656c65d5089ed78b4c768efa494c65c",
+            "tokens": "ff3b7a8f6ae80bd37e5b210c22156feffc1dd3608bac6ebacb9a665209122106",
             "integers": "7a6460559fb51b76f6d7262ef434904d71617b9e65fbf126a2c9a2b3d211f1af",
-            "nodes": "1411993ff6f94d2abf9222db7b7da902ec63d19d611b5c07ea2dfa6ddb50d3f5",
-            "records": "e40c36ded5c1a0adccb5d078d2c4b2c4a77314aa57796bcec2c43d2a03648080",
+            "nodes": "9b4108414bc89e32a28029ccbacecb5955ab281c2be22aee7758207915b7a52a",
+            "records": "01e87442cea4501e2c6c832a25c27f3cbc268d29dcd8c3dbc6d0b98f671bee2c",
             "locals": "f6a1246bfa72e79adef08937ce6e0c7ab71772414e0c3b542337b14ed78d892b",
-            "storage": "c7d37c801834fa0fdc3ab0883a0c077456753c4f635573e8c9a35496025b9442",
+            "storage": "a8a851fa88150c6693c207778d81bdffc9048c020354e021979e9450a881f329",
             "enums": "b85f1206c55bddcc4878a58328a40f58b2198b03672e33ff1e1bc689bd2c1503",
             "parameters": "419e18e5f0ccc83ce545b10cb3870a9da436d0378c8d3885b0cf1ed7a66fd256",
-            "parser": "7d12b3d60e894fd1f0dab72ac9cc44260264fc4d96d3898526e6ab5609c33800",
+            "parser": "b5aa3da7bc217e53e15df04a0d20f51513c00820de79d585cd01076e522c04f2",
         }
         parser_file = (HERE / "full" / "parser.inc").read_bytes()
         self.assertEqual(EXPRESSION_PARSER,
@@ -518,7 +714,7 @@ class LinuxChecks(unittest.TestCase):
         exact_log = (evidence / "0.cc.log").stat().st_size
         self.assertEqual((requirements["source_bytes"], exact_workspace, exact_nodes,
                           exact_objects, requirements["functions"]),
-                         (len(EXPRESSION_SOURCE), 300209, 811, 64, 66))
+                         (len(EXPRESSION_SOURCE), 313351, 804, 64, 68))
         self.assertIn(b"function expression expression=unsigned frame=496 ",
                       (evidence / "0.cc.log").read_bytes())
         assembly = (evidence / "0.s").read_bytes()
@@ -531,7 +727,7 @@ class LinuxChecks(unittest.TestCase):
         parser_stack = (frame(b"stream_main") + frame(b"parse_one") +
                         24 * (frame(b"expression") + frame(b"atom")) +
                         frame(b"next") + frame(b"raw_next") + frame(b"trivia"))
-        self.assertEqual(parser_stack, 30400)
+        self.assertEqual(parser_stack, 30784)
 
         exact = hosted(exact_workspace, exact_nodes, exact_objects, exact_functions,
                        exact_assembly, exact_log)
@@ -767,19 +963,23 @@ class LinuxChecks(unittest.TestCase):
         local_fit = self.source(
             "local-fit.c",
             b"long program_main(void){long a=1;long b=2;long c=3;long d=4;"
-            b"long e=5;long f=6;long g=7;long h=8;return h;}")
+            b"long e=5;long f=6;long g=7;long h=8;"
+            b"long i=9;long j=10;long k=11;long l=12;"
+            b"long m=13;long n=14;long o=15;long p=16;return a+h+p;}")
         built = self.build(local_fit)
         self.assertEqual(built.returncode, 0, built.stderr.decode())
-        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000008\n"))
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000019\n"))
         saved = self.exe.read_bytes()
 
-        local_over_bytes = (
-            b"long program_main(void){long a=1;long b=2;long c=3;long d=4;"
-            b"long e=5;long f=6;long g=7;long h=8;long i=9;return i;}")
+        local_over_bytes = local_fit.read_bytes().replace(b"return", b"long q=17;return")
         refused = self.counted(local_over_bytes)
         self.assertNotEqual(refused.returncode, 0)
-        self.assertIn(b"byte %d - local limit\r\n" % local_over_bytes.index(b"i=9"),
+        self.assertIn(b"byte %d - local limit\r\n" % local_over_bytes.index(b"q=17"),
                       refused.stderr)
+        self.assertEqual(self.exe.read_bytes(), saved)
+
+        retried = self.build(local_fit)
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
         self.assertEqual(self.exe.read_bytes(), saved)
 
         bss_fit = self.source(
