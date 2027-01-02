@@ -24,6 +24,7 @@ from compiler_stack import (DEPTH, ENTRY, EXPRESSION, IMAGE, STACK_BYTES, TEXT_B
                             compiler_bound, fixed_bound, fixed_pair, nested_call, read_trace)
 import model
 import output_fixture
+import scanner_fixture
 import workspace
 from workspace_host import WorkspaceChecks
 
@@ -309,6 +310,37 @@ EFER=0000000000000d00
         image, log = self.invoke("ld", counted(obj, support_obj), 16384)
         self.assertEqual(log, b"linked\r\n")
         builder.seed.check_program(image, builder.seed.PORT.cpu, output_fixture.HERE)
+
+    def test_complete_scanner_fixture_passes_native_as_and_ld(self):
+        compiler = self.work / "scanner-cc"
+        cc = [builder.seed.PORT.cpu.compiler()[0], "-std=c23", "-Wall", "-Wextra",
+              "-Werror", "-O2"]
+        hosted = ["-DCC_HOSTED", "-DCC_HOST_SPACE=1048576", "-DCC_HOST_OUTPUT=524288",
+                  "-DCC_HOST_LOG=65536", "-DCC_HOST_FUNCTIONS=32",
+                  "-DCC_HOST_NODES=1024", "-DCC_HOST_DEPTH=24",
+                  "-DCC_HOST_OBJECTS=32"]
+        subprocess.run([*cc, *hosted, HERE / "cc.c",
+                        HERE.parent / "experiments/ld/bootstrap_host.c", "-o", compiler],
+                       check=True)
+        translated = subprocess.run([compiler, "524288", "65536"],
+                                    input=scanner_fixture.SOURCE, capture_output=True,
+                                    timeout=30, check=True)
+        self.assertTrue(translated.stdout.startswith(b".role program\n.text\n"))
+        self.assertIn(b"source=8673 assembly=65343 peak_nodes=626", translated.stderr)
+        scanner_object, _ = self.invoke("as", translated.stdout, 128 * 1024)
+
+        runtime = (b"#pragma megados role program\n"
+                   b"long stream_main(void);"
+                   b"long read_byte(void){return -1;}"
+                   b"long write_byte(long c){return 0;}"
+                   b"long write_log_byte(long c){return 0;}"
+                   b"long program_main(void){return stream_main();}")
+        support, _ = self.invoke("bootstrap", runtime, 4096)
+        support_object, _ = self.invoke("as", support, 4096)
+        self.assertEqual(fixed_bound(translated.stdout + support, 16384), 1376)
+        image, log = self.invoke("ld", counted(scanner_object, support_object), 96 * 1024)
+        self.assertEqual(log, b"linked\r\n")
+        builder.seed.check_program(image, builder.seed.PORT.cpu, scanner_fixture.HERE)
 
     def test_ir_reclaimed_for_each_function_and_bounded_within_one(self):
         expr = b" + ".join([b"1"]*10)

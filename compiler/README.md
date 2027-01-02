@@ -112,6 +112,50 @@ before the final LF, and repeats with the exact capacity. The successful
 retry must reproduce the complete assembly and start with clean compiler
 state.
 
+### Compile the production scanner on Linux
+
+[Buildchain #38](https://github.com/Mega-DOS/Buildchain/issues/38) extracts
+the exact `peek`, `trivia`, `letter`, `digit`, `decimal_digits`,
+`hexadecimal`, `next` and `word` bytes from the full
+[`tokens.inc`](full/tokens.inc). Production CC compiles those functions with
+a small counted-stream driver; Python checks records but does not translate or
+reimplement the scanner.
+
+```sh
+python3 -B -m unittest \
+  compiler.test_linux.LinuxChecks.test_production_scanner_tokens_locations_failures_and_retry
+```
+
+The hand-checked stream covers adjacent names, the maximum unsigned decimal,
+`<=`, `&&`, `>>`, `==`, `!=`, line and block comments, CRLF, lone CR, LF and a
+name ending exactly at end of input. Records contain exact token, physical
+start/end offsets, numeric value and scalar type. Separate frames reject
+overflow and an unterminated comment at the first byte, then scan a valid name
+with the same running scanner state.
+
+One reference translation measures 8,673 source bytes, 65,343 assembly bytes,
+74,016 shared bytes, 15 functions, 626 peak IR rows, 21 static objects and
+4,378 diagnostic bytes. GNU AS/LD build a 21,520-byte object and 26,688-byte
+Linux executable. The complete assembly also passes native AS and links against
+a separate stream-support object; its fixed-frame path is 1,376 bytes.
+
+The hosted full profile defaults to 1 MiB shared, 512 KiB assembly, 64 KiB
+diagnostics, 1,024 node rows and 32 object rows. The focused test repeats at
+the exact measured bounds (627 allocated node rows), refuses one fewer shared,
+node, object, output and log unit, retains the fitted executable, then retries
+byte-identically. The base profile remains exactly 72,519 source plus 413,938
+assembly bytes: 486,457 live, 21,447 free, with its reviewed identities and
+4,032-byte stack bound. A companion full-profile check fills all eight fixed
+local slots and exactly 786,432 BSS bytes, refuses the ninth slot and one extra
+BSS byte at their first diagnostics, retains the fitted images and retries
+byte-identically.
+
+The exact full composition currently stops self-compilation at byte 294 on the
+anonymous capacity `enum`. That is the first remaining parser construct for
+#41, not a scanner-specific exception. See the
+[profile decision and merge danger](profiles.md) before changing either
+composition.
+
 ### Inspect the build
 
 The driver prints a fresh sibling directory for each attempt. Clang builds
@@ -133,8 +177,9 @@ resolved GNU linker with the system startup objects and C library. Read
 `link.log` for that invocation.
 
 `report.json` records tool paths and versions, the commands and elapsed
-times in nanoseconds, every translation's compiler and input, and byte
-counts and SHA-256 identities for the sources and artifacts. Its `image`
+times in nanoseconds, every translation's compiler and input, its measured
+source, assembly, shared-workspace, peak-node, function and object charges,
+and byte counts and SHA-256 identities for the sources and artifacts. Its `image`
 identity describes the linked candidate. The driver refuses an output path
 that names an input source, including a symlink or hardlink alias. A successful
 command moves the candidate to `-o` with one rename on the destination
@@ -150,8 +195,8 @@ One Linux reference run used `/usr/bin/clang` (Clang 23.1.8) and
 `/usr/bin/as`, `/usr/bin/ld` and `/usr/bin/objcopy` (GNU binutils
 2.47.20260726). The 284-byte witness produced 757 bytes of raw assembly,
 a 1,040-byte assembler object, a 1,192-byte localized object and a
-13,016-byte ELF executable. Clang bootstrapped the 90,592-byte CC
-in 1.10 s. Translation took 1.3 ms, assembly 2.1 ms, the relocatable link
+13,016-byte ELF executable. Clang bootstrapped the 108,136-byte full-profile
+CC in 1.14 s. Translation took 1.3 ms, assembly 1.9 ms, the relocatable link
 2.1 ms, localization 1.5 ms, entry compilation 638 ms, final linking
 32 ms, publication under 1 ms and execution about 1 ms. The complete
 build took 2.00 s. The same host built the 13,392-byte FILTER executable
@@ -798,6 +843,17 @@ reproduced the earlier 21,763-byte compiler exactly. The
 own source and instruction identities. Keep the Core two-source control
 on its published compiler revision.
 
+That ordered stream is the independently bootstrappable base profile. The
+[full manifest](full/order) explicitly interleaves behavior-changing full
+modules with byte-identical shared base modules. `full_parts.py` checks its
+80,093-byte identity. [`cc.c`](cc.c) has one selection seam: its ordinary
+build includes `profile_base.h`, while `CC_HOSTED` includes `profile_full.h`
+and the bounded host adapters. `CC_FULL_GUEST` is named but deliberately
+unimplemented for Buildchain #43/#44. The profiles share headers, names,
+integer rules, enumerations, parameter rules and translation ownership; their
+paired IR, storage, control and AMD64 modules obey the contract in
+[`profiles.md`](profiles.md).
+
 | Part | Responsibility |
 | --- | --- |
 | [streams](parts/streams.inc) | Limits, shared state, diagnostics and byte output |
@@ -817,16 +873,14 @@ on its published compiler revision.
 | [functions](parts/functions.inc) | Call reports, exported labels and function frames |
 | [translate](parts/translate.inc) | Role request, translation loop and stream entry |
 
-The ordinary host entry is [cc.c](cc.c). It selects the parts with literal
-C includes in the same order. Compile it directly for routine host
-inspection; changing an included part is picked up by the next build without
-editing a size or digest manifest. The duplicated list in `cc.c` and
-[parts/order](parts/order) is deliberate. The host compiler follows literal
-includes, while the Stage 0 bridge needs an ordered byte-copy plan with no
-preprocessing. Keep the lists in the same order and review both when adding
-or moving a part. The public stream test
-([test_source_entry.py](test_source_entry.py)) verifies that an included
-part edit changes host compiler output; it does not compare the two lists.
+The ordinary host entry is [cc.c](cc.c). Its one conditional selects
+`profile_base.h` or `profile_full.h`; each profile lists literal C includes in
+manifest order. Compile it directly for routine base inspection. Linux defines
+`CC_HOSTED` and selects the full profile plus explicit capacities. The public
+stream test ([test_source_entry.py](test_source_entry.py)) checks both manifests,
+proves an included edit changes each build, rejects the unimplemented full
+guest seam, and requires byte-identical assembly and diagnostics for a shared
+language corpus.
 
 Build and exercise the ordinary entry without joining source parts:
 
