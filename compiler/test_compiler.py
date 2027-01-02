@@ -21,7 +21,8 @@ import ordinary
 import source_parts
 from external import CALLS, inspect_call, limits, reference_image, refusals
 from compiler_stack import (DEPTH, ENTRY, EXPRESSION, IMAGE, STACK_BYTES, TEXT_BYTES,
-                            compiler_bound, fixed_bound, fixed_pair, nested_call, read_trace)
+                            compiler_bound, fixed_bound, fixed_pair, nested_call, read_trace,
+                            runtime_symbol_address)
 import model
 import output_fixture
 import scanner_fixture
@@ -106,6 +107,20 @@ class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
         self.assertEqual(self.invoke("bootstrap", nested_call(DEPTH+1), 32768, 4096, 1),
                          (b"", b"byte 68 - nesting limit\r\n"))
         self.assertEqual(self.invoke("bootstrap", source, 32768), saved)
+
+    def test_compiler_runtime_expression_address_from_native_symbols(self):
+        assembly, _ = self.invoke("cc", self.source.read_bytes(), 448 * 1024)
+        marker = b"\n.globl expression\nexpression:\n"
+        marked = assembly.replace(b"\nexpression:\n", marker, 1)
+        self.assertEqual(marked.count(marker), 1)
+        plain_object, _ = self.invoke("as", assembly, 128 * 1024)
+        marked_object, _ = self.invoke("as", marked, 128 * 1024)
+        plain_image, _ = self.invoke("ld", plain_object, 96 * 1024)
+        marked_image, _ = self.invoke("ld", marked_object, 96 * 1024)
+        self.assertEqual(marked_image, plain_image)
+        self.assertEqual(runtime_symbol_address(marked_object, marked_image,
+                                                b"expression", b"program_main"),
+                         EXPRESSION)
 
     def test_compiler_stack_trace_needs_a_complete_user_run(self):
         def sample(pc, sp):

@@ -1162,8 +1162,12 @@ entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
 The 73,216-byte code section starts at 0x40001000. The first instruction
-of `expression` is at 0x4000DF68. The splice check uses a 32-byte frame
-and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
+of `expression` is at 0x4000D768. A host regression marks that label global
+only in a private assembly copy, reads its native COFF offset relative to
+`program_main`, and resolves `program_main` through the linked PE entry CALL
+and reviewed 12-byte stub. The marked and unmarked PE images must be identical.
+The splice check uses a 32-byte frame and finishes before recursive parsing.
+The `fits` leaf charges 48 bytes,
 including its return slot and saved RBP. Its calls from `put` and
 `compile_stream` leave the deepest path unchanged.
 

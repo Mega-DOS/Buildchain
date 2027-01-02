@@ -6,16 +6,108 @@ See README.md. Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 from functools import lru_cache
 from hashlib import sha256
 import re
+from struct import unpack_from
 
 DEPTH = 24
 ENTRY = 0x40001000
-EXPRESSION = 0x4000DF68
+EXPRESSION = 0x4000D768
 TEXT_BYTES = 73216
 STACK_BYTES = 4032
 # The two recursion guards, direct transfers and handwritten stream runtime
 # below are assumptions about these exact CC instructions. Review changes.
 ASSEMBLY = "f9d7dd053c51fea67373833b1297f4eeb4e22ae36070ffd734d1246b7d7b81b1"
 IMAGE = "b3e4d5efe6b18533cfa6597cf1a062d6131ac85d68914118608deea45d3d90ae"
+
+
+def _coff_text_symbols(image, wanted):
+    """Read selected global text offsets from one native AMD64 COFF object."""
+    if len(image) < 20:
+        raise ValueError("Incomplete native COFF")
+    machine, sections, _, table, count, optional, _ = unpack_from("<HHIIIHH", image)
+    if machine != 0x8664 or not sections or optional:
+        raise ValueError("Unexpected native COFF header")
+    section_end = 20 + sections * 40
+    symbol_end = table + count * 18
+    if section_end > len(image) or table < section_end or symbol_end + 4 > len(image):
+        raise ValueError("Native COFF symbol bounds")
+    text = 0
+    for i in range(sections):
+        row = 20 + i * 40
+        if image[row:row+8].rstrip(b"\0") == b".text":
+            if text:
+                raise ValueError("Repeated native COFF text")
+            text = i + 1
+    strings, = unpack_from("<I", image, symbol_end)
+    if not text or strings < 4 or symbol_end + strings > len(image):
+        raise ValueError("Native COFF string bounds")
+
+    found = {}
+    i = 0
+    while i < count:
+        row = table + i * 18
+        raw = image[row:row+8]
+        if raw[:4] == b"\0\0\0\0":
+            offset, = unpack_from("<I", raw, 4)
+            if offset < 4 or offset >= strings:
+                raise ValueError("Native COFF symbol name bounds")
+            end = image.find(b"\0", symbol_end + offset, symbol_end + strings)
+            if end < 0:
+                raise ValueError("Unterminated native COFF symbol")
+            name = image[symbol_end+offset:end]
+        else:
+            name = raw.rstrip(b"\0")
+        value, section, _, storage, auxiliaries = unpack_from("<IhHBB", image, row+8)
+        if name in wanted:
+            if name in found or section != text or storage != 2 or auxiliaries:
+                raise ValueError("Unexpected native COFF code symbol")
+            found[name] = value
+        i += auxiliaries + 1
+    if found.keys() != set(wanted):
+        raise ValueError("Missing native COFF code symbol")
+    return found
+
+
+def runtime_symbol_address(obj, image, target, entry):
+    """Map a marked COFF symbol through native LD's reviewed PE entry stub."""
+    symbols = _coff_text_symbols(obj, (target, entry))
+    if len(image) < 64 or image[:2] != b"MZ":
+        raise ValueError("Unexpected linked PE")
+    pe, = unpack_from("<I", image, 60)
+    if pe + 24 > len(image) or image[pe:pe+4] != b"PE\0\0":
+        raise ValueError("Unexpected linked PE header")
+    machine, sections, _, _, _, optional, _ = unpack_from("<HHIIIHH", image, pe+4)
+    opt = pe + 24
+    if machine != 0x8664 or optional < 32 or opt + optional > len(image):
+        raise ValueError("Unexpected linked PE target")
+    magic, = unpack_from("<H", image, opt)
+    entry_rva, = unpack_from("<I", image, opt+16)
+    image_base, = unpack_from("<Q", image, opt+24)
+    text = None
+    for i in range(sections):
+        row = opt + optional + i * 40
+        if row + 40 > len(image):
+            raise ValueError("Linked PE section bounds")
+        if image[row:row+8].rstrip(b"\0") == b".text":
+            if text is not None:
+                raise ValueError("Repeated linked PE text")
+            virtual_size, virtual, raw_size, raw = unpack_from("<IIII", image, row+8)
+            text = (virtual_size, virtual, raw_size, raw)
+    if magic != 0x20b or text is None:
+        raise ValueError("Missing linked PE text")
+    virtual_size, virtual, raw_size, raw = text
+    if not virtual <= entry_rva < virtual + virtual_size:
+        raise ValueError("Linked PE entry outside text")
+    at = raw + entry_rva - virtual
+    stub = b"\xcd\x80\x0f\x0b\xcc\xcc\xcc"
+    if at + 12 > len(image) or at + 12 > raw + raw_size or image[at] != 0xe8 or \
+            image[at+5:at+12] != stub:
+        raise ValueError("Unexpected linked PE entry stub")
+    displacement, = unpack_from("<i", image, at+1)
+    entry_address = image_base + entry_rva + 5 + displacement
+    object_base = entry_address - symbols[entry]
+    if object_base != image_base + virtual + 12:
+        raise ValueError("Linked PE object placement disagrees with entry CALL")
+    return entry_address + symbols[target] - symbols[entry]
 
 
 def nested_call(levels):
