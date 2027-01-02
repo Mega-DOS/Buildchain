@@ -1,0 +1,89 @@
+"""Build an AMD64 Linux program from the production compiler's byte streams.
+
+Mega-DOS contributors and OpenAI Codex. MIT, see ../LICENSE.
+"""
+import argparse
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+HERE = Path(__file__).resolve().parent
+ADAPTER = HERE.parent / "experiments/ld/bootstrap_host.c"
+CFLAGS = ("-std=c23", "-Wall", "-Wextra", "-Werror", "-O2")
+
+
+def tool(name):
+    path = shutil.which(name)
+    if path is None:
+        raise ValueError(f"tool not found: {name}")
+    return Path(path).absolute()
+
+
+def command(args, output, diagnostics, source=None):
+    result = subprocess.run(args, input=source, capture_output=True)
+    output.write_bytes(result.stdout)
+    diagnostics.write_bytes(result.stderr)
+    if result.returncode:
+        sys.stderr.buffer.write(result.stderr)
+        raise ValueError(f"{Path(args[0]).name} exited with status {result.returncode}")
+    return result.stdout
+
+
+def elf_assembly(raw):
+    # Preserve CC instructions and labels. GNU as needs ELF section metadata.
+    raw = raw.removeprefix(b".role program\n")
+    raw = raw.replace(b"\n.bss\n", b"\n.bss\n.balign 8\n")
+    return raw + b'.section .note.GNU-stack,"",@progbits\n'
+
+
+def build(args, work):
+    clang = tool(args.clang)
+    assembler = tool("as")
+    linker = tool("ld")
+    compiler = work / "CC"
+    command([clang, *CFLAGS, HERE / "cc.c", ADAPTER, "-o", compiler],
+            work / "bootstrap.out", work / "bootstrap.log")
+
+    raw = command([compiler, "32768", "4096"], work / "0.s", work / "0.cc.log",
+                  args.source.read_bytes())
+    adapted = work / "0.elf.s"
+    adapted.write_bytes(elf_assembly(raw))
+    obj = work / "0.o"
+    command([assembler, "--64", "-o", obj, adapted], work / "0.as.out", work / "0.as.log")
+
+    runtime = work / "runtime.o"
+    command([clang, *CFLAGS, "-c", HERE / "linux_runtime.c", "-o", runtime],
+            work / "runtime.out", work / "runtime.log")
+    image = work / "image"
+    command([clang, f"--ld-path={linker}", "-v", "-no-pie", "-Wl,-z,noexecstack",
+             "-o", image, obj, runtime], work / "link.out", work / "link.log")
+    os.replace(image, args.output)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("-o", "--output", type=Path, required=True)
+    parser.add_argument("--clang", default=os.environ.get("CLANG", "clang"))
+    parser.add_argument("source", type=Path)
+    args = parser.parse_args()
+
+    try:
+        if platform.system() != "Linux" or platform.machine() != "x86_64":
+            raise ValueError("AMD64 Linux is required")
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix=f".{args.output.name}.", dir=args.output.parent))
+        print(work, flush=True)
+        build(args, work)
+    except (OSError, ValueError) as exc:
+        print(f"linux.py: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

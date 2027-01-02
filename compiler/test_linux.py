@@ -1,0 +1,41 @@
+"""Run native AMD64 Linux programs through production CC.
+
+Mega-DOS contributors and OpenAI Codex. MIT, see ../LICENSE.
+"""
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+HERE = Path(__file__).resolve().parent
+
+
+class LinuxChecks(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.work = Path(workspace.name)
+        self.exe = self.work / "program"
+
+    def build(self, *sources, options=()):
+        return subprocess.run([sys.executable, "-B", HERE / "linux.py", "-o", self.exe,
+                               *options, *sources], capture_output=True, timeout=60)
+
+    def run_program(self, data=b""):
+        with tempfile.TemporaryFile() as result:
+            fd = result.fileno()
+            run = subprocess.run([self.exe, str(fd)], pass_fds=(fd,), input=data,
+                                 capture_output=True, timeout=10)
+            result.seek(0)
+            return run.returncode, run.stdout, run.stderr, result.read()
+
+    def test_witness_keeps_the_high_word_of_the_result(self):
+        built = self.build(HERE / "witness.c")
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000001\n"))
+
+
+if __name__ == "__main__":
+    unittest.main()
