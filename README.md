@@ -21,6 +21,19 @@ It handles a small part of C23. It cannot yet compile its own source.
 | [Rebuild LD from source](experiments/ld/README.md#rebuild-ld) | Drive the complete replacement source through seed CC, AS and LD. |
 | [Build the first compiler](#build-the-first-experiment) | Cross-build the original arithmetic experiment and run its host tests. |
 
+From Buildchain, `make compiler-host` builds the ordinary host compiler
+directly from `compiler/cc.c` and `experiments/ld/bootstrap_host.c`.
+`make test-compiler-entry` checks that the public host stream observes an
+edit to an included part. These commands do not join the parts or consult
+the Stage 0 digest. Use `make test-compiler MD_CORE=../Core-cc65` for the
+full bridge and migration qualification, including the pinned Stage 0 build.
+
+```sh
+make compiler-host test-compiler-entry
+CLANG=/path/to/clang make compiler-host test-compiler-entry
+make test-compiler MD_CORE=../Core-cc65
+```
+
 ## How a guest build works
 
 The host builds three ordinary programs called **seeds**. Upload them to

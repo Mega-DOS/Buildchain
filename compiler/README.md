@@ -573,10 +573,27 @@ editing a size or digest manifest. The duplicated list in `cc.c` and
 includes, while the Stage 0 bridge needs an ordered byte-copy plan with no
 preprocessing. Keep the lists in the same order and review both when adding
 or moving a part. The public stream test
-([test_source_entry.py](test_source_entry.py)) checks this with a private
-copy of the compiler tree.
+([test_source_entry.py](test_source_entry.py)) verifies that an included
+part edit changes host compiler output; it does not compare the two lists.
 
-Stage 0 and Q35 still need one self-contained source stream. Run
+Build and exercise the ordinary entry without joining source parts:
+
+```sh
+make compiler-host
+.build/compiler-host/CC 32768 4096 < compiler/witness.c > .build/compiler-host/witness.s 2> .build/compiler-host/witness.log
+make test-compiler-entry
+CLANG=/path/to/clang make compiler-host test-compiler-entry
+```
+
+`compiler-host` uses `CLANG` (default `clang`) with C23, warnings as errors
+and optimization enabled. Each part edit is included by the next direct
+build. The focused test builds from a private copy and confirms the changed
+output.
+
+Stage 0 and Q35 still need one self-contained source stream. The focused
+entry commands above are for routine host inspection and part-edit checks.
+Run `make test-compiler MD_CORE=../Core-cc65` for the full bridge and
+migration qualification, including the pinned Stage 0 build. Run
 `make compiler-source` to inspect `.build/compiler/cc.c`. The narrowly scoped
 [compatibility bridge](source_parts.py) checks the release inputs, writes a
 temporary file, reads it back and replaces the previous output only on
