@@ -9,12 +9,12 @@ import re
 
 DEPTH = 24
 ENTRY = 0x40001000
-EXPRESSION = 0x4000BE95
-TEXT_BYTES = 62635
+EXPRESSION = 0x4000E5AE
+TEXT_BYTES = 72791
 # The two recursion guards, direct transfers and handwritten stream runtime
 # below are assumptions about these exact CC instructions. Review changes.
-ASSEMBLY = "9569a3e58df13462267eac18001bb3dbb48388a0badc73ba4a244fc61c1cf64f"
-IMAGE = "98eeacd703d73d4be55d095b63cd8bbf812ac3c102e3063d6a776280c3c92d0c"
+ASSEMBLY = "8ef0dc5a092fabba17f2af16cdb9f88cfb4727bb222cf3651f9d0e996370a76c"
+IMAGE = "2ea052a328d00cf17e8c0252542397ed130dcbd2f2522ac4f78e81d1d3c13ef5"
 
 
 def nested_call(levels):

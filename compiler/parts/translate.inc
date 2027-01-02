@@ -25,7 +25,6 @@ static void translate(void) {
     object_role();
     next();
     emit(".text\n");
-    // Only switch files between complete top-level declarations.
     while (!error && (token != END || file_row)) {
         if (token == END) {
             resume_file();
@@ -70,6 +69,13 @@ static void release_translation(void) {
     line_head = 0;
     headers = 0;
     visits = 0;
+    macros = 0;
+    expansions = 0;
+    conditions = 0;
+    replacement_found = 0;
+    replacement_macro = 0;
+    replacement_index = 0;
+    replacement_expanding = false;
     aliases = 0;
     tags = 0;
     fields = 0;

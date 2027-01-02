@@ -92,57 +92,15 @@ static void index_headers(void) {
     }
 }
 
-static void blanks(void) {
-    while (peek() == ' ' || peek() == 9) { pos += 1; }
-}
-
-static void directive_word(void) {
-    blanks();
-    unsigned at = pos;
-    while (letter(peek()) || digit(peek())) { pos += 1; }
-    if (pos - at > 31) fail(at, "identifier limit");
-    start = at;
-    token = NAME;
-}
-
-static void finish_line(void) {
-    blanks();
-    if (peek() == '/' && pos + 1 < limit && workspace[pos+1] == '/') {
-        while (pos < limit && peek() != 10 && peek() != 13) { pos += 1; }
-    }
-    if (pos < limit && peek() != 10 && peek() != 13) fail(pos, "extra directive text");
-}
-
-static void directive(void) {
-    unsigned mark = start;
-    if (!line_head) { fail(mark, "misplaced directive"); return; }
-    directive_word();
-    if (file_row && word("pragma")) {
-        directive_word();
-        if (!word("once")) fail(mark, "unsupported pragma");
-        finish_line();
-        if (!error) files[file_row+3] = 2;
-        return;
-    }
-    if (!word("include")) { fail(mark, "unsupported directive"); return; }
-    blanks();
-    unsigned close = peek() == '<' ? '>' : '"';
-    if (peek() != '<' && peek() != '"') { fail(pos, "expected header name"); return; }
-    pos += 1;
-    unsigned at = pos;
-    pos = path_end(at, limit);
-    if (error) return;
-    if (peek() != close) { fail(pos, "expected header delimiter"); return; }
-    unsigned size = pos - at;
-    pos += 1;
-    finish_line();
-    if (error) return;
+// Enter a syntactically complete include selected by the preprocessor.
+// The adapter behind source_header supplies either a framed or named file.
+static bool enter_header(unsigned at, unsigned size, unsigned mark) {
     unsigned row = source_header(at, size, mark);
-    if (error) return;
-    if (files[row+3] == 2) return;
-    if (files[row+3] == 1) { fail(mark, "recursive include"); return; }
+    if (error) return false;
+    if (files[row+3] == 2) return false;
+    if (files[row+3] == 1) { fail(mark, "recursive include"); return false; }
     // Bound repeated visits even in a branching, acyclic include graph.
-    if (visits == 32) { fail(mark, "include limit"); return; }
+    if (visits == 32) { fail(mark, "include limit"); return false; }
     visits += 1;
     files[row+3] = 1;
     files[row+4] = file_row;
@@ -152,6 +110,7 @@ static void directive(void) {
     pos = file_begin;
     limit = files[row+2];
     check_splices();
+    return !error;
 }
 
 static void resume_file(void) {
@@ -162,12 +121,24 @@ static void resume_file(void) {
     limit = files[file_row+2];
 }
 
+// Token lookahead can return from an included file before a later semantic
+// check reports an earlier byte. Recover the owning file from stable ranges.
+static unsigned source_row(unsigned at) {
+    if (at >= files[file_row+1] && at <= files[file_row+2]) return file_row;
+    for (unsigned i = 0; i <= headers; ++i) {
+        unsigned row = i * 6;
+        if (at >= files[row+1] && at < files[row+2]) return row;
+    }
+    return file_row;
+}
+
 static void location(void) {
-    if (!named_source() && file_row && bad >= file_begin && bad <= limit) {
+    unsigned row = source_row(bad);
+    if (!named_source() && row) {
         report("header ");
-        for (unsigned i = files[file_row]; i < file_begin - 1; ++i) put(workspace[i], true);
+        for (unsigned i = files[row]; i < files[row+1] - 1; ++i) put(workspace[i], true);
         report(" byte ");
-        decimal(bad - file_begin, true);
+        decimal(bad - files[row+1], true);
     } else {
         report("byte ");
         decimal(bad, true);

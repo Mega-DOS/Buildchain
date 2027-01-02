@@ -77,7 +77,9 @@ static void hexadecimal(void) {
     number_type = number > 2147483647 ? U32 : I32;
 }
 
-static void next(void) {
+// The preprocessor owns next(). This scanner returns one physical token
+// without interpreting directives or replacing object-like macros.
+static void raw_next(void) {
     token = END;
     if (error) return;
     trivia();
@@ -115,6 +117,8 @@ static void next(void) {
         else if ((c == '-' || c == '+') && c == peek()) fail(start, "unsupported operator");
     } else fail(start, "invalid byte");
 }
+
+static void next(void);
 
 static bool word(const char *s) {
     if (token != NAME) return false;

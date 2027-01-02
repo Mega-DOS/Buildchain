@@ -285,7 +285,7 @@ static void named_location(unsigned at) {
         first = failed_first;
         end = failed_first + failed_count;
     } else {
-        unsigned row = file_row;
+        unsigned row = source_row(at);
         unsigned index = row / FILE_WORDS;
         if (index < FILE_ROWS && opened[index].path) {
             path = opened[index].path;

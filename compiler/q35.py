@@ -235,5 +235,5 @@ def run(machine, disk, folder, images, inputs, record):
 if __name__ == "__main__":
     qualify("compiler", "Native C23 first program", STAGE0, {"apple": TOOLS},
             {"witness": ANSWER, "boundary": 511255, "arithmetic_cases": 81,
-             "external_calls": len(CALLS), "compiler_stack_bytes": 4032,
+             "external_calls": len(CALLS), "compiler_stack_bytes": 4080,
              "layout_helper_exit": 79}, sources, run)

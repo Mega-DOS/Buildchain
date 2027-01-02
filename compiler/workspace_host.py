@@ -22,6 +22,8 @@ class WorkspaceChecks:
                 (b"pos start token number number_type", 20),
                 (b"file_begin limit line_head file_row headers visits", 24),
                 (b"files", 432),
+                (b"preprocessor_state macros expansions conditions replacement_found "
+                 b"replacement_macro replacement_index replacement_expanding", 974),
                 (b"type_names aliases", 260),
                 (b"records tags fields constants objects bss_bytes", 3220),
                 (b"names spellings results params linkage", 2048),

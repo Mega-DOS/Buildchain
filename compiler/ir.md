@@ -308,13 +308,13 @@ address for the leaf, reaching 72 bytes including the wrapper. Its
 | CHARMAP through `tui_clear` plus test return | 4,138 | 802 | 36,020 | 21 | 492 | 48 |
 | `clear_grid` | 3,770 | 357 | 36,833 | 6 | 255 | 32 |
 
-NATIVE occupies sixteen code pages, two read-only pages, one initialized
+NATIVE occupies eighteen code pages, two read-only pages, one initialized
 writable page and fourteen zero-filled pages. The 40 KiB array starts
 28 bytes into BSS, so it touches eleven of those pages at exact fit.
 A launch record, four committed stack pages and one leaf table bring
-the launch to 39 physical pages. The guard and PE header have no frame.
+the launch to 41 physical pages. The guard and PE header have no frame.
 The [stack check](README.md#measure-the-compiler-stack) covers the
-compiler's own 4,032-byte bound. The generated programs reserve 16 KiB
+compiler's own 4,080-byte bound. The generated programs reserve 16 KiB
 each and use fixed call paths of 208 bytes for eight directories and
 240 bytes for twelve, including returns and saved frame pointers.
 

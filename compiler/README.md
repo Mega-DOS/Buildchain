@@ -347,14 +347,15 @@ header processing. Follow with zero to eight records, each a relative
 name, LF, original header bytes and `1E`. That separator cannot occur
 in ASCII source accepted here. [CC](parts/headers.inc) indexes the
 records before parsing and compares names when it encounters a directive.
-The sender supplies bytes in any order. It neither expands directives nor
-selects declarations. There is no guest filesystem lookup, directory
-grant, search path or installed standard library in this check.
+The sender supplies bytes in any order. The integrated preprocessor selects
+active declarations and expands its supported object-like macros. There is no
+guest filesystem lookup, directory grant, search path or installed standard
+library in this check.
 
 Both `#include "path"` and `#include <path>` use the same case-sensitive
 keys. Allow 1–63 letters, digits, underscores, dots, hyphens or slashes.
-Each component must be nonempty and cannot start with a dot. Require
-a directive on its own line between complete top-level declarations.
+Each component must be nonempty and cannot start with a dot. Require an
+include on its own line between complete top-level declarations.
 Spaces and tabs can separate the words and a trailing `//` comment
 is allowed. Reject duplicate keys, incomplete records, cycles and
 more than 32 header entries per translation. A header's `#pragma once`
@@ -367,8 +368,7 @@ Sixteen integer typedef names share the file scope with functions.
 The compiler reuses its existing integer types for aliases, prototypes,
 function definitions and initialized locals. Compatible typedefs can
 repeat. Conflicts and attempts to shadow a typedef fail. Other forms
-of typedef, macros, conditional inclusion, line splicing and general
-preprocessing remain open. A parsing error inside a header gives its
+of typedef and general preprocessing remain open. A parsing error inside a header gives its
 key and local byte. Framing and stream errors use the whole stream.
 The source total and reported external call sites count physical stream
 bytes, so adding headers never shifts a main-file position.
@@ -637,8 +637,9 @@ object for a counted link, start each source at byte zero with the exact
 line `#pragma megados role program`. Use one space between words and end
 the line with LF, CRLF or CR. The request counts toward the shared
 [source and assembly workspace](#compile-beyond-8-kib). The directive
-is private to this compiler experiment. No general preprocessing, role
-list or privileged role is supported.
+is private to this compiler experiment. No role list or privileged role is
+supported. An unframed counted stream retains this exact request path; named
+and header-framed sources use the preprocessing subset below.
 
 Save the [two arithmetic inputs](ordinary.py) separately. Here is `A.C`.
 
@@ -726,7 +727,8 @@ on its published compiler revision.
 | --- | --- |
 | [streams](parts/streams.inc) | Limits, shared state, diagnostics and byte output |
 | [tokens](parts/tokens.inc) | Physical source offsets, comments, numbers and names |
-| [headers](parts/headers.inc) | Supplied files, directive processing, saved positions and diagnostics |
+| [headers](parts/headers.inc) | Supplied files, saved positions and header diagnostics |
+| [preprocessor](parts/preprocessor.inc) | Active groups, directives and object-like macro replacement |
 | [names](parts/names.inc) | Signature storage, counted spellings, reserved words and lookup |
 | [integers](parts/integers.inc) | LP64 promotions, common type, type spelling and integer typedefs |
 | [nodes](parts/nodes.inc) | Function storage, typed operations, byte locations and conversions |
@@ -789,6 +791,39 @@ input retains its 4,096-byte staged log, byte and supplied-header diagnostic
 format. Named host invocations grant 8,192 log bytes so one legal `PATH_MAX`
 path plus the line and reason remains complete.
 
+### Select guarded declarations
+
+Named Linux input and header-framed counted input recognize object-like
+`#define` and `#undef`, plus nested `#ifdef`, `#ifndef`, `#else` and `#endif`.
+The preprocessor sits at the token-stream interface: callers receive active,
+expanded tokens while directive tokens and skipped bytes remain private.
+Directives and included-file ends still occur between complete top-level
+declarations; replacement applies wherever the parser asks for its next token.
+An inactive group never opens an include, changes a macro
+or diagnoses an otherwise unsupported directive. Conditional groups must
+close in the physical file that opened them.
+
+Names use token boundaries. Comments are trivia, and quoted or angle header
+names remain literal. Replacement lists are original source slices and are
+rescanned, so one object-like macro can name another. An expanding macro is
+disabled during its own rescan; at most 16 replacement lists may be active.
+Each translation can retain 64 distinct macro names and nest 16 conditional
+groups. Repeated guarded inclusion shares the translation's macro state.
+Active unsupported directives fail at their physical `#`; named diagnostics
+give the selected path and one-based line. `make test-compiler-preprocessor`
+builds two configurations through the ordinary Linux command, executes both
+answers independently, and checks nested failures, preserved output and retry.
+
+This is deliberately not a complete C23 preprocessor. Function-like and
+variadic macros, arguments, `#` and `##`, `defined`, `#if` expressions,
+`#elif`, predefined macros, macro-expanded include names, `_Pragma`, `#line`,
+`#error`, `#warning`, trigraphs, universal character names and line splicing
+remain unsupported. Identical active macro redefinitions are also refused;
+use `#undef` before a new definition. String and character literals remain a
+parser gap even though literal header spellings and skipped quoted text are
+kept out of macro replacement. Directives within a declaration or function
+definition are another remaining preprocessing gap.
+
 Stage 0 and Q35 still need one self-contained source stream. The focused
 entry commands above are for routine host inspection and part-edit checks.
 Run `make test-compiler MD_CORE=../Core-cc65` for the full bridge and
@@ -813,17 +848,17 @@ wc -c .build/compiler/stage0.c
 shasum -a 256 .build/compiler/stage0.c
 ```
 
-The Clang 23.1.8 reference result is 54,734 bytes with SHA-256
-`093d544222a9e4076213b7029854976180dc9ab6d2f3221927329cdcfb877ec3`.
+The Clang 23.1.8 reference result is 63,654 bytes with SHA-256
+`27fcd90887a601b611417f897ba6e24ca46b2dc55eb8b9cb599918786b18f658`.
 Whitespace can identify another host preprocessor without changing the
 compiler product; the report records the exact source identity. On Q35 the
 host uploads the completed stream once. The guest receives one 64 KiB
 page-rounded source buffer. This test does not run a guest preprocessor.
 
-Stage 0 uses 409,155 of 507,904 arena bytes for the reference source and 354,421
-assembly bytes. AS produces 84,991 bytes and LD produces a 69,120-byte
+Stage 0 uses 472,016 of 507,904 arena bytes for the reference source and 408,362
+assembly bytes. AS produces 98,049 bytes and LD produces a 79,872-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
-exact instruction stream. The static bound is 4,032 bytes.
+exact instruction stream. The static bound is 4,080 bytes.
 
 ### Qualify a deliberate source change
 
@@ -1033,7 +1068,7 @@ The interactive editor and background build remain a separate test.
 ## Measure the compiler stack
 
 The 48-byte measurement above belongs to the generated caller and its
-reference helper. **NATIVE itself has a 4,032-byte bound** on the deep input
+reference helper. **NATIVE itself has a 4,080-byte bound** on the deep input
 below. Its normal executable reserves and commits 16 KiB.
 
 ### Count the frames
@@ -1044,8 +1079,8 @@ saved frame pointer and the fixed allocation in each prologue. The stream
 entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
-The 62,635-byte code section starts at 0x40001000. The first instruction
-of `expression` is at 0x4000BE95. The splice check uses a 32-byte frame
+The 72,791-byte code section starts at 0x40001000. The first instruction
+of `expression` is at 0x4000E5AE. The splice check uses a 32-byte frame
 and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
 including its return slot and saved RBP. The counted reader and emitter
 check capacity before claiming a workspace byte.
@@ -1062,15 +1097,16 @@ step and accounting for that final refusal path.
 | Entry, `stream_main`, `compile_stream`, `translate`, `function` | 48 + 32 + 48 + 48 + 128 |
 | `statements` | 80 |
 | 24 pairs of `expression` and `atom` | 24 × (80 + 64) |
-| `lookup`, `same`, `span` and a character test | 48 + 64 + 48 + 32 |
-| **Total** | **4,032** |
+| `pair_literal`, `need`, `next`, `raw_next`, `hexadecimal`, `peek` | 48 + 32 + 48 + 32 + 48 + 32 |
+| **Total** | **4,080** |
 
 The argument conversion path from `atom` is also bounded by 192 bytes.
 `argument`, `convert`, `node` and `fail` cost 48 + 48 + 64 + 32.
 List construction starts only after conversion returns.
 For a compound literal, `pair_literal` costs 48 bytes. Its tag comparison
-costs another 144 through `same`, `span` and a character test. Its token
-path also costs 144 through `need`, `next`, `trivia` and `peek`.
+costs another 144 through `same`, `span` and a character test. Its longest
+token path costs 192 through `need`, `next`, `raw_next`, `hexadecimal` and
+`peek`.
 The innermost `layout_query` has the same 64-byte frame as `atom`.
 Its `find_tag` and `find_field` calls each cost 48 bytes, like `lookup`
 and `enumerator`. The address and field parsers each cost 64 bytes and
@@ -1114,15 +1150,15 @@ second exit or a change in the required call depths fails the check.
 
 ### Refuse one page short
 
-Two temporary copies of the same 69,120-byte compiler differ from the
+Two temporary copies of the same 79,872-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
-64 bytes beyond the static bound. This compiler needs 36 frames
+16 bytes beyond the static bound. This compiler needs 38 frames
 including the image, launch record, stack and leaf table. An 8 KiB request
-needs 37. The normal 16 KiB request needs 39.
+needs 39. The normal 16 KiB request needs 41.
 
 Suspend the smaller compiler, hold the remaining physical frames and abort
-it to return exactly 36 frames. The monitor must refuse the 37-frame launch
-without changing buffer or frame ownership. The 36-frame launch then uses
+it to return exactly 38 frames. The monitor must refuse the 39-frame launch
+without changing buffer or frame ownership. The 38-frame launch then uses
 the same input and destinations successfully. Release the held frames and
 retry both the refused compiler and the original NATIVE. Require identical
 assembly and diagnostics, unchanged input and saved output, and a second

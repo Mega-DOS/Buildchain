@@ -78,9 +78,9 @@ class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
         prologues = re.findall(rb"(?m)^(\w+):\n pushq %rbp\n movq %rsp, %rbp\n", assembly)
         framed = re.findall(rb"(?m)^(\w+):\n pushq %rbp\n movq %rsp, %rbp\n subq ", assembly)
         self.assertEqual(prologues, framed)
-        self.assertEqual(compiler_bound(assembly, 4032), 4032)
+        self.assertEqual(compiler_bound(assembly, 4080), 4080)
         with self.assertRaisesRegex(ValueError, "stack budget"):
-            compiler_bound(assembly, 4031)
+            compiler_bound(assembly, 4079)
         with self.assertRaisesRegex(ValueError, "review"):
             compiler_bound(assembly.replace(b"subq $16", b"subq $32", 1), 16384)
         source = nested_call(DEPTH)
@@ -96,9 +96,9 @@ class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
                     + f"RIP={pc:016x} RFL=0 CPL=3 II=0\nEFER=0000000000000d00\n".encode())
 
         entry, top = 0x40001000, 0x4001b000
-        start, deep, end = sample(entry, top), sample(entry+48, top-4032), sample(entry+5, top)
+        start, deep, end = sample(entry, top), sample(entry+48, top-4080), sample(entry+5, top)
         good = start+deep+end
-        self.assertEqual(read_trace(good, top, 4096)["observed_bytes"], 4032)
+        self.assertEqual(read_trace(good, top, 4096)["observed_bytes"], 4080)
         for bad in (b"", start+end, deep+end, start+deep, good[:-1], good+good, start+good,
                     start+sample(entry+TEXT_BYTES, top-8)+end, start+sample(entry+48, top-7)+end,
                     good.replace(b"RAX=0", b"RAX=X"), start+deep+sample(entry+5, top-8),

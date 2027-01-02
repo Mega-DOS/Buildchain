@@ -168,9 +168,9 @@ def compiler_stack(boot):
     row = boot.record["compiler_stack"] = dict(static_bytes=bound, reserve_bytes=reserve)
     output, log = observe(boot, folder, row, top, reserve, "fit", "SAVED")
     observe(boot, folder, row, top, reserve, "over", "BAD")
-    # On refusal, the last '(' reaches take, next, trivia and peek
-    # (32 + 32 + 48 + 32) below 384 + 24 * 144 bytes.
-    require(row["fit"]["observed_bytes"] == bound and row["over"]["observed_bytes"] == 3984,
+    # On refusal, the last '(' reaches take, next, raw_next, trivia and peek
+    # (32 + 48 + 32 + 48 + 32) below 384 + 24 * 144 bytes.
+    require(row["fit"]["observed_bytes"] == bound and row["over"]["observed_bytes"] == 4032,
             "Compiler RSP disagrees with reviewed bound")
     row["pressure"] = {}
     page_boundary(boot, folder, row["pressure"], image, output, log)

@@ -14,6 +14,7 @@ static void named_location(unsigned at);
 #endif
 #include "parts/tokens.inc"
 #include "parts/headers.inc"
+#include "parts/preprocessor.inc"
 #ifdef CC_NAMED_SOURCE
 #undef location
 static void location(void) { named_location(bad); }
