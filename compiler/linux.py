@@ -55,12 +55,12 @@ class Evidence:
         self.report = {"output": str(output), "tools": {}, "support_sources": {},
                        "translations": [], "stages": []}
 
-    def tool(self, key, name, version_prefix, environment=None):
+    def tool(self, key, name, version_prefix, environment=None, version_options=()):
         path = shutil.which(name)
         if path is None:
             raise ValueError(f"tool not found: {name}")
         path = Path(path).absolute()
-        version = self.command(f"identify {key}", [path, "--version"],
+        version = self.command(f"identify {key}", [path, *version_options, "--version"],
                                f"{key}.version", f"{key}.version.log", environment)
         if version_prefix not in version.partition(b"\n")[0]:
             raise ValueError(f"expected {version_prefix.decode()} from {path}")
@@ -145,7 +145,8 @@ def publish_image(image, destination):
 def build(args, evidence):
     work = evidence.work
     clang_environment = host.clang_environment()
-    clang = evidence.tool("clang", args.clang, b"clang version", clang_environment)
+    clang = evidence.tool("clang", args.clang, b"clang version", clang_environment,
+                          (host.NO_DEFAULT_CONFIG,))
     assembler = evidence.tool("as", "as", b"GNU assembler")
     linker = evidence.tool("ld", "ld", b"GNU ld")
     objcopy = evidence.tool("objcopy", "objcopy", b"GNU objcopy")

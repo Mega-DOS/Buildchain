@@ -5,6 +5,7 @@ Mega-DOS contributors and OpenAI Codex. MIT, see ../LICENSE.
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -514,6 +515,30 @@ class LinuxChecks(unittest.TestCase):
             capture_output=True, timeout=60)
         self.assertEqual(retried.returncode, 0, retried.stderr.decode())
 
+    def test_clang_version_probe_ignores_a_private_default_config(self):
+        clang = Path(shutil.which(os.environ.get("CLANG", "clang"))).resolve()
+        config = self.work / "clang-config"
+        config.mkdir()
+        triple = subprocess.check_output(
+            [clang, host.NO_DEFAULT_CONFIG, "-dumpmachine"],
+            env=host.clang_environment()).decode().strip()
+        (config / f"{triple}-clang.cfg").write_text("--definitely-invalid\n")
+        wrapper = self.work / "configured-clang"
+        wrapper.write_text(
+            f"#!/bin/sh\nexec {shlex.quote(str(clang))} "
+            f"--config-system-dir={shlex.quote(str(config))} \"$@\"\n")
+        wrapper.chmod(0o755)
+        hostile = subprocess.run([wrapper, "--version"], capture_output=True, timeout=10)
+        self.assertNotEqual(hostile.returncode, 0)
+        self.assertIn(b"--definitely-invalid", hostile.stderr)
+
+        built = self.build(HERE / "witness.c", options=("--clang", wrapper))
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        evidence = Path(built.stdout.decode().strip())
+        report = json.loads((evidence / "report.json").read_text())
+        identify = next(stage for stage in report["stages"] if stage["stage"] == "identify clang")
+        self.assertEqual(identify["argv"], [str(wrapper), host.NO_DEFAULT_CONFIG, "--version"])
+
     def test_link_separately_translated_caller_and_edited_helper(self):
         role = b"#pragma megados role program\n"
         caller = self.source("caller.c", role + b"long helper(long);\n"
@@ -761,6 +786,11 @@ class LinuxChecks(unittest.TestCase):
                              {"bytes": len(contents), "sha256": hashlib.sha256(contents).hexdigest()})
         self.assertEqual(set(report["tools"]), {"clang", "as", "ld", "objcopy"})
         stages = {stage["stage"]: stage for stage in report["stages"]}
+        self.assertEqual(stages["identify clang"]["argv"],
+                         [report["tools"]["clang"]["path"], host.NO_DEFAULT_CONFIG, "--version"])
+        for tool in ("as", "ld", "objcopy"):
+            self.assertEqual(stages[f"identify {tool}"]["argv"],
+                             [report["tools"][tool]["path"], "--version"])
         for stage in ("bootstrap", "runtime", "link"):
             self.assertEqual(stages[stage]["argv"][1], host.NO_DEFAULT_CONFIG)
         self.assertEqual(stages["translate 0"]["argv"],
