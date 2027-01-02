@@ -67,14 +67,26 @@ static void load_arguments(unsigned list, unsigned live) {
     }
 }
 
-static void member_address(unsigned id) {
-    emit(" movq ");
-    slot(arg[id]);
-    emit(", %rcx\n");
+static void lower(unsigned id, unsigned live);
+
+static void member_address(unsigned id, unsigned live) {
+    lower(arg[id], live);
     if (right[id]) {
         emit(" addq $");
         decimal(right[id], false);
-        emit(", %rcx\n");
+        emit(", %rax\n");
+    }
+    emit(" movq %rax, %rcx\n");
+}
+
+static void scale_index(unsigned scale) {
+    if (scale == 4) emit(" shlq $2, %rax\n");
+    else if (scale == 8) emit(" shlq $3, %rax\n");
+    else if (scale == 16) emit(" shlq $4, %rax\n");
+    else if (scale > 1) {
+        emit(" movq %rax, %rcx\n");
+        immediate(scale);
+        emit(" imulq %rcx, %rax\n");
     }
 }
 
@@ -111,15 +123,16 @@ static void lower(unsigned id, unsigned live) {
             emit(", %rax\n");
         }
     } else if (kind == '@') {
-        emit(" leaq ");
-        object_label(a);
-        emit("(%rip), %rcx\n");
-        if (t <= U32) emit(" movl (%rcx), %eax\n");
+        lower(a, live);
+        emit(" movq %rax, %rcx\n");
+        if (t <= U8) emit(" movzbq (%rcx), %rax\n");
+        else if (t <= U32) emit(" movl (%rcx), %eax\n");
         else emit(" movq (%rcx), %rax\n");
         canonical(t);
     } else if (kind == '>') {
-        member_address(id);
-        if (t <= U32) emit(" movl (%rcx), %eax\n");
+        member_address(id, live);
+        if (t <= U8) emit(" movzbq (%rcx), %rax\n");
+        else if (t <= U32) emit(" movl (%rcx), %eax\n");
         else emit(" movq (%rcx), %rax\n");
         canonical(t);
     } else if (kind == '!') {
@@ -136,10 +149,10 @@ static void lower(unsigned id, unsigned live) {
         slot(live+1);
         emit("\n");
         lower(b, live+1);
+        scale_index(other[id]);
         emit(" movq %rax, %rcx\n movq ");
         slot(live+1);
-        emit(", %rax\n addq %rcx, %rax\n movzbq (%rax), %rax\n");
-        canonical(t);
+        emit(", %rax\n addq %rcx, %rax\n");
     }
     else if (kind == CALL) {
         if (a) {
@@ -284,27 +297,28 @@ static void lower_statements(const struct function_ir *f) {
             emit("\n");
         } else if (op[i] == '.') {
             lower(arg[i], f->slots);
-            member_address(right[i]);
-            if (type[i] <= U32) emit(" movl %eax, (%rcx)\n");
+            emit(" movq %rax, ");
+            slot(f->slots+1);
+            emit("\n");
+            member_address(right[i], f->slots+1);
+            emit(" movq ");
+            slot(f->slots+1);
+            emit(", %rax\n");
+            if (type[i] <= U8) emit(" movb %al, (%rcx)\n");
+            else if (type[i] <= U32) emit(" movl %eax, (%rcx)\n");
             else emit(" movq %rax, (%rcx)\n");
         } else if (op[i] == ':') {
-            lower(arg[i], f->slots);
-            emit(" leaq ");
-            object_label(right[i]);
-            emit("(%rip), %rcx\n");
-            if (type[i] <= U32) emit(" movl %eax, (%rcx)\n");
-            else emit(" movq %rax, (%rcx)\n");
-        } else if (op[i] == ']') {
             lower(arg[i], f->slots);
             emit(" movq %rax, ");
             slot(f->slots+1);
             emit("\n");
             lower(right[i], f->slots+1);
-            emit(" movq %rax, %rcx\n leaq ");
-            object_label(other[i]);
-            emit("(%rip), %rax\n addq %rcx, %rax\n movq %rax, %rcx\n movq ");
+            emit(" movq %rax, %rcx\n movq ");
             slot(f->slots+1);
-            emit(", %rax\n movb %al, (%rcx)\n");
+            emit(", %rax\n");
+            if (type[i] <= U8) emit(" movb %al, (%rcx)\n");
+            else if (type[i] <= U32) emit(" movl %eax, (%rcx)\n");
+            else emit(" movq %rax, (%rcx)\n");
         } else if (op[i] == OP_IF) {
             lower(arg[i], f->slots);
             emit(" testq %rax, %rax\n je ");

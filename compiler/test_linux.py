@@ -5,17 +5,27 @@ Mega-DOS contributors and OpenAI Codex. MIT, see ../LICENSE.
 import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from struct import unpack_from
 
 if __package__:
+    from . import full_parts
+    from .expression_fixture import (EXTRACTED_COMPONENTS,
+                                     PARSER as EXPRESSION_PARSER,
+                                     SOURCE as EXPRESSION_SOURCE)
     from .output_fixture import INTERFACE, SOURCE
     from .scanner_fixture import SOURCE as SCANNER_SOURCE, SCANNER
 else:
+    import full_parts
+    from expression_fixture import (EXTRACTED_COMPONENTS,
+                                    PARSER as EXPRESSION_PARSER,
+                                    SOURCE as EXPRESSION_SOURCE)
     from output_fixture import INTERFACE, SOURCE
     from scanner_fixture import SOURCE as SCANNER_SOURCE, SCANNER
 
@@ -66,6 +76,276 @@ class LinuxChecks(unittest.TestCase):
         built = self.build(edited)
         self.assertEqual(built.returncode, 0, built.stderr.decode())
         self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000002\n"))
+
+    def test_full_profile_anonymous_enums_accept_explicit_capacity_values(self):
+        source = self.source(
+            "anonymous-enum.c",
+            b"enum { SPACE = 3, OUTPUT, NODES = 9 }; enum { DEPTH = 2 };"
+            b"long program_main(void){return SPACE*1000+OUTPUT*100+NODES*10+DEPTH;}")
+        built = self.build(source)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000da4\n"))
+
+    def test_full_profile_self_source_frontier_is_pinned(self):
+        full_source = full_parts.source()
+        self.assertEqual(full_source.index(b"[29]"), 1882)
+        source = self.source("full-self.c", full_source)
+        refused = self.build(source)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"byte 1882 - unexpected token\r\n", refused.stderr)
+
+    def test_full_profile_forward_definitions_and_local_recursion(self):
+        source = self.source(
+            "forward-recursive.c",
+            b"static long descend(long); long later(long);"
+            b"long later(long value){return value+3;}"
+            b"long program_main(void){return later(descend(4));}"
+            b"static long descend(long value){return value?descend(value-1)+1:0;}")
+        built = self.build(source)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        evidence = Path(built.stdout.decode().strip())
+        assembly = (evidence / "0.s").read_bytes()
+        self.assertNotIn(b".extern descend\n", assembly)
+        self.assertNotIn(b".extern later\n", assembly)
+        self.assertEqual(assembly.count(b" call descend\n"), 2)
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000007\n"))
+
+        conflicting_bytes = b"static long wrong(long);long wrong(long x){return x;}"
+        conflicting = self.source("conflicting-forward.c", conflicting_bytes)
+        refused = self.build(conflicting)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"byte %d - conflicting linkage\r\n" %
+                      conflicting_bytes.index(b"wrong", conflicting_bytes.index(b"wrong") + 1),
+                      refused.stderr)
+
+        missing_bytes = (b"static long absent(long);"
+                         b"long program_main(void){return absent(1);}")
+        missing = self.source("missing-static.c", missing_bytes)
+        refused = self.build(missing)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"byte %d - undefined static function\r\n" %
+                      missing_bytes.index(b"absent"), refused.stderr)
+
+    def test_full_profile_record_pointer_and_typed_static_array_lvalues(self):
+        source = self.source(
+            "record-lvalues.c",
+            b"struct box{unsigned long value;unsigned mark;unsigned char flag;};"
+            b"static struct box boxes[2]={0};"
+            b"static unsigned long words[2]={0};"
+            b"static unsigned marks[2]={0};"
+            b"static unsigned char bytes[2]={0};"
+            b"static unsigned bump(unsigned value){return value+1;}"
+            b"long program_main(void){long a=0;long b=0;long c=0;long d=0;"
+            b"long e=0;long f=0;long g=0;struct box *box=&boxes[0];"
+            b"words[bump(0)]=bump(40);marks[bump(0)]=3;bytes[bump(0)]=2;"
+            b"box->value=words[bump(0)]+bytes[bump(0)];"
+            b"box->mark=marks[bump(0)];box->flag=bytes[bump(0)];"
+            b"boxes[bump(0)].value=bump(10);boxes[bump(0)].mark=4;"
+            b"boxes[bump(0)].flag=5;"
+            b"return box->value+box->mark+box->flag+boxes[bump(0)].value+"
+            b"boxes[bump(0)].mark+boxes[bump(0)].flag+a+b+c+d+e+f+g;}")
+        built = self.build(source)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000044\n"))
+        evidence = Path(built.stdout.decode().strip())
+        assembly = (evidence / "0.s").read_bytes()
+        self.assertGreaterEqual(assembly.count(b" shlq $3, %rax\n"), 2)
+        self.assertGreaterEqual(assembly.count(b" shlq $2, %rax\n"), 2)
+        self.assertGreaterEqual(assembly.count(b" shlq $4, %rax\n"), 6)
+        self.assertIn(b" movq %rax, (%rcx)\n", assembly)
+        self.assertIn(b" movl %eax, (%rcx)\n", assembly)
+        self.assertIn(b" movb %al, (%rcx)\n", assembly)
+
+        large = b"struct r0{unsigned long a,b,c,d;};"
+        for level in range(1, 13):
+            large += ("struct r%d{struct r%d a,b,c,d;}" % (level, level - 1)).encode()
+            large += b";"
+        large += (b"struct huge{unsigned long x;struct r12 a,b,c,d;};"
+                  b"static long probe(struct huge *p){return p[1].x;}"
+                  b"long program_main(void){return 0;}")
+        large_source = self.source("large-record-scale.c", large)
+        large_built = self.build(large_source)
+        self.assertEqual(large_built.returncode, 0, large_built.stderr.decode())
+        large_evidence = Path(large_built.stdout.decode().strip())
+        large_assembly = (large_evidence / "0.s").read_bytes()
+        self.assertIn(b" movq %rax, %rcx\n movq $-2147483640, %rax\n"
+                      b" movl %eax, %eax\n imulq %rcx, %rax\n", large_assembly)
+
+        invalid_bytes = (b"struct box{unsigned long value;};static struct box boxes[2]={0};"
+                         b"long program_main(void){boxes[2].value=1;return 0;}")
+        invalid = self.source("record-bound.c", invalid_bytes)
+        refused = self.build(invalid)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"byte %d - invalid array index\r\n" %
+                      invalid_bytes.index(b"2].value"), refused.stderr)
+        scalar_bytes = (b"static unsigned long words[2]={0};"
+                        b"long program_main(void){words[2]=1;return 0;}")
+        scalar = self.source("scalar-bound.c", scalar_bytes)
+        refused = self.build(scalar)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"byte %d - invalid array index\r\n" %
+                      scalar_bytes.index(b"2]=1"), refused.stderr)
+        rebuilt = self.build(source)
+        self.assertEqual(rebuilt.returncode, 0, rebuilt.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000044\n"))
+
+    def test_production_expression_parser_typed_ir_failures_bounds_and_retry(self):
+        component_hashes = {
+            "tokens": "afc3ac652cd0a43ab6d14c3cf9f48a5a95f183965241a7274c0677733d418a3d",
+            "integers": "7a6460559fb51b76f6d7262ef434904d71617b9e65fbf126a2c9a2b3d211f1af",
+            "nodes": "1411993ff6f94d2abf9222db7b7da902ec63d19d611b5c07ea2dfa6ddb50d3f5",
+            "records": "e40c36ded5c1a0adccb5d078d2c4b2c4a77314aa57796bcec2c43d2a03648080",
+            "locals": "f6a1246bfa72e79adef08937ce6e0c7ab71772414e0c3b542337b14ed78d892b",
+            "storage": "c7d37c801834fa0fdc3ab0883a0c077456753c4f635573e8c9a35496025b9442",
+            "enums": "b85f1206c55bddcc4878a58328a40f58b2198b03672e33ff1e1bc689bd2c1503",
+            "parameters": "419e18e5f0ccc83ce545b10cb3870a9da436d0378c8d3885b0cf1ed7a66fd256",
+            "parser": "7d12b3d60e894fd1f0dab72ac9cc44260264fc4d96d3898526e6ab5609c33800",
+        }
+        parser_file = (HERE / "full" / "parser.inc").read_bytes()
+        self.assertEqual(EXPRESSION_PARSER,
+                         parser_file[:parser_file.index(b"\nstatic void function")])
+        self.assertIn(EXPRESSION_PARSER, EXPRESSION_SOURCE)
+        self.assertEqual(set(EXTRACTED_COMPONENTS),
+                         {"tokens", "integers", "nodes", "records", "locals",
+                          "storage", "enums", "parameters", "parser"})
+        for component, exact_bytes in EXTRACTED_COMPONENTS.items():
+            with self.subTest(production_component=component):
+                self.assertTrue(exact_bytes)
+                self.assertEqual(hashlib.sha256(exact_bytes).hexdigest(),
+                                 component_hashes[component])
+                self.assertEqual(EXPRESSION_SOURCE.count(exact_bytes), 1)
+        source = self.source("expression.c", EXPRESSION_SOURCE)
+
+        def hosted(workspace=1048576, nodes=1024, objects=64, functions=64,
+                   assembly=524288, diagnostic=65536):
+            return ("--stream", "--workspace-limit", str(workspace),
+                    "--assembly-limit", str(assembly),
+                    "--diagnostic-limit", str(diagnostic),
+                    "--node-limit", str(nodes), "--object-limit", str(objects),
+                    "--function-limit", str(functions))
+
+        built = self.build(source, options=hosted())
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+
+        def frames(*expressions):
+            return b"".join(bytes((len(expression),)) + expression
+                            for expression in expressions)
+
+        def observations(data):
+            answer = []
+            offset = 0
+            while offset < len(data):
+                header = unpack_from("<4I", data, offset)
+                offset += 16
+                rows = [unpack_from("<6I", data, offset + i * 24)
+                        for i in range(header[0])]
+                offset += header[0] * 24
+                answer.append((header, rows))
+            self.assertEqual(offset, len(data))
+            return answer
+
+        original = b"flag ? twice(twice(words[1])) + box->value : 3u"
+        changed = original.replace(b"words[1]", b"words[0]")
+        status, output, diagnostic, result = self.run_program(frames(original, changed))
+        self.assertEqual((status, diagnostic, result),
+                         (0, b"", b"0000000000000000\n"))
+        parsed = observations(output)
+        expected = [
+            (6, 1, 0, 1, 0, 0), (38, 42, 19, 336, 0, 0),
+            (0, 7, 25, 1, 0, 0), (1, 10, 25, 3, 0, 0),
+            (91, 42, 19, 2, 4, 8), (64, 10, 19, 5, 0, 0),
+            (1, 8, 19, 6, 0, 0), (3, 8, 13, 7, 1, 0),
+            (3, 8, 7, 8, 1, 0), (6, 43, 32, 2, 0, 0),
+            (62, 10, 37, 10, 0, 0), (1, 10, 7, 9, 0, 0),
+            (43, 10, 30, 12, 11, 0), (0, 8, 45, 3, 0, 0),
+            (1, 10, 45, 14, 0, 0), (5, 10, 5, 1, 13, 15),
+        ]
+        self.assertEqual(parsed[0], ((16, 16, 10, 27), expected))
+        changed_rows = list(expected)
+        changed_rows[2] = (0, 7, 25, 0, 0, 0)
+        self.assertEqual(parsed[1], ((16, 16, 10, 23), changed_rows))
+        original_serialization = output[:16 + 16 * 24]
+
+        unknown = b"sizeof(struct missing)"
+        status, output, diagnostic, result = self.run_program(frames(unknown))
+        self.assertEqual((status, output, result), (0, b"", b"0000000000000000\n"))
+        self.assertEqual(diagnostic, (14).to_bytes(4, "little") + b"unknown tag\0")
+
+        string_failure = b'"x" + )'
+        status, output, diagnostic, result = self.run_program(frames(string_failure, original))
+        self.assertEqual((status, result), (0, b"0000000000000000\n"))
+        self.assertEqual(diagnostic,
+                         (6).to_bytes(4, "little") + b"expected identifier\0")
+        self.assertEqual(output, original_serialization)
+
+        malformed = b"1 + )"
+        fit = b"(" * 23 + b"1" + b")" * 23
+        over = b"(" * 24 + b"1" + b")" * 24
+        retry = b"flag ? 1u : 2u"
+        status, output, diagnostic, result = self.run_program(
+            frames(malformed, over, fit, retry))
+        self.assertEqual((status, result), (0, b"0000000000000000\n"))
+        self.assertEqual(diagnostic,
+                         (4).to_bytes(4, "little") + b"expected identifier\0" +
+                         (24).to_bytes(4, "little") + b"nesting limit\0")
+        retried = observations(output)
+        self.assertEqual(retried[0][0][3], 1)
+        self.assertEqual(retried[1][0][3], 1)
+
+        evidence = Path(built.stdout.decode().strip())
+        report = json.loads((evidence / "report.json").read_text())
+        requirements = report["translations"][0]["requirements"]
+        exact_workspace = requirements["workspace_bytes"]
+        exact_nodes = requirements["peak_nodes"] + 1
+        exact_objects = requirements["objects"]
+        exact_assembly = requirements["assembly_bytes"]
+        exact_log = (evidence / "0.cc.log").stat().st_size
+        self.assertEqual((requirements["source_bytes"], exact_workspace, exact_nodes,
+                          exact_objects, requirements["functions"]),
+                         (len(EXPRESSION_SOURCE), 264332, 749, 63, 60))
+        self.assertIn(b"function expression expression=unsigned frame=496 ",
+                      (evidence / "0.cc.log").read_bytes())
+        assembly = (evidence / "0.s").read_bytes()
+        def frame(name):
+            match = re.search(rb"(?m)^" + name +
+                              rb":\n pushq %rbp\n movq %rsp, %rbp\n subq \$(\d+), %rsp\n",
+                              assembly)
+            self.assertIsNotNone(match)
+            return 16 + int(match.group(1))
+        parser_stack = (frame(b"stream_main") + frame(b"parse_one") +
+                        24 * (frame(b"expression") + frame(b"atom")) +
+                        frame(b"next") + frame(b"trivia"))
+        self.assertEqual(parser_stack, 30352)
+
+        exact = hosted(exact_workspace, exact_nodes, exact_objects, 64,
+                       exact_assembly, exact_log)
+        fitted = self.build(source, options=exact)
+        self.assertEqual(fitted.returncode, 0, fitted.stderr.decode())
+        fitted_image = self.exe.read_bytes()
+        for label, options, why in (
+                ("workspace", hosted(exact_workspace - 1, exact_nodes, exact_objects, 64,
+                                     exact_assembly, exact_log), b"workspace full"),
+                ("nodes", hosted(exact_workspace, exact_nodes - 1, exact_objects, 64,
+                                 exact_assembly, exact_log), b"IR limit"),
+                ("objects", hosted(exact_workspace, exact_nodes, exact_objects - 1, 64,
+                                   exact_assembly, exact_log), b"object limit"),
+                ("functions", hosted(exact_workspace, exact_nodes, exact_objects, 63,
+                                     exact_assembly, exact_log), b"function limit"),
+                ("assembly", hosted(exact_workspace, exact_nodes, exact_objects, 64,
+                                    exact_assembly - 1, exact_log), b"output full")):
+            with self.subTest(capacity=label):
+                refused = self.build(source, options=options)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(why, refused.stderr)
+                self.assertEqual(self.exe.read_bytes(), fitted_image)
+
+        refused = self.build(source, options=hosted(
+            exact_workspace, exact_nodes, exact_objects, 64, exact_assembly, exact_log - 1))
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(self.exe.read_bytes(), fitted_image)
+        rebuilt = self.build(source, options=exact)
+        self.assertEqual(rebuilt.returncode, 0, rebuilt.stderr.decode())
+        self.assertEqual(self.exe.read_bytes(), fitted_image)
 
     def test_production_scanner_tokens_locations_failures_and_retry(self):
         tokens = (HERE / "full" / "tokens.inc").read_bytes()

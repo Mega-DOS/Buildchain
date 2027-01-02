@@ -36,7 +36,8 @@ static void object_definition(unsigned base, unsigned at) {
         need(NUMBER);
         need(']');
     }
-    if (extent && base <= U64 && base != CHAR && base != I8 && base != U8)
+    if (extent && base <= U64 && base != CHAR && base != I8 && base != U8 &&
+        base != U32 && base != U64)
         fail(at, "unsupported static array");
     if (!extent && base <= U16) fail(at, "unsupported static scalar");
     bool initialized = take('=');
@@ -97,10 +98,16 @@ static unsigned address_node(unsigned slot, unsigned offset, unsigned at) {
     return id;
 }
 
-static unsigned load_object(unsigned slot, unsigned at) {
-    unsigned id = node('@', object_value(slot, 1), at);
-    if (id) arg[id] = slot;
+static unsigned load_address(unsigned ptr, unsigned at) {
+    unsigned pointer = type[ptr];
+    unsigned base = pointer >= 96 ? pointer - 96 : pointer >= 32 ? pointer - 32 : NONE;
+    unsigned id = node('@', base, at);
+    if (id) arg[id] = ptr;
     return id;
+}
+
+static unsigned load_object(unsigned slot, unsigned at) {
+    return load_address(address_node(slot, 0, at), at);
 }
 
 static void store_object(unsigned slot, unsigned value, unsigned at) {
@@ -108,24 +115,49 @@ static void store_object(unsigned slot, unsigned value, unsigned at) {
     unsigned id = node(':', object_value(slot, 1), at);
     if (id) {
         arg[id] = value;
-        right[id] = slot;
+        right[id] = address_node(slot, 0, at);
     }
 }
+
+static unsigned indexed_node(unsigned ptr, unsigned index, unsigned extent, unsigned at);
 
 static void store_object_element(unsigned slot, unsigned index, unsigned value) {
     unsigned at = origin[index];
     unsigned t = object_value(slot, 1);
     if (!object_value(slot, 2)) fail(at, "expected array");
-    if (t != CHAR && t != U8 && t != I8) fail(at, "unsupported array store");
-    if (type[index] > U64) fail(origin[index], "pointer used as index");
-    index = convert(index, U64);
+    if (t != CHAR && t != U8 && t != I8 && t != U32 && t != U64)
+        fail(at, "unsupported array store");
+    unsigned address = address_node(slot, 0, at);
+    address = indexed_node(address, index, object_value(slot, 2), at);
     value = convert(value, t);
-    unsigned id = node(']', t, at);
+    unsigned id = node(':', t, at);
     if (id) {
         arg[id] = value;
-        right[id] = index;
-        other[id] = slot;
+        right[id] = address;
     }
+}
+
+// One typed address row owns base, dynamic index and byte scale. Record
+// elements remain addresses for a following member or load operation.
+// Constant object indexes are checked here.
+static unsigned indexed_node(unsigned ptr, unsigned index, unsigned extent, unsigned at) {
+    unsigned base = type[ptr] >= 96 ? type[ptr] - 96 : type[ptr] >= 32 ? type[ptr] - 32 : NONE;
+    bool record = base > U64 && base < 32;
+    if (!record && base != CHAR && base != I8 && base != U8 && base != U32 && base != U64)
+        fail(at, "unsupported array pointer");
+    if (type[index] > U64) fail(origin[index], "pointer used as index");
+    if (extent && op[index] == LITERAL && arg[index] >= extent)
+        fail(origin[index], "invalid array index");
+    index = convert(index, U64);
+    unsigned scale = record ? records[(base-U64-1)*5+3]
+                     : base == U64 ? 8 : base == U32 ? 4 : 1;
+    unsigned id = node('[', type[ptr], at);
+    if (id) {
+        arg[id] = ptr;
+        right[id] = index;
+        other[id] = scale;
+    }
+    return id;
 }
 
 // Address a scalar or a checked, constant array element. &array
@@ -157,7 +189,7 @@ static unsigned address_of(void) {
 static unsigned member_node(unsigned ptr, unsigned slot) {
     unsigned id = node('>', records[slot+2] & 63, start);
     if (id) {
-        arg[id] = arg[ptr];
+        arg[id] = ptr;
         right[id] = records[slot+1];
     }
     return id;
@@ -166,18 +198,19 @@ static unsigned member_node(unsigned ptr, unsigned slot) {
 // One direct integer field through a typed record pointer parameter.
 // Resolve the slot, offset and width before emission.
 static unsigned member(unsigned ptr, bool writing) {
-    unsigned t = type[ptr] & 63;
-    if (op[ptr] != PARAM || t <= U64 + 32) {
+    unsigned pointer = type[ptr];
+    unsigned t = pointer >= 96 ? pointer - 96 : pointer >= 32 ? pointer - 32 : NONE;
+    if (t <= U64 || t >= 32) {
         fail(start, "expected record pointer");
         return 0;
     }
     next();
-    unsigned slot = find_field((t - U64 - 33) * 5, start);
+    unsigned slot = find_field((t - U64 - 1) * 5, start);
     if (!slot) fail(start, "unknown field");
     if (error) return 0;
     if (writing && (type[ptr] >= 96 || records[slot+2] >= 64)) fail(start, "const field");
     t = records[slot+2] & 63;
-    if (t < I32 || t > U64) fail(start, "unsupported field type");
+    if (t > U64 || (t > U8 && t < I32)) fail(start, "unsupported field type");
     if (records[slot+1] > 2147483647) fail(start, "field offset limit");
     unsigned id = member_node(ptr, slot);
     need(NAME);

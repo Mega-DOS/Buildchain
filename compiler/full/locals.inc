@@ -17,6 +17,7 @@ static void leave_scope(void) {
     if (!scope_depth) return;
     scope_depth = scope_depth - 1;
     keep = scope_base[scope_depth];
+    active_slots = scope_slots[scope_depth];
     end = f->locals;
     f->locals = keep;
     i = keep + 1;
@@ -39,18 +40,19 @@ static unsigned declare_local(unsigned t, unsigned at, unsigned size) {
     struct function_ir *f = &body[0];
     if (local_index(at)) fail(at, "duplicate local");
     unsigned cells = size ? size : 1;
-    if (cells > 8 - f->slots) fail(at, "local limit");
+    if (cells > 8 - active_slots) fail(at, "local limit");
     if (error) return 0;
     unsigned index = f->locals + 1;
     f->locals = index;
     local_names[index] = at;
     width[index] = size;
-    base_slot[index] = f->slots + 1;
+    base_slot[index] = active_slots + 1;
     for (unsigned i = 0; i < cells; ++i) {
-        f->slots = f->slots + 1;
-        cell_type[f->slots] = t;
-        ready[f->slots] = 0;
+        active_slots += 1;
+        cell_type[active_slots] = t;
+        ready[active_slots] = 0;
     }
+    if (active_slots > f->slots) f->slots = active_slots;
     return base_slot[index];
 }
 

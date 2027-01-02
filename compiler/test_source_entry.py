@@ -48,8 +48,6 @@ class SourceEntry(unittest.TestCase):
                     build(options)
                     original = invoke()
                     part = compiler_root / profile / "translate.inc"
-                    if profile == "full":
-                        part = compiler_root / "parts" / "translate.inc"
                     saved = part.read_bytes()
                     part.write_bytes(saved.replace(b".role program\\n",
                                                    b".role changed\\n", 1))

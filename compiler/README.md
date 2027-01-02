@@ -136,15 +136,15 @@ accepts and runs matching supplied-header inputs. Separate frames reject
 overflow and an unterminated comment at the first byte, then scan a valid name
 with the same running scanner state.
 
-One reference translation measures 8,774 source bytes, 66,036 assembly bytes,
-74,810 shared bytes, 15 functions, 626 peak IR rows, 21 static objects and
-4,462 diagnostic bytes. GNU AS/LD build a 21,720-byte object and 26,688-byte
+One reference translation measures 8,774 source bytes, 73,854 assembly bytes,
+82,628 shared bytes, 15 functions, 748 peak IR rows, 21 static objects and
+4,467 diagnostic bytes. GNU AS/LD build a 23,128-byte object and 26,688-byte
 Linux executable. The complete assembly also passes native AS and links against
-a separate stream-support object; its fixed-frame path is 1,392 bytes.
+a separate stream-support object; its fixed-frame path is 1,840 bytes.
 
 The hosted full profile defaults to 1 MiB shared, 512 KiB assembly, 64 KiB
 diagnostics, 1,024 node rows and 32 object rows. The focused test repeats at
-the exact measured bounds (627 allocated node rows), refuses one fewer shared,
+the exact measured bounds (749 allocated node rows), refuses one fewer shared,
 node, object, output and log unit, retains the fitted executable, then retries
 byte-identically. The base profile remains exactly 72,519 source plus 413,938
 assembly bytes: 486,457 live, 21,447 free, with its reviewed identities and
@@ -153,11 +153,62 @@ local slots and exactly 786,432 BSS bytes, refuses the ninth slot and one extra
 BSS byte at their first diagnostics, retains the fitted images and retries
 byte-identically.
 
-The exact full composition currently stops self-compilation at byte 294 on the
-anonymous capacity `enum`. That is the first remaining parser construct for
-#41, not a scanner-specific exception. See the
-[profile decision and merge danger](profiles.md) before changing either
-composition.
+Buildchain #39 moved the exact full composition through that anonymous capacity
+`enum`. Its next self-compilation frontier is byte 1,882, the `[` in the
+`char request[29]` record member. Record-array members and the following
+designated initializer remain future language work, not fixture exceptions.
+
+### Run the production expression parser on Linux
+
+[Buildchain #39](https://github.com/Mega-DOS/Buildchain/issues/39) extracts the
+exact production `atom`, precedence, operation and recursive `expression`
+functions without counting braces. It also identifies every exact scanner,
+node, record, local, storage, enum and parameter component included around the
+parser. A labeled fixture adapter supplies only the smaller namespace, known
+values and evaluator. Production CC scans the input and builds the typed rows;
+Python independently checks their order, types, physical origins and answer.
+
+```sh
+python3 -B -m unittest \
+  compiler.test_linux.LinuxChecks.test_production_expression_parser_typed_ir_failures_bounds_and_retry
+```
+
+The reference expression `flag ? twice(twice(words[1])) + box->value : 3u`
+produces 16 rows in source/dependency order: local, static address, literal,
+conversion, scaled address, load, conversion, two calls, record pointer,
+member load, conversion, addition, literal, conversion and selection. The
+result type is `unsigned long` and the result is 27. Changing only the array
+index from one to zero preserves the other rows and changes the answer to 23.
+The same process rejects an unknown layout tag and malformed expression at
+their physical bytes, resets a consumed string label, then reproduces the
+standalone serialization byte for byte. Twenty-three parenthesis levels fit;
+the twenty-fourth is rejected at byte 24 without contaminating the retry.
+
+The full compiler separately accepts a static declaration, calls through it,
+and resolves a later recursive definition without emitting `.extern`. It
+rejects conflicting linkage and a referenced static declaration with no
+definition. Typed address rows retain their base expression, converted index
+and byte scale. U8, U32 and U64 arrays and record fields use the same address
+path for loads and stores; dynamic call indexes, an eight-local caller, nested
+right-hand calls, neighboring records and the last-valid/first-invalid bounds
+are exercised. Values and addresses are spilled before a nested call, so no
+result depends on volatile RCX.
+
+One reference fixture measures 32,361 source bytes, 231,971 assembly bytes,
+264,332 shared bytes, 748 peak IR rows, 63 static objects, 60 emitted functions
+and 15,705 diagnostic bytes. It needs exactly 749 node rows, 63 object rows and
+64 signature rows; 748, 62 and 63 respectively are refused. The exact output,
+log and shared bounds are also checked one unit below, with the fitted image
+retained and a byte-identical retry. At the nesting limit the CC-generated
+fixed frames from `stream_main` through scanner trivia account for 30,352
+bytes. Raw assembly passes native AS and links with a separately translated
+stream-support object as well as passing GNU AS/LD on Linux.
+
+The deterministic full composition is now 84,686 bytes with SHA-256
+`9b057a3079b266558f80c75d0686ec34ab5aef59f0c498fe31f252e047cd6108`.
+The base composition and its source, assembly, arena and stack identities are
+unchanged. See the [profile decision and merge danger](profiles.md) before
+changing either composition.
 
 ### Inspect the build
 

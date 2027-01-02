@@ -12,8 +12,8 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 PARTS = HERE / "full"
 OUTPUT = HERE.parent / ".build/compiler/full.c"
-SIZE = 80162
-SHA256 = "29a3802ec69af2bad0e4ec1af7c1c53172ee5cac0793ba11746e6ad55c7e0d64"
+SIZE = 84686
+SHA256 = "9b057a3079b266558f80c75d0686ec34ab5aef59f0c498fe31f252e047cd6108"
 
 
 def read_part(path, limit):
