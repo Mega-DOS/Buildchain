@@ -193,11 +193,13 @@ def main():
         if platform.system() != "Linux" or platform.machine() != "x86_64":
             raise ValueError("AMD64 Linux is required")
         args.output = args.output.absolute()
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        # Resolve symlinks before ".." and keep the final name for publication checks.
+        args.output = args.output.parent.resolve(strict=True) / args.output.name
         if args.output.exists():
             for source in args.sources:
                 if args.output.samefile(source):
                     raise ValueError(f"output aliases input source: {source}")
-        args.output.parent.mkdir(parents=True, exist_ok=True)
         work = Path(tempfile.mkdtemp(prefix=f".{args.output.name}.", dir=args.output.parent))
         print(work, flush=True)
         evidence = Evidence(work, args.output)

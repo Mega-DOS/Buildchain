@@ -82,7 +82,7 @@ class LinuxChecks(unittest.TestCase):
 
     def test_reject_output_aliases_before_building(self):
         original = b"long program_main(void) { return 7; }\n"
-        for kind in ("same path", "symlink", "hardlink"):
+        for kind in ("same path", "symlink", "hardlink", "missing parents"):
             with self.subTest(kind=kind):
                 source = self.source("input.c", original)
                 output = self.work / kind
@@ -90,14 +90,38 @@ class LinuxChecks(unittest.TestCase):
                     output = source
                 elif kind == "symlink":
                     output.symlink_to(source)
-                else:
+                elif kind == "hardlink":
                     os.link(source, output)
+                else:
+                    output = self.work / "newdir" / "child" / ".." / ".." / source.name
+                    self.assertFalse(output.parent.exists())
                 refused = self.build(source, output=output)
+                self.assertEqual(source.read_bytes(), original)
                 self.assertNotEqual(refused.returncode, 0)
                 self.assertIn(b"output aliases input source", refused.stderr)
                 self.assertEqual(refused.stdout, b"")
-                self.assertEqual(source.read_bytes(), original)
+                self.assertEqual(list(self.work.glob(f".{output.name}.*")), [])
                 self.assertTrue(output.samefile(source))
+
+    def test_parent_symlink_and_dot_dot_share_one_destination(self):
+        actual_parent = self.work.resolve() / "other"
+        target = actual_parent / "sub"
+        target.mkdir(parents=True)
+        link = self.work / "link"
+        link.symlink_to(target, target_is_directory=True)
+        output = link / ".." / "program"
+        self.exe = actual_parent / "program"
+
+        built = self.build(HERE / "witness.c", output=output)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        evidence = Path(built.stdout.decode().strip())
+        self.assertEqual(evidence.parent, actual_parent)
+        report = json.loads((evidence / "report.json").read_text())
+        self.assertEqual(report["output"], str(self.exe))
+        self.assertEqual(report["stages"][-1]["destination"], str(self.exe))
+        self.assertTrue(output.samefile(self.exe))
+        self.assertFalse((self.work / "program").exists())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000001\n"))
 
     def test_publication_keeps_executable_permissions_and_clears_special_bits(self):
         source = self.source("new.c", b"long program_main(void) { return 7; }\n")
