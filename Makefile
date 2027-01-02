@@ -68,8 +68,7 @@ compiler-full-source:
 	$(PYTHON) -B compiler/full_parts.py
 
 compiler-host:
-	mkdir -p .build/compiler-host
-	$(CLANG) -std=c23 -Wall -Wextra -Werror -O2 compiler/cc.c experiments/ld/bootstrap_host.c -o .build/compiler-host/CC
+	$(PYTHON) -B compiler/host.py --clang "$(CLANG)" -o .build/compiler-host/CC
 
 test-compiler-entry: compiler-host
 	$(PYTHON) -B compiler/test_source_entry.py
@@ -78,12 +77,25 @@ test-compiler: test-compiler-entry
 	$(PYTHON) -B compiler/test_source_parts.py
 	$(PYTHON) -B compiler/test_compiler.py
 
-.PHONY: compiler-linux test-compiler-linux
+.PHONY: compiler-linux compiler-scale test-compiler-linux test-compiler-preprocessor test-compiler-scale test-compiler-full-preprocess
 compiler-linux:
 	$(PYTHON) -B compiler/linux.py --clang "$(CLANG)" -o .build/compiler-linux/witness compiler/witness.c
 
-test-compiler-linux:
+compiler-scale:
+	$(PYTHON) -B compiler/scale.py --clang "$(CLANG)" \
+		--output .build/compiler-scale/program .build/compiler-scale/sources
+
+test-compiler-scale:
+	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_scale.py
+
+test-compiler-linux: test-compiler-preprocessor test-compiler-scale test-compiler-full-preprocess
 	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_linux.py
+
+test-compiler-preprocessor:
+	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_preprocessor.py
+
+test-compiler-full-preprocess:
+	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_full_preprocess.py
 
 CORE ?= ../Core
 STAGE0 ?= ../Buildchain-reviewed

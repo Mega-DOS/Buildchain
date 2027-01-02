@@ -49,9 +49,10 @@ def function(name):
 
 STATE = TOKENS[:TOKENS.index(b"static unsigned peek")]
 SCANNER = STATE + b"".join(function(name) for name in (
-    b"peek", b"trivia", b"letter", b"digit", b"decimal_digits",
-    b"hexadecimal", b"next", b"word",
-))
+    b"peek", b"trivia", b"letter", b"digit", b"preprocessing_peek",
+    b"preprocessing_number", b"preprocessing_literal", b"preprocessing_pair",
+    b"preprocessing_punctuator", b"decimal_digits", b"hexadecimal", b"raw_next",
+)) + b"static void next(void) { raw_next(); }\n" + function(b"word")
 
 PRELUDE = b"""#pragma megados role program
 typedef unsigned char uint8_t;
@@ -101,7 +102,8 @@ static void reset_scanner(void) {
     TOKEN_NOT_EQUAL = 161; TOKEN_LOGICAL_AND = 166; TOKEN_LESS_EQUAL = 188;
     TOKEN_EQUAL = 189; TOKEN_GREATER_EQUAL = 190; TOKEN_LOGICAL_OR = 252;
     file_begin = 0; limit = length; line_head = 0; pos = 0; start = 0;
-    token = END; number = 0; number_type = NONE; error = 0; bad = 0;
+    token = END; number = 0; number_type = NONE; preprocessing_only = 0;
+    error = 0; bad = 0;
 }
 static void scan_one(unsigned count) {
     length = 0; error = 0; bad = 0;

@@ -9,7 +9,7 @@ static void put(unsigned c, bool log) {
         if (used >= OUTPUT) fail(length, "assembly limit");
         else if (!fits(length, used + 1)) fail(length, "workspace full");
         else {
-            workspace[length+used] = c;
+            workspace[SPACE - 1 - used] = c;
             used += 1;
         }
     }

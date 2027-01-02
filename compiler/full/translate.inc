@@ -17,7 +17,8 @@ static void object_role(void) {
 static void translate(void) {
     struct translation *u = &unit[0];
     struct function_ir *f = &body[0];
-    index_headers();
+    if (named_source()) limit = files[2];
+    else index_headers();
     if (error) return;
     check_splices();
     if (error) return;
@@ -29,7 +30,7 @@ static void translate(void) {
         if (token == END) {
             resume_file();
             next();
-        } else if (token == '#' && files[2] < length) {
+        } else if (token == '#' && (named_source() || files[2] < length)) {
             directive();
             next();
         } else if (accept("typedef")) {
@@ -55,6 +56,43 @@ static void translate(void) {
     }
 }
 
+// Emit one normalized separator between preprocessing tokens. Each token's
+// original bytes still come from the active root, include or macro slice.
+#ifdef CC_HOSTED
+static void preprocess_translation(void) {
+    if (named_source()) limit = files[2];
+    else index_headers();
+    if (error) return;
+    check_splices();
+    if (error) return;
+    preprocessing_only = true;
+    next();
+    bool first = true;
+    while (!error && (token != END || file_row)) {
+        if (token == END) {
+            resume_file();
+            next();
+        } else if (token == '#' && (named_source() || files[2] < length)) {
+            directive();
+            next();
+        } else {
+            if (!first) put(' ', false);
+            for (unsigned i = start; i < pos; ++i) put(workspace[i], false);
+            first = false;
+            next();
+        }
+    }
+    if (!error) {
+        put(10, false);
+        report("source=");
+        decimal(length, true);
+        report(" assembly=");
+        decimal(used, true);
+        report(" peak_nodes=0\r\ncompiled\r\n");
+    }
+}
+#endif
+
 // Only the live prefixes of the source, signatures, IR and staged
 // streams are readable. No release depends on the monitor reloading BSS.
 static void release_translation(void) {
@@ -69,12 +107,20 @@ static void release_translation(void) {
     u->exports = 0;
     u->labels = 0;
     u->peak = 0;
+    files[0] = 0;
     file_row = 0;
     file_begin = 0;
     limit = 0;
     line_head = 0;
     headers = 0;
     visits = 0;
+    macros = 0;
+    expansions = 0;
+    conditions = 0;
+    replacement_found = 0;
+    replacement_macro = 0;
+    replacement_index = 0;
+    replacement_expanding = false;
     aliases = 0;
     tags = 0;
     fields = 0;
@@ -87,17 +133,17 @@ static void release_translation(void) {
     token = END;
     number = 0;
     number_type = NONE;
+    preprocessing_only = false;
     used = 0;
     logged = 0;
     error = nullptr;
     bad = 0;
 }
 
-static long compile_stream(void) {
-    if (!have_input() || !have_output() || !have_log()) return 2;
+static void read_counted_source(void) {
     long c = read_byte();
     while (c >= 0 && !error) {
-        if (!c || c > 126 || (c < 32 && c != 30 && (c < 9 || c > 13))) fail(length, "invalid byte");
+        if (!source_byte(c)) fail(length, "invalid byte");
         else if (!fits(length, 1)) fail(length, "workspace full");
         else {
             workspace[length] = c;
@@ -106,10 +152,23 @@ static long compile_stream(void) {
         }
     }
     if (c < -1) fail(length, "read failed");
-    if (!error) translate();
+}
+
+static long compile_stream(void) {
+    if (!have_input() || !have_output() || !have_log()) return 2;
+    initialize_opcodes();
+    if (!named_source()) read_counted_source();
+    if (!error) {
+#ifdef CC_HOSTED
+        if (preprocessing_only) preprocess_translation();
+        else translate();
+#else
+        translate();
+#endif
+    }
     unsigned i = 0;
     while (!error && i < used) {
-        if (write_byte(workspace[length+i])) fail(length, "output full");
+        if (write_byte(assembly_byte(i))) fail(length, "output full");
         i += 1;
     }
     // A failed translation must not mix partial success records with

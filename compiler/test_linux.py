@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -15,7 +17,7 @@ from pathlib import Path
 from struct import unpack_from
 
 if __package__:
-    from . import full_parts
+    from . import full_parts, host
     from .expression_fixture import (EXTRACTED_COMPONENTS,
                                      PARSER as EXPRESSION_PARSER,
                                      SOURCE as EXPRESSION_SOURCE)
@@ -23,12 +25,13 @@ if __package__:
     from .scanner_fixture import SOURCE as SCANNER_SOURCE, SCANNER
 else:
     import full_parts
+    import host
     from expression_fixture import (EXTRACTED_COMPONENTS,
                                     PARSER as EXPRESSION_PARSER,
                                     SOURCE as EXPRESSION_SOURCE)
     from output_fixture import INTERFACE, SOURCE
     from scanner_fixture import SOURCE as SCANNER_SOURCE, SCANNER
-
+from shutil import copy2, copytree, which
 
 HERE = Path(__file__).resolve().parent
 
@@ -47,9 +50,10 @@ class LinuxChecks(unittest.TestCase):
         self.work = Path(workspace.name)
         self.exe = self.work / "program"
 
-    def build(self, *sources, options=(), output=None):
+    def build(self, *sources, options=(), output=None, cwd=None, environment=None):
         return subprocess.run([sys.executable, "-B", HERE / "linux.py", "-o", output or self.exe,
-                               *options, *sources], capture_output=True, timeout=60)
+                               *options, *sources], capture_output=True, timeout=60, cwd=cwd,
+                              env=environment)
 
     def run_program(self, data=b"", output=subprocess.PIPE, input_stream=None,
                     diagnostics=subprocess.PIPE):
@@ -65,6 +69,225 @@ class LinuxChecks(unittest.TestCase):
         path = self.work / name
         path.write_bytes(contents)
         return path
+
+    def compile_cc(self):
+        compiler = self.work / "CC"
+        if not compiler.exists():
+            subprocess.run(host.command(os.environ.get("CLANG", "clang"), compiler), check=True,
+                           env=host.clang_environment())
+        return compiler
+
+    def counted(self, source, assembly=32768, diagnostic=8192):
+        return subprocess.run(
+            [self.compile_cc(), str(assembly), str(diagnostic)], input=source,
+            capture_output=True, timeout=10)
+
+    def test_directive_after_multiline_comment_uses_its_physical_line(self):
+        header = self.source("x.h", b"long helper(void) { return 42; }\n")
+        for name, ending in (("lf", b"\n"), ("crlf", b"\r\n"), ("cr", b"\r")):
+            with self.subTest(ending=name):
+                root = self.source(
+                    f"comment-{name}.c",
+                    b"#pragma megados role program\n"
+                    b"typedef unsigned u; /*x" + ending +
+                    b"*/#include \"x.h\"\n"
+                    b"long program_main(void){return helper();}\n")
+                built = self.build(root)
+                self.assertEqual(built.returncode, 0, built.stderr.decode())
+                self.assertEqual(self.run_program(), (0, b"", b"", b"000000000000002a\n"))
+                self.check_acquired_headers(built, [header])
+
+    def test_cached_header_uses_each_include_spelling_for_quoted_children(self):
+        compiler = self.compile_cc()
+        for directory in ("first", "second"):
+            (self.work / directory).mkdir()
+        wrapper = self.source("first/wrapper.h", b'#include "leaf.h"\n')
+        alias = self.work / "second/wrapper.h"
+        early = self.source("first/leaf.h", b"long early(void) { return 19; }\n")
+        tail = self.source("second/leaf.h", b"long tail(void) { return 22; }\n")
+        root = self.source("root.c", b'#include "first/wrapper.h"\n'
+                           b'#include "second/wrapper.h"\n'
+                           b"long program_main(void) { return early() + tail(); }\n")
+        for link in (os.link, os.symlink):
+            link(wrapper, alias)
+            with self.subTest(link=link.__name__, interface="direct"):
+                direct = subprocess.run([compiler, "32768", "8192", "--source", root],
+                                        capture_output=True, timeout=10)
+                self.assertEqual(direct.returncode, 0, direct.stderr.decode())
+                self.assertEqual(direct.stdout.count(b"\nearly:\n"), 1)
+                self.assertEqual(direct.stdout.count(b"\ntail:\n"), 1)
+            with self.subTest(link=link.__name__, interface="driver"):
+                built = self.build(root)
+                self.assertEqual(built.returncode, 0, built.stderr.decode())
+                evidence = Path(built.stdout.decode().strip())
+                self.assertEqual((evidence / "0.s").read_bytes(), direct.stdout)
+                self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
+                self.check_acquired_headers(built, [wrapper, early, tail])
+            alias.unlink()
+
+        os.link(wrapper, alias)
+        root.write_bytes(b'#include "first/wrapper.h"\n#include "second/wrapper.h"\n'
+                         b"long program_main(void) { return early(); }\n")
+        command = [compiler, "32768", "8192", "--source", root, "-I", self.work]
+        wrapper.write_bytes(b'#pragma once\n#include "leaf.h"\n')
+        once = subprocess.run(command, capture_output=True, timeout=10, check=True)
+        self.assertEqual(once.stdout.count(b"\nearly:\n"), 1)
+        self.assertNotIn(b"\ntail:\n", once.stdout)
+        wrapper.write_bytes(b'#include <second/wrapper.h>\n')
+        cycle = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual(cycle.returncode, 1)
+        self.assertIn(b"recursive include\r\n", cycle.stderr)
+        self.assertEqual(cycle.stdout, b"")
+
+    def check_acquired_headers(self, built, originals):
+        evidence = Path(built.stdout.decode().strip())
+        report = json.loads((evidence / "report.json").read_text())
+        headers = report["translations"][0]["headers"]
+        self.assertEqual(len(headers), len(originals))
+        for header, original in zip(headers, originals):
+            data = original.read_bytes()
+            info = original.stat()
+            self.assertEqual(header, {"path": str(original), "input": "0.headers",
+                                      "offset": header["offset"],
+                                      "source_offset": header["source_offset"],
+                                      "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                                      "device": info.st_dev, "inode": info.st_ino})
+            capture = (evidence / header["input"]).read_bytes()
+            start = header["offset"]
+            self.assertEqual(capture[start:start + header["bytes"]], data)
+
+    def test_driver_keeps_acquired_header_evidence_on_success_and_failure(self):
+        root = self.source("root.c", b'#include "outer.h"\n#include "last.h"\n'
+                           b"long program_main(void) { return early() + tail(); }\n")
+        outer = self.source("outer.h", b'#include "early.h"\n')
+        early = self.source("early.h", b"long early(void) { return 19; }\n")
+        last = self.source("last.h", b"long tail(void) { return 22; }\n")
+        success = self.build(root)
+        self.assertEqual(success.returncode, 0, success.stderr.decode())
+        self.check_acquired_headers(success, [outer, early, last])
+        saved = self.exe.read_bytes()
+        last.write_bytes(b"long tail(void) { return ; }\n")
+        malformed = self.build(root)
+        self.assertNotEqual(malformed.returncode, 0)
+        self.check_acquired_headers(malformed, [outer, early, last])
+        self.assertEqual(self.exe.read_bytes(), saved)
+
+        rejected = b"long tail(void) { return 22; }\0\n"
+        last.write_bytes(rejected)
+        invalid = self.build(root)
+        self.assertNotEqual(invalid.returncode, 0)
+        evidence = Path(invalid.stdout.decode().strip())
+        self.assertEqual((evidence / "0.cc.log").read_bytes(),
+                         f"{last}:1 - invalid byte\r\n".encode())
+        self.assertEqual((evidence / "0.s").read_bytes(), b"")
+        self.check_acquired_headers(invalid, [outer, early, last])
+        self.assertEqual(self.exe.read_bytes(), saved)
+
+        last.unlink()
+        missing = self.build(root)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn(b"missing header", missing.stderr)
+        self.check_acquired_headers(missing, [outer, early])
+        self.assertEqual(self.exe.read_bytes(), saved)
+
+    def test_direct_cc_detects_a_failed_output_write_on_short_translations(self):
+        compiler = self.compile_cc()
+        text = b"long program_main(void) { return 7; }\n"
+        root = self.source("root.c", text)
+        for options, data in (((), text), (("--source", root), b"")):
+            with self.subTest(options=options), open("/dev/full", "wb") as full:
+                log_limit = "8192" if options else "4096"
+                refused = subprocess.run([compiler, "32768", log_limit, *options], input=data,
+                                         stdout=full, stderr=subprocess.PIPE, timeout=10)
+                self.assertEqual(refused.returncode, 1)
+                expected = (b"byte %d - output full\r\n" % len(text) if not options else
+                            f"{root}:2 - output full\r\n".encode())
+                self.assertEqual(refused.stderr, expected)
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as closed_pipe:
+            refused = subprocess.run([compiler, "32768", "8192", "--source", root],
+                                     stdout=closed_pipe, stderr=subprocess.PIPE, timeout=10)
+        self.assertEqual(refused.returncode, 1)
+        self.assertEqual(refused.stderr, f"{root}:2 - output full\r\n".encode())
+
+    def test_direct_cc_refuses_its_own_evidence_as_source(self):
+        compiler = self.compile_cc()
+        body = b"long program_main(void) { return 7; }\n"
+        fd_source = self.source("fd.c", b"#include <3>\n" + body)
+        alias_source = self.source("alias.c", b'#include "leaf.h"\n' + body)
+        alias = self.work / "leaf.h"
+        for source, option, name in ((fd_source, "--header-evidence", "fd.headers"),
+                                     (alias_source, "--header-evidence", "alias.headers"),
+                                     (alias_source, "--snapshot", "alias.source")):
+            artifact = self.work / name
+            with self.subTest(artifact=name):
+                alias.symlink_to(artifact)
+                refused = subprocess.run([compiler, "32768", "8192", "--source", source,
+                                          option, artifact, "-I", "/proc/self/fd"],
+                                         capture_output=True, timeout=10)
+                alias.unlink()
+                self.assertEqual(refused.returncode, 1)
+                self.assertEqual(refused.stderr,
+                                 f"{source}:1 - source aliases evidence\r\n".encode())
+                self.assertEqual(refused.stdout, b"")
+                self.assertEqual(artifact.read_bytes(), source.read_bytes() if option == "--snapshot" else b"")
+
+    def test_driver_rejects_its_header_capture_and_keeps_the_saved_program(self):
+        root = self.source("root.c", b"long program_main(void) { return 41; }\n")
+        built = self.build(root)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
+        saved = self.exe.read_bytes()
+        root.write_bytes(b'#include "leaf.h"\nlong program_main(void) { return 42; }\n')
+        leaf = self.work / "leaf.h"
+        leaf.symlink_to("/proc/self/fd/3")
+        refused = self.build(root)
+        self.assertNotEqual(refused.returncode, 0)
+        evidence = Path(refused.stdout.decode().strip())
+        self.assertEqual((evidence / "0.cc.log").read_bytes(),
+                         f"{root}:1 - source aliases evidence\r\n".encode())
+        self.assertEqual((evidence / "0.headers").read_bytes(), b"")
+        self.assertEqual((evidence / "0.s").read_bytes(), b"")
+        self.assertEqual(self.exe.read_bytes(), saved)
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
+        leaf.unlink()
+        self.source("leaf.h", b"/* original header */\n")
+        retry = self.build(root)
+        self.assertEqual(retry.returncode, 0, retry.stderr.decode())
+        self.check_acquired_headers(retry, [leaf])
+        self.assertEqual(self.run_program(), (0, b"", b"", b"000000000000002a\n"))
+
+    def test_direct_cc_keeps_evidence_out_of_closed_standard_streams(self):
+        compiler = self.compile_cc()
+        body = b"long program_main(void) { return 7; }\n"
+        root = self.source("root.c", body)
+        command = [compiler, "32768", "8192", "--source", root]
+        normal = subprocess.run(command, capture_output=True, timeout=10, check=True)
+        for stream in (1, 2):
+            for artifacts in (("capture",), ("snapshot",), ("capture", "snapshot")):
+                with self.subTest(stream=stream, artifacts=artifacts):
+                    case = self.work / f"{stream}-{'-'.join(artifacts)}"
+                    case.mkdir()
+                    paths = {kind: case / kind for kind in artifacts}
+                    options = [part for kind, path in paths.items() for part in
+                               ("--header-evidence" if kind == "capture" else "--snapshot", path)]
+                    refused = subprocess.run(["sh", "-c", f'exec "$@" {stream}>&-', "sh",
+                                              *command, *options], capture_output=True, timeout=10)
+                    self.assertEqual(refused.returncode, stream)
+                    self.assertEqual(refused.stdout, b"" if stream == 1 else normal.stdout)
+                    self.assertEqual(refused.stderr, f"{root}:2 - output full\r\n".encode()
+                                     if stream == 1 else b"")
+                    for kind, path in paths.items():
+                        self.assertEqual(path.read_bytes(), b"" if kind == "capture" else body)
+    def source_at(self, name, body, mark, offset):
+        request = b"#pragma megados role program\n/*"
+        tail = b"*/\n"
+        padding = offset - len(request) - len(tail) - body.index(mark)
+        self.assertGreaterEqual(padding, 0)
+        contents = request + b"x" * padding + tail + body
+        self.assertEqual(contents.index(mark), offset)
+        return self.source(name, contents)
 
     def test_witness_keeps_the_high_word_of_the_result(self):
         built = self.build(HERE / "witness.c")
@@ -89,8 +312,7 @@ class LinuxChecks(unittest.TestCase):
     def test_full_profile_self_source_frontier_is_pinned(self):
         full_source = full_parts.source()
         self.assertEqual(full_source.index(b"[29]"), 1882)
-        source = self.source("full-self.c", full_source)
-        refused = self.build(source)
+        refused = self.counted(full_source)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn(b"byte 1882 - unexpected token\r\n", refused.stderr)
 
@@ -111,8 +333,7 @@ class LinuxChecks(unittest.TestCase):
         self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000007\n"))
 
         conflicting_bytes = b"static long wrong(long);long wrong(long x){return x;}"
-        conflicting = self.source("conflicting-forward.c", conflicting_bytes)
-        refused = self.build(conflicting)
+        refused = self.counted(conflicting_bytes)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn(b"byte %d - conflicting linkage\r\n" %
                       conflicting_bytes.index(b"wrong", conflicting_bytes.index(b"wrong") + 1),
@@ -120,8 +341,7 @@ class LinuxChecks(unittest.TestCase):
 
         missing_bytes = (b"static long absent(long);"
                          b"long program_main(void){return absent(1);}")
-        missing = self.source("missing-static.c", missing_bytes)
-        refused = self.build(missing)
+        refused = self.counted(missing_bytes)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn(b"byte %d - undefined static function\r\n" %
                       missing_bytes.index(b"absent"), refused.stderr)
@@ -173,15 +393,13 @@ class LinuxChecks(unittest.TestCase):
 
         invalid_bytes = (b"struct box{unsigned long value;};static struct box boxes[2]={0};"
                          b"long program_main(void){boxes[2].value=1;return 0;}")
-        invalid = self.source("record-bound.c", invalid_bytes)
-        refused = self.build(invalid)
+        refused = self.counted(invalid_bytes)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn(b"byte %d - invalid array index\r\n" %
                       invalid_bytes.index(b"2].value"), refused.stderr)
         scalar_bytes = (b"static unsigned long words[2]={0};"
                         b"long program_main(void){words[2]=1;return 0;}")
-        scalar = self.source("scalar-bound.c", scalar_bytes)
-        refused = self.build(scalar)
+        refused = self.counted(scalar_bytes)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn(b"byte %d - invalid array index\r\n" %
                       scalar_bytes.index(b"2]=1"), refused.stderr)
@@ -191,7 +409,7 @@ class LinuxChecks(unittest.TestCase):
 
     def test_production_expression_parser_typed_ir_failures_bounds_and_retry(self):
         component_hashes = {
-            "tokens": "afc3ac652cd0a43ab6d14c3cf9f48a5a95f183965241a7274c0677733d418a3d",
+            "tokens": "c9413aee6ef9521befa3a24fa4224de3f656c65d5089ed78b4c768efa494c65c",
             "integers": "7a6460559fb51b76f6d7262ef434904d71617b9e65fbf126a2c9a2b3d211f1af",
             "nodes": "1411993ff6f94d2abf9222db7b7da902ec63d19d611b5c07ea2dfa6ddb50d3f5",
             "records": "e40c36ded5c1a0adccb5d078d2c4b2c4a77314aa57796bcec2c43d2a03648080",
@@ -216,7 +434,7 @@ class LinuxChecks(unittest.TestCase):
                 self.assertEqual(EXPRESSION_SOURCE.count(exact_bytes), 1)
         source = self.source("expression.c", EXPRESSION_SOURCE)
 
-        def hosted(workspace=1048576, nodes=1024, objects=64, functions=64,
+        def hosted(workspace=1048576, nodes=1024, objects=64, functions=72,
                    assembly=524288, diagnostic=65536):
             return ("--stream", "--workspace-limit", str(workspace),
                     "--assembly-limit", str(assembly),
@@ -298,11 +516,12 @@ class LinuxChecks(unittest.TestCase):
         exact_workspace = requirements["workspace_bytes"]
         exact_nodes = requirements["peak_nodes"] + 1
         exact_objects = requirements["objects"]
+        exact_functions = requirements["functions"] + 4
         exact_assembly = requirements["assembly_bytes"]
         exact_log = (evidence / "0.cc.log").stat().st_size
         self.assertEqual((requirements["source_bytes"], exact_workspace, exact_nodes,
                           exact_objects, requirements["functions"]),
-                         (len(EXPRESSION_SOURCE), 264332, 749, 63, 60))
+                         (len(EXPRESSION_SOURCE), 300209, 811, 64, 66))
         self.assertIn(b"function expression expression=unsigned frame=496 ",
                       (evidence / "0.cc.log").read_bytes())
         assembly = (evidence / "0.s").read_bytes()
@@ -314,24 +533,29 @@ class LinuxChecks(unittest.TestCase):
             return 16 + int(match.group(1))
         parser_stack = (frame(b"stream_main") + frame(b"parse_one") +
                         24 * (frame(b"expression") + frame(b"atom")) +
-                        frame(b"next") + frame(b"trivia"))
-        self.assertEqual(parser_stack, 30352)
+                        frame(b"next") + frame(b"raw_next") + frame(b"trivia"))
+        self.assertEqual(parser_stack, 30400)
 
-        exact = hosted(exact_workspace, exact_nodes, exact_objects, 64,
+        exact = hosted(exact_workspace, exact_nodes, exact_objects, exact_functions,
                        exact_assembly, exact_log)
         fitted = self.build(source, options=exact)
         self.assertEqual(fitted.returncode, 0, fitted.stderr.decode())
         fitted_image = self.exe.read_bytes()
         for label, options, why in (
-                ("workspace", hosted(exact_workspace - 1, exact_nodes, exact_objects, 64,
+                ("workspace", hosted(exact_workspace - 1, exact_nodes, exact_objects,
+                                     exact_functions,
                                      exact_assembly, exact_log), b"workspace full"),
-                ("nodes", hosted(exact_workspace, exact_nodes - 1, exact_objects, 64,
+                ("nodes", hosted(exact_workspace, exact_nodes - 1, exact_objects,
+                                 exact_functions,
                                  exact_assembly, exact_log), b"IR limit"),
-                ("objects", hosted(exact_workspace, exact_nodes, exact_objects - 1, 64,
+                ("objects", hosted(exact_workspace, exact_nodes, exact_objects - 1,
+                                   exact_functions,
                                    exact_assembly, exact_log), b"object limit"),
-                ("functions", hosted(exact_workspace, exact_nodes, exact_objects, 63,
+                ("functions", hosted(exact_workspace, exact_nodes, exact_objects,
+                                     exact_functions - 1,
                                      exact_assembly, exact_log), b"function limit"),
-                ("assembly", hosted(exact_workspace, exact_nodes, exact_objects, 64,
+                ("assembly", hosted(exact_workspace, exact_nodes, exact_objects,
+                                    exact_functions,
                                     exact_assembly - 1, exact_log), b"output full")):
             with self.subTest(capacity=label):
                 refused = self.build(source, options=options)
@@ -340,7 +564,8 @@ class LinuxChecks(unittest.TestCase):
                 self.assertEqual(self.exe.read_bytes(), fitted_image)
 
         refused = self.build(source, options=hosted(
-            exact_workspace, exact_nodes, exact_objects, 64, exact_assembly, exact_log - 1))
+            exact_workspace, exact_nodes, exact_objects, exact_functions,
+            exact_assembly, exact_log - 1))
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(self.exe.read_bytes(), fitted_image)
         rebuilt = self.build(source, options=exact)
@@ -486,26 +711,27 @@ class LinuxChecks(unittest.TestCase):
 
     def test_full_profile_include_after_multiline_block_comment(self):
         header = b"typedef long result;"
+        compiler = self.compile_cc()
 
         def supplied(ending):
             main = (b"typedef long prior;/*x" + ending + b"*/#include \"h\"" + ending +
                     b"result program_main(void){return 7;}")
             return main + b"\x1eH\nh\n" + header + b"\x1e"
 
-        images = []
+        assemblies = []
         for name, ending in (("lf", b"\n"), ("crlf", b"\r\n"), ("cr", b"\r")):
             with self.subTest(ending=name):
-                source = self.source("block-" + name + ".c", supplied(ending))
-                built = self.build(source)
+                built = subprocess.run(
+                    [compiler, "32768", "8192"], input=supplied(ending),
+                    capture_output=True, timeout=10)
                 self.assertEqual(built.returncode, 0, built.stderr.decode())
-                self.assertEqual(self.run_program(),
-                                 (0, b"", b"", b"0000000000000007\n"))
-                images.append(self.exe.read_bytes())
+                assemblies.append(built.stdout)
 
-        retry = self.source("block-retry.c", supplied(b"\n"))
-        built = self.build(retry)
+        built = subprocess.run(
+            [compiler, "32768", "8192"], input=supplied(b"\n"),
+            capture_output=True, timeout=10)
         self.assertEqual(built.returncode, 0, built.stderr.decode())
-        self.assertEqual(self.exe.read_bytes(), images[0])
+        self.assertEqual(assemblies, [built.stdout] * 3)
 
     def test_full_profile_nested_control_scope_bound_and_retry(self):
         nested = self.source(
@@ -530,8 +756,7 @@ class LinuxChecks(unittest.TestCase):
         saved = self.exe.read_bytes()
 
         over_bytes = controls(17)
-        over = self.source("control-over.c", over_bytes)
-        refused = self.build(over)
+        refused = self.counted(over_bytes)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn(b"byte %d - control nesting limit\r\n" % over_bytes.rindex(b"if(1)"),
                       refused.stderr)
@@ -554,8 +779,7 @@ class LinuxChecks(unittest.TestCase):
         local_over_bytes = (
             b"long program_main(void){long a=1;long b=2;long c=3;long d=4;"
             b"long e=5;long f=6;long g=7;long h=8;long i=9;return i;}")
-        local_over = self.source("local-over.c", local_over_bytes)
-        refused = self.build(local_over)
+        refused = self.counted(local_over_bytes)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn(b"byte %d - local limit\r\n" % local_over_bytes.index(b"i=9"),
                       refused.stderr)
@@ -573,8 +797,7 @@ class LinuxChecks(unittest.TestCase):
         bss_over_bytes = (
             b"typedef unsigned char uint8_t;static uint8_t bytes[786433];"
             b"long program_main(void){return 0;}")
-        bss_over = self.source("bss-over.c", bss_over_bytes)
-        refused = self.build(bss_over)
+        refused = self.counted(bss_over_bytes)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn(b"byte %d - storage limit\r\n" % bss_over_bytes.index(b"bytes"),
                       refused.stderr)
@@ -591,8 +814,7 @@ class LinuxChecks(unittest.TestCase):
         original = self.exe.read_bytes()
 
         malformed_bytes = b"long program_main(void) { return 'ab'; }\n"
-        malformed = self.source("malformed-character.c", malformed_bytes)
-        refused = self.build(malformed)
+        refused = self.counted(malformed_bytes)
         self.assertNotEqual(refused.returncode, 0)
         mark = malformed_bytes.index(b"'ab'")
         self.assertIn(f"byte {mark} - malformed character literal\r\n".encode(), refused.stderr)
@@ -688,7 +910,8 @@ class LinuxChecks(unittest.TestCase):
         refused = self.build(bad, options=("--stream",))
         self.assertNotEqual(refused.returncode, 0)
         at = bad_program.index(b"1, false")
-        diagnostic = f"byte {at} - incompatible pointer\r\n".encode()
+        line = bad_program[:at].count(b"\n") + 1
+        diagnostic = f"{bad}:{line} - incompatible pointer\r\n".encode()
         self.assertIn(diagnostic, refused.stderr)
         failed = Path(refused.stdout.decode().strip())
         self.assertEqual((failed / "0.s").read_bytes(), b"")
@@ -703,8 +926,9 @@ class LinuxChecks(unittest.TestCase):
         failed = Path(refused.stdout.decode().strip())
         partial = failed / "0.s"
         self.assertEqual(partial.read_bytes(), assembly[:-1])
+        end_line = program.count(b"\n") + 1
         self.assertEqual((failed / "0.cc.log").read_bytes(),
-                         f"byte {len(program)} - output full\r\n".encode())
+                         f"{source}:{end_line} - output full\r\n".encode())
         self.assertEqual(assembly[-1:], b"\n")
         self.assertEqual(self.exe.read_bytes(), original)
         self.assertEqual(self.run_program(), expected)
@@ -715,6 +939,425 @@ class LinuxChecks(unittest.TestCase):
         self.assertEqual((clean / "0.s").read_bytes(), assembly)
         self.assertEqual(self.run_program(), expected)
 
+    def test_original_named_root_reads_a_late_quoted_header(self):
+        sources = self.work / "src"
+        sources.mkdir()
+        root = self.source("src/root.c", b"long early(void) { return 19; }\n"
+                           b'#include "tail.h"\n'
+                           b"long program_main(void) { return early() + tail(); }\n")
+        tail = self.source("src/tail.h", b"long tail(void) { return 22; }\n")
+
+        built = self.build(root, cwd=self.work)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        evidence = Path(built.stdout.decode().strip())
+        report = json.loads((evidence / "report.json").read_text())
+        translation = next(stage for stage in report["stages"] if stage["stage"] == "translate 0")
+        self.assertEqual(translation["argv"], [str(evidence / "CC"), "32768", "8192",
+                                                "--source", str(root), "--snapshot",
+                                                str(evidence / "0.source"), "--header-evidence",
+                                                str(evidence / "0.headers"), "--protect-output", str(self.exe)])
+        assembly = (evidence / "0.s").read_bytes()
+        self.assertLess(assembly.index(b"early:\n"), assembly.index(b"tail:\n"))
+        self.assertLess(assembly.index(b"tail:\n"), assembly.index(b"program_main:\n"))
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
+        self.assertEqual((evidence / "0.source").read_bytes(), root.read_bytes())
+        root_bytes = root.read_bytes()
+        saved_image = self.exe.read_bytes()
+
+        tail.unlink()
+        refused = self.build(root, cwd=self.work)
+        self.assertNotEqual(refused.returncode, 0)
+        refused_evidence = Path(refused.stdout.decode().strip())
+        self.assertEqual((refused_evidence / "0.cc.log").read_bytes(),
+                         f"{root}:2 - missing header\r\n".encode())
+        self.assertEqual((refused_evidence / "0.s").read_bytes(), b"")
+        self.assertEqual(self.exe.read_bytes(), saved_image)
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
+
+        tail.write_bytes(b"long tail(void) { return 23; }\n")
+        rebuilt = self.build(root, cwd=self.work)
+        self.assertEqual(rebuilt.returncode, 0, rebuilt.stderr.decode())
+        self.assertEqual(root.read_bytes(), root_bytes)
+        self.assertEqual(self.run_program(), (0, b"", b"", b"000000000000002a\n"))
+
+        refused = self.build(root, output=tail, cwd=self.work)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"output aliases input source", refused.stderr)
+        self.assertEqual(tail.read_bytes(), b"long tail(void) { return 23; }\n")
+
+    def test_search_order_and_shared_workspace_with_a_late_named_file(self):
+        for directory in ("src", "first", "second"):
+            (self.work / directory).mkdir()
+        root = self.source("src/root.c", b"long early(void) { return 19; }\n"
+                           b'#include <tail.h>\n'
+                           b"long program_main(void) { return early() + tail(); }\n")
+        self.source("src/tail.h", b"#error local copy\n")
+        self.source("second/tail.h", b"#error second root\n")
+        header = b"long tail(void) { return 22; }\n"
+        tail = self.source("first/tail.h", header)
+        search = ("-I", "first", "-I", "second")
+        built = self.build(root, options=("--workspace-limit", "40960", *search), cwd=self.work)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
+        evidence = Path(built.stdout.decode().strip())
+        assembly = (evidence / "0.s").read_bytes()
+
+        command = [evidence / "CC", "32768", "8192", "--source", root, *search]
+        remaining = 40960 - root.stat().st_size - len(header) - len(assembly)
+        tail.write_bytes(header + b" " * remaining)
+        exact = subprocess.run(command, cwd=self.work, stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=10, check=True)
+        self.assertEqual(exact.stdout, assembly)
+
+        # Overflow once during emission, then during header acquisition.
+        # The second source would fit before early's assembly occupies space.
+        assembly_before_header = assembly.index(b" retq\n") + len(b" retq\n")
+        overflow_during_read = len(assembly) - assembly_before_header + 1
+        for extra, line in ((1, 4), (overflow_during_read, 2)):
+            with self.subTest(extra=extra):
+                tail.write_bytes(header + b" " * (remaining + extra))
+                refused = subprocess.run(command, cwd=self.work, stdin=subprocess.DEVNULL,
+                                         capture_output=True, timeout=10)
+                self.assertEqual(refused.returncode, 1)
+                self.assertEqual(refused.stderr,
+                                 f"{root}:{line} - workspace full\r\n".encode())
+                self.assertEqual(refused.stdout, b"")
+
+    def test_named_failures_report_originating_file_and_physical_line(self):
+        compiler = self.compile_cc()
+
+        root = self.source("root.c", b"/* physical line one */\r\n\r\n"
+                           b'#include "outer.h"\r\n'
+                           b"long program_main(void) { return 42; }\r\n")
+        outer = self.source("outer.h", b"/* an include in a comment is inert:\n"
+                            b'#include "ignored.h" */\n'
+                            b'#include "missing.h"\n')
+        command = [compiler, "32768", "8192", "--source", root]
+        missing = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual(missing.returncode, 1)
+        self.assertEqual(missing.stdout, b"")
+        self.assertEqual(missing.stderr, f"{outer}:3 - missing header\r\n".encode())
+
+        outer.write_bytes(b'#include "cycle.h"\n')
+        cycle = self.source("cycle.h", b"\r\n/* line two */\r\n#include \"outer.h\"\r\n")
+        recursive = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual(recursive.returncode, 1)
+        self.assertEqual(recursive.stderr, f"{cycle}:3 - recursive include\r\n".encode())
+
+        outer.write_bytes(b'#include "depth-0.h"\n')
+        depth = []
+        for index in range(9):
+            contents = (f'#include "depth-{index + 1}.h"\n'.encode() if index < 8
+                        else b"/* not reached */\n")
+            depth.append(self.source(f"depth-{index}.h", contents))
+        excessive = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual(excessive.returncode, 1)
+        self.assertEqual(excessive.stderr, f"{depth[6]}:1 - header limit\r\n".encode())
+
+        repeated = self.source("repeated.h", b"/* empty declaration stream */\n")
+        root.write_bytes((b'#include "repeated.h"\n' * 33) +
+                         b"long program_main(void) { return 42; }\n")
+        bounded = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual(bounded.returncode, 1)
+        self.assertEqual(bounded.stderr, f"{root}:33 - include limit\r\n".encode())
+
+        root.write_bytes(b'#include "boundary.h"\n'
+                         b'#include "after.h"\n'
+                         b"long program_main(void) { return 42; }\n")
+        boundary = self.source("boundary.h", b"/* comment cannot cross the physical EOF")
+        self.source("after.h", b" */\n")
+        unterminated = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual(unterminated.returncode, 1)
+        self.assertEqual(unterminated.stderr, f"{boundary}:1 - unterminated comment\r\n".encode())
+
+    def test_named_location_failure_keeps_program_and_correction_retries(self):
+        root = self.source("root.c", b'#include "answer.h"\n'
+                           b"long program_main(void) { return answer(); }\n")
+        answer = self.source("answer.h", b"long answer(void) { return 41; }\n")
+        built = self.build(root)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
+        saved = self.exe.read_bytes()
+
+        answer.write_bytes(b"\nlong answer(void) { return ; }\n")
+        refused = self.build(root)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(f"{answer}:2 - expected identifier\r\n".encode(), refused.stderr)
+        self.assertEqual(self.exe.read_bytes(), saved)
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
+
+        answer.write_bytes(b"\nlong answer(void) { return 42; }\n")
+        retried = self.build(root)
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"000000000000002a\n"))
+
+    def test_maximum_root_path_keeps_complete_diagnostic_output_and_retry(self):
+        saved_source = self.source("saved.c", b"long program_main(void) { return 41; }\n")
+        built = self.build(saved_source)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        saved = self.exe.read_bytes()
+
+        target_directory = 4095 - 1 - len("r.c")
+        directory = self.work
+        remaining = target_directory - len(str(directory))
+        while remaining:
+            added = min(256, remaining)
+            if remaining - added == 1:
+                added -= 1
+            self.assertGreaterEqual(added, 2)
+            directory /= "d" * (added - 1)
+            directory.mkdir()
+            remaining -= added
+        root = directory / "r.c"
+        self.assertEqual(len(str(root)), 4095)
+        root.write_bytes(b'#include "missing.h"\nlong program_main(void) { return 42; }\n')
+
+        refused = self.build(root)
+        self.assertNotEqual(refused.returncode, 0)
+        evidence = Path(refused.stdout.decode().strip())
+        expected = f"{root}:1 - header path limit\r\n".encode()
+        self.assertEqual((evidence / "0.cc.log").read_bytes(), expected)
+        self.assertIn(expected, refused.stderr)
+        self.assertEqual(self.exe.read_bytes(), saved)
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
+
+        root.write_bytes(b"long program_main(void) { return 42; }\n")
+        retried = self.build(root)
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"000000000000002a\n"))
+
+    def test_named_root_setup_failures_keep_the_selected_path_and_line(self):
+        compiler = self.compile_cc()
+        missing = self.work / "absent.c"
+        directory = self.work / "directory.c"
+        directory.mkdir()
+        root = self.source("root.c", b"long program_main(void) { return 42; }\n")
+        snapshot = self.source("existing.source", b"keep")
+        overflow = self.source("overflow.c", b"\n" * 1048576 + b" ")
+        cases = (
+            (missing, (), f"{missing}:1 - missing source\r\n".encode()),
+            (directory, (), f"{directory}:1 - read failed\r\n".encode()),
+            (root, ("--snapshot", snapshot), f"{root}:1 - source snapshot failed\r\n".encode()),
+            (overflow, (), f"{overflow}:1048577 - workspace full\r\n".encode()),
+        )
+        for source, options, expected in cases:
+            with self.subTest(source=source.name):
+                refused = subprocess.run([compiler, "32768", "8192", "--source", source,
+                                          *options], capture_output=True, timeout=10)
+                self.assertEqual(refused.returncode, 1)
+                self.assertEqual(refused.stdout, b"")
+                self.assertEqual(refused.stderr, expected)
+        self.assertEqual(snapshot.read_bytes(), b"keep")
+
+    def test_driver_reports_unresolved_sources_after_preserving_saved_output(self):
+        saved_source = self.source("saved.c", b"long program_main(void) { return 41; }\n")
+        built = self.build(saved_source)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        saved = self.exe.read_bytes()
+
+        missing = self.work / "missing.c"
+        dangling = self.work / "dangling.c"
+        dangling.symlink_to(self.work / "absent-target.c")
+        ordinary = self.source("ordinary", b"not a directory")
+        enotdir = ordinary / "child.c"
+        for source in (missing, dangling, enotdir):
+            with self.subTest(source=source):
+                refused = self.build(source)
+                self.assertNotEqual(refused.returncode, 0)
+                evidence = Path(refused.stdout.decode().strip())
+                expected = f"{source}:1 - missing source\r\n".encode()
+                self.assertEqual((evidence / "0.cc.log").read_bytes(), expected)
+                self.assertIn(expected, refused.stderr)
+                self.assertEqual(self.exe.read_bytes(), saved)
+                self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
+
+        missing.write_bytes(b"long program_main(void) { return 42; }\n")
+        retried = self.build(missing)
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"000000000000002a\n"))
+
+    def test_linux_bootstrap_cannot_take_a_missing_part_from_the_environment(self):
+        private_root = self.work / "private"
+        compiler_root = shutil.copytree(HERE, private_root / "compiler", ignore=lambda _path, names: {
+            name for name in names if name in {"__pycache__", ".build"}
+        })
+        support = private_root / "experiments" / "ld"
+        support.mkdir(parents=True)
+        shutil.copy2(HERE.parent / "experiments" / "ld" / "bootstrap_host.c", support)
+        part = compiler_root / "full" / "tokens.inc"
+        missing = part.with_suffix(".missing")
+        fallback = private_root / "outside" / "full"
+        fallback.mkdir(parents=True)
+        (fallback / part.name).write_bytes(part.read_bytes())
+        part.rename(missing)
+        source = self.source("root.c", b"long program_main(void) { return 42; }\n")
+        output = self.work / "private-program"
+        environment = os.environ.copy()
+        environment["CPATH"] = str(fallback.parent)
+        refused = subprocess.run(
+            [sys.executable, "-B", compiler_root / "linux.py", "-o", output, source],
+            capture_output=True, timeout=60, env=environment)
+        self.assertNotEqual(refused.returncode, 0)
+        evidence = Path(refused.stdout.decode().strip())
+        self.assertIn(b"tokens.inc", (evidence / "compiler.sources.log").read_bytes())
+        self.assertFalse(output.exists())
+
+        missing.rename(part)
+        retried = subprocess.run(
+            [sys.executable, "-B", compiler_root / "linux.py", "-o", output, source],
+            capture_output=True, timeout=60)
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+
+    def test_clang_version_probe_ignores_a_private_default_config(self):
+        clang = Path(shutil.which(os.environ.get("CLANG", "clang"))).resolve()
+        config = self.work / "clang-config"
+        config.mkdir()
+        triple = subprocess.check_output(
+            [clang, host.NO_DEFAULT_CONFIG, "-dumpmachine"],
+            env=host.clang_environment()).decode().strip()
+        (config / f"{triple}-clang.cfg").write_text("--definitely-invalid\n")
+        wrapper = self.work / "configured-clang"
+        wrapper.write_text(
+            f"#!/bin/sh\nexec {shlex.quote(str(clang))} "
+            f"--config-system-dir={shlex.quote(str(config))} \"$@\"\n")
+        wrapper.chmod(0o755)
+        hostile = subprocess.run([wrapper, "--version"], capture_output=True, timeout=10)
+        self.assertNotEqual(hostile.returncode, 0)
+        self.assertIn(b"--definitely-invalid", hostile.stderr)
+
+        built = self.build(HERE / "witness.c", options=("--clang", wrapper))
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        evidence = Path(built.stdout.decode().strip())
+        report = json.loads((evidence / "report.json").read_text())
+        identify = next(stage for stage in report["stages"] if stage["stage"] == "identify clang")
+        self.assertEqual(identify["argv"], [str(wrapper), host.NO_DEFAULT_CONFIG, "--version"])
+    def test_hosted_source_offsets_cross_the_16_bit_boundary(self):
+        alias = (b"typedef long edge_alias;\n"
+                 b"long program_main(void) { edge_alias value = 7; return value; }\n")
+        for offset in (65535, 65536):
+            with self.subTest(alias_offset=offset):
+                source = self.source_at(f"alias-{offset}.c", alias, b"edge_alias", offset)
+                built = self.build(source)
+                self.assertEqual(built.returncode, 0, built.stderr.decode())
+                self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000007\n"))
+
+        names = (b"typedef long far_alias;\n"
+                 b"struct far_record { far_alias far_field; };\n"
+                 b"static struct far_record far_object;\n"
+                 b"enum far_enum { far_zero, far_one };\n"
+                 b"long far_helper(struct far_record *far_parameter) {\n"
+                 b"    far_alias far_local = far_parameter->far_field;\n"
+                 b"    return far_local + far_one;\n}\n"
+                 b"long program_main(void) { return far_helper(&far_object); }\n")
+        source = self.source_at("wide-offsets.c", names, b"far_alias", 70000)
+        built = self.build(source)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000001\n"))
+
+    def test_private_checkout_metacharacters_and_hostile_include_paths(self):
+        checkout = self.work / "checkout-'\"$\\\t"
+        compiler = checkout / "compiler"
+        copytree(HERE, compiler, ignore=lambda _directory, names: {
+            name for name in names if name == "__pycache__"
+        })
+        adapter = checkout / "experiments" / "ld" / "bootstrap_host.c"
+        adapter.parent.mkdir(parents=True)
+        copy2(HERE.parent / "experiments" / "ld" / "bootstrap_host.c", adapter)
+        script = compiler / "linux.py"
+        source = compiler / "witness.c"
+        self.exe = self.work / "metachar-program"
+
+        def build(environment=None):
+            return subprocess.run([sys.executable, "-B", script, "-o", self.exe, source],
+                                  capture_output=True, timeout=60, env=environment)
+
+        built = build()
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000001\n"))
+        saved = self.exe.read_bytes()
+
+        missing = compiler / "full" / "tokens.inc"
+        missing.unlink()
+        fallback = self.work / "ambient" / "full" / "tokens.inc"
+        fallback.parent.mkdir(parents=True)
+        copy2(HERE / "full" / "tokens.inc", fallback)
+        hostile = os.environ.copy()
+        for variable in ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH"):
+            hostile[variable] = str(fallback.parent.parent)
+        hostile["CCC_OVERRIDE_OPTIONS"] = f"+-isystem +{fallback.parent.parent}"
+
+        refused = build(hostile)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"full/tokens.inc", refused.stderr)
+        self.assertEqual(self.exe.read_bytes(), saved)
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000001\n"))
+
+        copy2(HERE / "full" / "tokens.inc", missing)
+        (fallback.parent.parent / "assert.h").write_text(
+            "#error ambient include path reached compiler bootstrap\n", encoding="ascii")
+        retried = build(hostile)
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000001\n"))
+        evidence = Path(retried.stdout.decode().strip())
+        report = json.loads((evidence / "report.json").read_text())
+        self.assertEqual(report["compiler_environment"]["unset"],
+                         ["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
+                          "OBJC_INCLUDE_PATH", "CCC_OVERRIDE_OPTIONS"])
+        support = {Path(path) for path in report["support_sources"]}
+        self.assertIn((compiler / "cc.c").resolve(), support)
+        self.assertIn((compiler / "linux_cc.c").resolve(), support)
+        self.assertIn((compiler / "full" / "preprocessor.inc").resolve(), support)
+        dependencies = (evidence / "compiler.sources").read_bytes()
+        self.assertIn(b"cc.o: cc.c", dependencies)
+        self.assertNotIn(str(checkout).encode(), dependencies)
+        names = dependencies.replace(b"\\\n", b" ").partition(b":")[2].split()
+        self.assertEqual(len(names), len(set(names)))
+        self.assertIn(b"full/preprocessor.inc", names)
+        self.assertIn(b"host_limits.h", names)
+        discovery = next(stage for stage in report["stages"]
+                         if stage["stage"] == "identify compiler sources")
+        self.assertIn("-M", discovery["argv"])
+        self.assertNotIn("-MM", discovery["argv"])
+        for stage_name in ("identify compiler sources", "bootstrap", "runtime"):
+            stage = next(row for row in report["stages"] if row["stage"] == stage_name)
+            self.assertIn("--no-default-config", stage["argv"])
+
+    def test_clang_identification_ignores_private_default_config(self):
+        system_clang = Path(which(os.environ.get("CLANG", "clang"))).resolve()
+        clean = subprocess.run([system_clang, "--no-default-config", "--version"],
+                               capture_output=True, check=True)
+        target = next(line for line in clean.stdout.splitlines() if line.startswith(b"Target: "))
+        triple = target.removeprefix(b"Target: ").decode()
+
+        private = self.work / "private-clang"
+        private.mkdir()
+        clang = private / "clang"
+        clang.write_text(f"#!/bin/sh\nexec {system_clang} --config-user-dir={private} \"$@\"\n",
+                         encoding="ascii")
+        clang.chmod(0o755)
+        config = private / f"{triple}-clang.cfg"
+        config.write_text("--target=aarch64-unknown-linux-gnu\n", encoding="ascii")
+        hostile = os.environ.copy()
+        configured = subprocess.run([clang, "--version"], capture_output=True, check=True,
+                                    env=hostile)
+        self.assertIn(b"Target: aarch64-unknown-linux-gnu\n", configured.stdout)
+        self.assertIn(str(config).encode(), configured.stdout)
+
+        hostile["CCC_OVERRIDE_OPTIONS"] = "+--target=powerpc64-unknown-linux-gnu"
+        built = self.build(HERE / "witness.c", options=("--clang", clang), environment=hostile)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        evidence = Path(built.stdout.decode().strip())
+        version = (evidence / "clang.version").read_bytes()
+        self.assertIn(target + b"\n", version)
+        self.assertNotIn(b"Configuration file:", version)
+        report = json.loads((evidence / "report.json").read_text())
+        identified = next(stage for stage in report["stages"] if stage["stage"] == "identify clang")
+        self.assertEqual(identified["argv"], [str(clang), "--no-default-config", "--version"])
+        for tool in ("as", "ld", "objcopy"):
+            identified = next(stage for stage in report["stages"]
+                              if stage["stage"] == f"identify {tool}")
+            self.assertEqual(identified["argv"], [report["tools"][tool]["path"], "--version"])
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000001\n"))
     def test_link_separately_translated_caller_and_edited_helper(self):
         role = b"#pragma megados role program\n"
         caller = self.source("caller.c", role + b"long helper(long);\n"
@@ -776,8 +1419,7 @@ class LinuxChecks(unittest.TestCase):
         saved = self.exe.read_bytes()
 
         malformed_data = b"long program_main(void) { return 4294967295u / ; }\n"
-        malformed = self.source("malformed-arithmetic.c", malformed_data)
-        refused = self.build(malformed)
+        refused = self.counted(malformed_data)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn(b"byte %d - expected identifier\r\n" % malformed_data.index(b";"),
                       refused.stderr)
@@ -785,8 +1427,7 @@ class LinuxChecks(unittest.TestCase):
         self.assertEqual(self.run_program(), (0, b"", b"", b"00000000ffffffff\n"))
 
         overflow_data = b"long program_main(void) { return 4294967296u; }\n"
-        overflow = self.source("overflow.c", overflow_data)
-        refused = self.build(overflow)
+        refused = self.counted(overflow_data)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn(b"byte %d - literal overflow\r\n" % overflow_data.index(b"4294967296"),
                       refused.stderr)
@@ -982,7 +1623,7 @@ class LinuxChecks(unittest.TestCase):
         edited = self.source("corrected.c", b"long program_main(void) { return 7; }\n")
 
         for src, options, diagnostic, size in (
-            (malformed, (), b"byte 33 - expected identifier\r\n", 0),
+            (malformed, (), f"{malformed}:1 - expected identifier\r\n".encode(), 0),
             (unresolved, (), b"undefined reference to", None),
             (edited, ("--assembly-limit", "8"), b"output full\r\n", 8),
         ):
@@ -1070,12 +1711,17 @@ class LinuxChecks(unittest.TestCase):
         self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000011\n"))
         translation = report["translations"][0]
         requirements = translation.pop("requirements")
+        headers = translation.pop("headers")
         self.assertEqual(translation,
                          {"source": str(source), "input": "0.source", "compiler": "CC"})
+        self.assertEqual(headers, [])
         self.assertEqual(requirements["source_bytes"], len(source.read_bytes()))
         self.assertEqual(requirements["assembly_bytes"], len(translated.stdout))
         self.assertEqual(requirements["workspace_bytes"],
                          requirements["source_bytes"] + requirements["assembly_bytes"])
+        self.assertEqual(requirements["peak_nodes"], 2)
+        self.assertEqual(requirements["assembly_bytes"], 186)
+        self.assertEqual(requirements["workspace_bytes"], 354)
         self.assertEqual(requirements["objects"], 2)
         self.assertEqual(requirements["functions"], 1)
         for label, path in (("CC", compiler), ("0.source", source), ("image", self.exe)):
@@ -1084,7 +1730,17 @@ class LinuxChecks(unittest.TestCase):
                              {"bytes": len(contents), "sha256": hashlib.sha256(contents).hexdigest()})
         self.assertEqual(set(report["tools"]), {"clang", "as", "ld", "objcopy"})
         stages = {stage["stage"]: stage for stage in report["stages"]}
-        self.assertEqual(stages["translate 0"]["argv"], [str(compiler), "32768", "4096"])
+        self.assertEqual(stages["identify clang"]["argv"],
+                         [report["tools"]["clang"]["path"], host.NO_DEFAULT_CONFIG, "--version"])
+        for tool in ("as", "ld", "objcopy"):
+            self.assertEqual(stages[f"identify {tool}"]["argv"],
+                             [report["tools"][tool]["path"], "--version"])
+        for stage in ("bootstrap", "runtime", "link"):
+            self.assertEqual(stages[stage]["argv"][1], host.NO_DEFAULT_CONFIG)
+        self.assertEqual(stages["translate 0"]["argv"],
+                         [str(compiler), "32768", "8192", "--source", str(source),
+                          "--snapshot", str(evidence / "0.source"), "--header-evidence",
+                          str(evidence / "0.headers"), "--protect-output", str(self.exe)])
         self.assertEqual(stages["translate 0"]["returncode"], 0)
         self.assertEqual(stages["combine"]["argv"][1], "-r")
         self.assertEqual(stages["localize"]["argv"][1], "--keep-global-symbol=program_main")

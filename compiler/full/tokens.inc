@@ -9,6 +9,7 @@ static unsigned start;
 static unsigned token;
 static unsigned number;
 static unsigned number_type;
+static unsigned preprocessing_only;
 
 static unsigned peek(void) { return pos < limit ? workspace[pos] : 0; }
 
@@ -47,6 +48,78 @@ static bool letter(unsigned c) {
 }
 static bool digit(unsigned c) { return c >= '0' && c <= '9'; }
 
+static unsigned preprocessing_peek(unsigned ahead) {
+    return pos + ahead < limit ? workspace[pos+ahead] : 0;
+}
+
+static void preprocessing_number(void) {
+    bool exponent = false;
+    while (pos < limit) {
+        unsigned c = peek();
+        if (letter(c) || digit(c) || c == '.') {
+            exponent = c == 'e' || c == 'E' || c == 'p' || c == 'P';
+            pos += 1;
+        } else if (c == 39 &&
+                   (letter(preprocessing_peek(1)) || digit(preprocessing_peek(1)))) {
+            unsigned next = preprocessing_peek(1);
+            exponent = next == 'e' || next == 'E' || next == 'p' || next == 'P';
+            pos += 2;
+        } else if (exponent && (c == '+' || c == '-')) {
+            exponent = false;
+            pos += 1;
+        } else return;
+    }
+}
+
+static bool preprocessing_literal(void) {
+    unsigned prefix = 0;
+    unsigned c = peek();
+    if (c == 'u' && preprocessing_peek(1) == '8' &&
+        (preprocessing_peek(2) == '"' || preprocessing_peek(2) == 39)) prefix = 2;
+    else if ((c == 'L' || c == 'u' || c == 'U') &&
+             (preprocessing_peek(1) == '"' || preprocessing_peek(1) == 39)) prefix = 1;
+    else if (c != '"' && c != 39) return false;
+    token = 129;
+    pos += prefix;
+    unsigned quote = peek();
+    pos += 1;
+    while (pos < limit && peek() != quote && peek() != 10 && peek() != 13) {
+        if (peek() == 92 && pos + 1 < limit) pos += 1;
+        pos += 1;
+    }
+    if (pos == limit || peek() != quote) fail(start, "unterminated literal");
+    else pos += 1;
+    return true;
+}
+
+static bool preprocessing_pair(unsigned first, unsigned second) {
+    if (first == '-' && (second == '>' || second == '-' || second == '=')) return true;
+    if (first == '+' && (second == '+' || second == '=')) return true;
+    if ((first == '<' || first == '>') &&
+        (second == first || second == '=' ||
+         (first == '<' && (second == ':' || second == '%')))) return true;
+    if (first == ':' && second == '>') return true;
+    if (first == '%' && (second == '=' || second == '>' || second == ':')) return true;
+    if ((first == '*' || first == '/' || first == '^') && second == '=') return true;
+    if ((first == '&' || first == '|') && (second == first || second == '=')) return true;
+    if ((first == '=' || first == '!') && second == '=') return true;
+    return first == '#' && second == '#';
+}
+
+static void preprocessing_punctuator(void) {
+    unsigned first = preprocessing_peek(0);
+    unsigned second = preprocessing_peek(1);
+    unsigned size = 1;
+    if (first == '%' && second == ':' &&
+        preprocessing_peek(2) == '%' && preprocessing_peek(3) == ':') size = 4;
+    else if ((first == '<' || first == '>') && second == first &&
+             preprocessing_peek(2) == '=') size = 3;
+    else if (first == '.' && second == '.' && preprocessing_peek(2) == '.') size = 3;
+    else if (preprocessing_pair(first, second)) size = 2;
+    pos += size;
+    if (size > 1) token = 129;
+}
+
 static void decimal_digits(void) {
     while (digit(peek()) && !error) {
         unsigned d = peek() - '0';
@@ -78,7 +151,9 @@ static void hexadecimal(void) {
     number_type = number > 2147483647 ? U32 : I32;
 }
 
-static void next(void) {
+// The preprocessor owns next(). This scanner returns one physical token
+// without interpreting directives or replacing object-like macros.
+static void raw_next(void) {
     token = END;
     if (error) return;
     trivia();
@@ -86,7 +161,14 @@ static void next(void) {
     start = pos;
     if (pos == limit) return;
     unsigned c = peek();
-    if (c == 39) {
+    if (preprocessing_only && preprocessing_literal()) return;
+    if (preprocessing_only && c == '.' && digit(preprocessing_peek(1))) {
+        token = NUMBER;
+        number = 0;
+        preprocessing_number();
+        return;
+    }
+    if (!preprocessing_only && c == 39) {
         if (pos + 2 >= limit || workspace[pos+2] != 39 || workspace[pos+1] < 32 ||
             workspace[pos+1] > 126 || workspace[pos+1] == 39 || workspace[pos+1] == 92) {
             fail(start, "malformed character literal");
@@ -96,7 +178,7 @@ static void next(void) {
             number_type = I32;
             pos += 3;
         }
-    } else if (c == 34) {
+    } else if (!preprocessing_only && c == 34) {
         token = 34;
         pos += 1;
         while (pos < limit && workspace[pos] != 34 && !error) {
@@ -118,23 +200,28 @@ static void next(void) {
     } else if (letter(c)) {
         token = NAME;
         while (letter(peek()) || digit(peek())) { pos += 1; }
-        if (pos - start > 31) fail(start, "identifier limit");
+        if (!preprocessing_only && pos - start > 31) fail(start, "identifier limit");
     } else if (digit(c)) {
         token = NUMBER;
         number = 0;
-        if (c == '0' && pos + 1 < limit && digit(workspace[pos+1])) {
+        if (preprocessing_only) preprocessing_number();
+        else if (c == '0' && pos + 1 < limit && digit(workspace[pos+1])) {
             fail(start, "octal literal unsupported");
-        }
-        if (c == '0' && pos + 1 < limit &&
+        } else if (c == '0' && pos + 1 < limit &&
             (workspace[pos+1] == 'x' || workspace[pos+1] == 'X')) hexadecimal();
         else decimal_digits();
-        if (peek() == 'u' || peek() == 'U') {
+        if (!preprocessing_only && (peek() == 'u' || peek() == 'U')) {
             pos += 1;
             number_type = U32;
         }
-        if (letter(peek()) || digit(peek())) fail(start, "invalid integer suffix");
+        if (!preprocessing_only && (letter(peek()) || digit(peek())))
+            fail(start, "invalid integer suffix");
     } else if (c >= 33 && c <= 126) {
         token = c;
+        if (preprocessing_only) {
+            preprocessing_punctuator();
+            return;
+        }
         pos += 1;
         // A distinct token outside the input alphabet. Whitespace
         // between '-' and '>' must never form an arrow.
@@ -157,6 +244,8 @@ static void next(void) {
         else if ((c == '-' || c == '+') && c == peek()) fail(start, "unsupported operator");
     } else fail(start, "invalid byte");
 }
+
+static void next(void);
 
 static bool word(const char *s) {
     if (token != NAME) return false;

@@ -49,7 +49,7 @@ STORAGE_FILE = part("full/storage.inc")
 STORAGE = b"".join(function(STORAGE_FILE, name) for name in (
     b"object_slot", b"object_value", b"address_node", b"load_address", b"load_object",
     b"address_of", b"indexed_node", b"member_node", b"member"))
-ENUMS_FILE = part("full/enums.inc")
+ENUMS_FILE = part("full/enumfixed.inc")
 ENUMS = function(ENUMS_FILE, b"enum_literal")
 PARAMETERS_FILE = part("parts/parameters.inc")
 PARAMETERS = b"".join(function(PARAMETERS_FILE, name) for name in (
