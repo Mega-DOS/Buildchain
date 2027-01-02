@@ -22,7 +22,7 @@ if __package__:
                                      PARSER as EXPRESSION_PARSER,
                                      SOURCE as EXPRESSION_SOURCE)
     from .output_fixture import INTERFACE, SOURCE
-    from .scanner_fixture import SOURCE as SCANNER_SOURCE, SCANNER
+    from .scanner_fixture import SOURCE as SCANNER_SOURCE, SCANNER, function as scanner_function
 else:
     import full_parts
     import host
@@ -30,17 +30,14 @@ else:
                                     PARSER as EXPRESSION_PARSER,
                                     SOURCE as EXPRESSION_SOURCE)
     from output_fixture import INTERFACE, SOURCE
-    from scanner_fixture import SOURCE as SCANNER_SOURCE, SCANNER
+    from scanner_fixture import SOURCE as SCANNER_SOURCE, SCANNER, function as scanner_function
 from shutil import copy2, copytree, which
 
 HERE = Path(__file__).resolve().parent
 
 
 def scanner_predicates():
-    source = (HERE / "full" / "tokens.inc").read_bytes()
-    begin = source.index(b"static bool letter")
-    end = source.index(b"\n\nstatic void decimal_digits", begin)
-    return source[begin:end] + b"\n"
+    return scanner_function(b"letter") + scanner_function(b"digit")
 
 
 class LinuxChecks(unittest.TestCase):
@@ -1046,13 +1043,13 @@ class LinuxChecks(unittest.TestCase):
 
         outer.write_bytes(b'#include "depth-0.h"\n')
         depth = []
-        for index in range(9):
-            contents = (f'#include "depth-{index + 1}.h"\n'.encode() if index < 8
+        for index in range(31):
+            contents = (f'#include "depth-{index + 1}.h"\n'.encode() if index < 30
                         else b"/* not reached */\n")
             depth.append(self.source(f"depth-{index}.h", contents))
         excessive = subprocess.run(command, capture_output=True, timeout=10)
         self.assertEqual(excessive.returncode, 1)
-        self.assertEqual(excessive.stderr, f"{depth[6]}:1 - header limit\r\n".encode())
+        self.assertEqual(excessive.stderr, f"{depth[29]}:1 - header limit\r\n".encode())
 
         repeated = self.source("repeated.h", b"/* empty declaration stream */\n")
         root.write_bytes((b'#include "repeated.h"\n' * 33) +
