@@ -10,7 +10,10 @@ names.inc 2264
 integers.inc 2067
 nodes.inc 2589
 records.inc 4998
-enums.inc 1982
+enumfixed.inc 606
+enumcommon.inc 703
+enumstore.inc 53
+enumtail.inc 620
 locals.inc 2311
 storage.inc 4858
 parameters.inc 4444

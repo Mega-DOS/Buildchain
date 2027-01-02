@@ -68,7 +68,14 @@ class ScaleChecks(unittest.TestCase):
             "node_rows_per_function": 128,
             "usable_nodes_per_function": 127,
             "nesting": 24,
+            "stored_source_offset_bits": 64,
         })
+        support = {Path(path).name for path in report["support_sources"]}
+        self.assertTrue({"cc.c", "host_limits.h", "host_state.h", "host_put.h",
+                         "host_enum.h", "host_enumstore.h", "enumcommon.inc",
+                         "enumtail.inc", "bootstrap_host.c", "linux_runtime.c"} <= support)
+        self.assertTrue({"limits.inc", "put.inc", "enumfixed.inc", "enumstore.inc"}
+                        .isdisjoint(support))
         self.assertEqual(len(report["translations"]), 1)
         requirements = report["translations"][0]["requirements"]
         self.assertEqual(requirements["functions"], scale.function_count())

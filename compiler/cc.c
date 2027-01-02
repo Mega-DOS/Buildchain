@@ -22,7 +22,18 @@
 #include "parts/integers.inc"
 #include "parts/nodes.inc"
 #include "parts/records.inc"
-#include "parts/enums.inc"
+#ifdef CC_HOSTED
+#include "host_enum.h"
+#else
+#include "parts/enumfixed.inc"
+#endif
+#include "parts/enumcommon.inc"
+#ifdef CC_HOSTED
+#include "host_enumstore.h"
+#else
+#include "parts/enumstore.inc"
+#endif
+#include "parts/enumtail.inc"
 #include "parts/locals.inc"
 #include "parts/storage.inc"
 #include "parts/parameters.inc"

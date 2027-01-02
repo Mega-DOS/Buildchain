@@ -8,6 +8,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -128,6 +129,21 @@ def translation_requirements(source, assembly, diagnostics):
             "functions": len(re.findall(rb"(?m)^function ", diagnostics))}
 
 
+def compiler_sources(evidence, clang, flags, source):
+    """Ask the selected compiler for the exact hosted include closure."""
+    dependencies = evidence.command("identify compiler sources",
+                                    [clang, *flags, "-MM", source],
+                                    "compiler.sources", "compiler.sources.log")
+    rule = dependencies.replace(b"\\\n", b" ").decode()
+    _target, separator, names = rule.partition(":")
+    if not separator:
+        raise ValueError("missing compiler source dependencies")
+    paths = [Path(name).absolute() for name in shlex.split(names)]
+    if source not in paths or any(not path.is_file() for path in paths):
+        raise ValueError("invalid compiler source dependencies")
+    return paths
+
+
 def publish_image(image, destination):
     try:
         mode = destination.lstat().st_mode
@@ -150,18 +166,7 @@ def build(args, evidence):
     linker = evidence.tool("ld", "ld", b"GNU ld")
     objcopy = evidence.tool("objcopy", "objcopy", b"GNU objcopy")
     cc_source = HERE / "cc.c"
-    limits_source = HERE / "host_limits.h"
-    state_source = HERE / "host_state.h"
-    put_source = HERE / "host_put.h"
     runtime_source = HERE / "linux_runtime.c"
-    # The ordinary entry selects these files directly, without the joined-source manifest.
-    shared = ("preamble.inc", "state.inc", "streamhead.inc", "streams.inc",
-              "tokens.inc", "headers.inc", "names.inc", "integers.inc", "nodes.inc",
-              "records.inc", "enums.inc", "locals.inc", "storage.inc", "parameters.inc",
-              "statements.inc", "parser.inc", "amd64.inc", "functions.inc", "translate.inc")
-    support = [cc_source, limits_source, state_source, put_source, ADAPTER, runtime_source,
-               *((HERE / "parts" / name) for name in shared)]
-    evidence.report["support_sources"] = {str(path): identity(path.read_bytes()) for path in support}
     evidence.report["compiler_limits"] = {
         "workspace_bytes": args.workspace_limit,
         "assembly_bytes": HOST_ASSEMBLY_LIMIT,
@@ -171,6 +176,7 @@ def build(args, evidence):
         "node_rows_per_function": HOST_NODES,
         "usable_nodes_per_function": HOST_NODES - 1,
         "nesting": HOST_DEPTH,
+        "stored_source_offset_bits": 64,
     }
 
     compiler = work / "CC"
@@ -179,6 +185,11 @@ def build(args, evidence):
               f"-DCC_HOST_LOG={HOST_DIAGNOSTIC_LIMIT}",
               f"-DCC_HOST_FUNCTIONS={HOST_FUNCTIONS}", f"-DCC_HOST_NODES={HOST_NODES}",
               f"-DCC_HOST_DEPTH={HOST_DEPTH}"]
+    support = [*compiler_sources(evidence, clang, [*CFLAGS, *hosted], cc_source),
+               ADAPTER, runtime_source]
+    evidence.report["support_sources"] = {
+        str(path): identity(path.read_bytes()) for path in dict.fromkeys(support)
+    }
     evidence.command("bootstrap", [clang, *CFLAGS, *hosted, cc_source, ADAPTER, "-o", compiler],
                      "bootstrap.out", "bootstrap.log")
     entry = "stream_main" if args.stream else "program_main"

@@ -42,6 +42,15 @@ class LinuxChecks(unittest.TestCase):
         path.write_bytes(contents)
         return path
 
+    def source_at(self, name, body, mark, offset):
+        request = b"#pragma megados role program\n/*"
+        tail = b"*/\n"
+        padding = offset - len(request) - len(tail) - body.index(mark)
+        self.assertGreaterEqual(padding, 0)
+        contents = request + b"x" * padding + tail + body
+        self.assertEqual(contents.index(mark), offset)
+        return self.source(name, contents)
+
     def test_witness_keeps_the_high_word_of_the_result(self):
         built = self.build(HERE / "witness.c")
         self.assertEqual(built.returncode, 0, built.stderr.decode())
@@ -52,6 +61,29 @@ class LinuxChecks(unittest.TestCase):
         built = self.build(edited)
         self.assertEqual(built.returncode, 0, built.stderr.decode())
         self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000002\n"))
+
+    def test_hosted_source_offsets_cross_the_16_bit_boundary(self):
+        alias = (b"typedef long edge_alias;\n"
+                 b"long program_main(void) { edge_alias value = 7; return value; }\n")
+        for offset in (65535, 65536):
+            with self.subTest(alias_offset=offset):
+                source = self.source_at(f"alias-{offset}.c", alias, b"edge_alias", offset)
+                built = self.build(source)
+                self.assertEqual(built.returncode, 0, built.stderr.decode())
+                self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000007\n"))
+
+        names = (b"typedef long far_alias;\n"
+                 b"struct far_record { far_alias far_field; };\n"
+                 b"static struct far_record far_object;\n"
+                 b"enum far_enum { far_zero, far_one };\n"
+                 b"long far_helper(struct far_record *far_parameter) {\n"
+                 b"    far_alias far_local = far_parameter->far_field;\n"
+                 b"    return far_local + far_one;\n}\n"
+                 b"long program_main(void) { return far_helper(&far_object); }\n")
+        source = self.source_at("wide-offsets.c", names, b"far_alias", 70000)
+        built = self.build(source)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000001\n"))
 
     def test_link_separately_translated_caller_and_edited_helper(self):
         role = b"#pragma megados role program\n"

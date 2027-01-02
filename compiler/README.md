@@ -155,10 +155,19 @@ relocatable GNU LD step, objcopy, the runtime object and the final link.
 The hosted capacity adapter defaults to a 1,048,576-byte shared backing,
 524,288 assembly bytes, 65,536 diagnostic bytes and 256 signature rows (255
 usable). The Linux driver records those bounds under `compiler_limits`;
-`--workspace-limit` can select a smaller backing for a measured run. The fixed Stage 0 adapter
-remains at 40,960 shared bytes, 32,768 assembly bytes, 4,096 diagnostic bytes
-and 32 signature rows (31 usable). Both adapters use the same scanner, parser
-and emitter. GNU AS and LD have no lower configured capacity in this run.
+`--workspace-limit` can select a smaller backing for a measured run. The fixed
+Stage 0 adapter remains at 40,960 shared bytes, 32,768 assembly bytes, 4,096
+diagnostic bytes and 32 signature rows (31 usable). Both adapters use the same
+scanner, parser and emitter. GNU AS and LD have no lower configured capacity
+in this run.
+
+The fixed enum adapter packs a source offset below 65,536 with its value. The
+hosted [enum adapter](host_enum.h) keeps separate 64-bit name offsets and
+values. The Linux boundary check places a typedef at offsets 65,535 and 65,536,
+then uses a typedef, record tag, field, static object, parameter, local,
+enumerator and function after byte 70,000. All other retained source positions
+already occupy 64-bit file, name, record, local or IR-origin rows; active
+cursors are unsigned and the Linux driver caps backing at 16 MiB.
 
 The qualification also computes a 384-byte fixed-frame call path from the
 production-CC-generated System V assembly. That figure deliberately excludes
@@ -555,7 +564,7 @@ in the report. The guest does not supply a TUI library for this test.
 
 ### Use the complete public header
 
-[CC](parts/enums.inc) accepts named file-scope enums with one or more
+[CC](parts/enumcommon.inc) accepts named file-scope enums with one or more
 identifiers and an optional trailing comma. Each list starts at zero
 and counts up by one. The names denote `int` constants and share the
 ordinary namespace with functions and typedefs. A parameter or local
@@ -789,7 +798,10 @@ on its published compiler revision.
 | [integers](parts/integers.inc) | LP64 promotions, common type, type spelling and integer typedefs |
 | [nodes](parts/nodes.inc) | Function storage, typed operations, byte locations and conversions |
 | [records](parts/records.inc) | Named structures, member types, checked layout and constant queries |
-| [enums](parts/enums.inc) | Named enumerations, integer constants and function result types |
+| [enumfixed](parts/enumfixed.inc) | Fixed Stage 0 enumerator lookup and packed values |
+| [enumcommon](parts/enumcommon.inc) | Shared enumeration parsing and conflict checks |
+| [enumstore](parts/enumstore.inc) | Fixed Stage 0 offset and value packing |
+| [enumtail](parts/enumtail.inc) | Shared enumeration completion and function result types |
 | [locals](parts/locals.inc) | Fixed slots, definite assignment and constant byte indices |
 | [storage](parts/storage.inc) | Static record objects, array addresses and direct field operations |
 | [parameters](parts/parameters.inc) | Signature types, named parameters and checked operands |
@@ -803,10 +815,13 @@ The ordinary host entry is [cc.c](cc.c). Its fixed path selects the parts with
 literal C includes in manifest order. Compile it directly for routine host
 inspection; changing an included part is picked up by the next build without
 editing a size or digest manifest. The hosted path swaps only the
-[capacity](host_limits.h), [translation backing](host_state.h) and
-[diagnostic capacity](host_put.h) adapters. It gives the same implementation
-larger bounded arrays; it does not join, preprocess or partition a user
-translation. The duplicated fixed list in
+[capacity](host_limits.h), [translation backing](host_state.h),
+[diagnostic capacity](host_put.h), [wide enum](host_enum.h) and
+[wide enum storage](host_enumstore.h) adapters. It gives the same
+implementation larger bounded arrays; it does not join, preprocess or
+partition a user translation. Clang's dependency output supplies the exact
+hosted include inventory recorded in `support_sources`; the driver has no
+second hand-maintained part list. The duplicated fixed list in
 `cc.c` and [parts/order](parts/order) is deliberate. The host compiler follows
 literal includes, while the Stage 0 bridge needs an ordered byte-copy plan
 with no preprocessing. Keep the fixed path in manifest order and review both
@@ -839,7 +854,7 @@ success. [Fault tests](test_source_parts.py) cover omissions, duplicates,
 wrong order, changed bytes, failed writes and retry. The Stage 0 host tests
 and `make compiler-q35` reconstruct fresh bytes themselves.
 
-For the Stage 0 bridge, read the 348-byte ASCII manifest, bounded at 1 KiB.
+For the Stage 0 bridge, read the 404-byte ASCII manifest, bounded at 1 KiB.
 Each LF-terminated line contains a leaf name, one space and its decimal byte
 count. Require unique names and the stated lengths. Copy the parts in that
 order into one new destination. Check each end of input and append **no
