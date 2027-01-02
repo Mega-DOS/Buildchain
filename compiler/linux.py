@@ -26,6 +26,28 @@ def identity(data):
     return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
+def acquired_headers(capture):
+    if not capture.exists():
+        return []
+    records = capture.read_bytes()
+    headers = []
+    at = 0
+    # Keep complete records if a failed evidence write cut off the last one.
+    while at < len(records):
+        boundary = records.find(b"\0", at)
+        if boundary < 0:
+            break
+        device, inode, size, path = records[at:boundary].split(b" ", 3)
+        start = boundary + 1
+        end = start + int(size)
+        if end > len(records):
+            break
+        headers.append({"path": os.fsdecode(path), "device": int(device), "inode": int(inode),
+                        "input": capture.name, "offset": start, **identity(records[start:end])})
+        at = end
+    return headers
+
+
 class Evidence:
     def __init__(self, work, output):
         self.work = work
@@ -136,17 +158,20 @@ def build(args, evidence):
     entry_prefix = f"function {entry} ".encode()
     entries = []
     objects = []
-    search = [arg for directory in args.includes for arg in ("-I", directory)]
+    search = [arg for directory in args.includes for arg in ("-I", directory.absolute())]
     for index, source in enumerate(args.sources):
         source = source.absolute()
         snapshot = f"{index}.source"
-        evidence.report["translations"].append(
-            {"source": str(source), "input": snapshot, "compiler": compiler.name}
-        )
-        raw = evidence.command(f"translate {index}",
-                               [compiler, str(args.assembly_limit), "4096", "--source", source,
-                                "--snapshot", work / snapshot, "--protect-output", args.output,
-                                *search], f"{index}.s", f"{index}.cc.log")
+        capture = work / f"{index}.headers"
+        translation = {"source": str(source), "input": snapshot, "compiler": compiler.name}
+        evidence.report["translations"].append(translation)
+        try:
+            raw = evidence.command(f"translate {index}",
+                                   [compiler, str(args.assembly_limit), "4096", "--source", source,
+                                    "--snapshot", work / snapshot, "--header-evidence", capture,
+                                    "--protect-output", args.output, *search], f"{index}.s", f"{index}.cc.log")
+        finally:
+            translation["headers"] = acquired_headers(capture)
         entries.extend(line for line in (work / f"{index}.cc.log").read_bytes().splitlines()
                        if line.startswith(entry_prefix))
         adapted = work / f"{index}.elf.s"

@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import host
+
 
 HERE = Path(__file__).resolve().parent
 
@@ -42,6 +44,108 @@ class LinuxChecks(unittest.TestCase):
         path.write_bytes(contents)
         return path
 
+    def compile_cc(self):
+        compiler = self.work / "CC"
+        subprocess.run(host.command(os.environ.get("CLANG", "clang"), compiler), check=True)
+        return compiler
+
+    def test_cached_header_uses_each_include_spelling_for_quoted_children(self):
+        compiler = self.compile_cc()
+        for directory in ("first", "second"):
+            (self.work / directory).mkdir()
+        wrapper = self.source("first/wrapper.h", b'#include "leaf.h"\n')
+        alias = self.work / "second/wrapper.h"
+        early = self.source("first/leaf.h", b"long early(void) { return 19; }\n")
+        tail = self.source("second/leaf.h", b"long tail(void) { return 22; }\n")
+        root = self.source("root.c", b'#include "first/wrapper.h"\n'
+                           b'#include "second/wrapper.h"\n'
+                           b"long program_main(void) { return early() + tail(); }\n")
+        for link in (os.link, os.symlink):
+            link(wrapper, alias)
+            with self.subTest(link=link.__name__, interface="direct"):
+                direct = subprocess.run([compiler, "32768", "4096", "--source", root],
+                                        capture_output=True, timeout=10)
+                self.assertEqual(direct.returncode, 0, direct.stderr.decode())
+                self.assertEqual(direct.stdout.count(b"\nearly:\n"), 1)
+                self.assertEqual(direct.stdout.count(b"\ntail:\n"), 1)
+            with self.subTest(link=link.__name__, interface="driver"):
+                built = self.build(root)
+                self.assertEqual(built.returncode, 0, built.stderr.decode())
+                evidence = Path(built.stdout.decode().strip())
+                self.assertEqual((evidence / "0.s").read_bytes(), direct.stdout)
+                self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
+                self.check_acquired_headers(built, [wrapper, early, tail])
+            alias.unlink()
+
+        os.link(wrapper, alias)
+        root.write_bytes(b'#include "first/wrapper.h"\n#include "second/wrapper.h"\n'
+                         b"long program_main(void) { return early(); }\n")
+        command = [compiler, "32768", "4096", "--source", root, "-I", self.work]
+        wrapper.write_bytes(b'#pragma once\n#include "leaf.h"\n')
+        once = subprocess.run(command, capture_output=True, timeout=10, check=True)
+        self.assertEqual(once.stdout.count(b"\nearly:\n"), 1)
+        self.assertNotIn(b"\ntail:\n", once.stdout)
+        wrapper.write_bytes(b'#include <second/wrapper.h>\n')
+        cycle = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual(cycle.returncode, 1)
+        self.assertIn(b"recursive include\r\n", cycle.stderr)
+        self.assertEqual(cycle.stdout, b"")
+
+    def check_acquired_headers(self, built, originals):
+        evidence = Path(built.stdout.decode().strip())
+        report = json.loads((evidence / "report.json").read_text())
+        headers = report["translations"][0]["headers"]
+        self.assertEqual(len(headers), len(originals))
+        for header, original in zip(headers, originals):
+            data = original.read_bytes()
+            info = original.stat()
+            self.assertEqual(header, {"path": str(original), "input": "0.headers", "offset": header["offset"],
+                                      "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                                      "device": info.st_dev, "inode": info.st_ino})
+            capture = (evidence / header["input"]).read_bytes()
+            start = header["offset"]
+            self.assertEqual(capture[start:start + header["bytes"]], data)
+
+    def test_driver_keeps_acquired_header_evidence_on_success_and_failure(self):
+        root = self.source("root.c", b'#include "outer.h"\n#include "last.h"\n'
+                           b"long program_main(void) { return early() + tail(); }\n")
+        outer = self.source("outer.h", b'#include "early.h"\n')
+        early = self.source("early.h", b"long early(void) { return 19; }\n")
+        last = self.source("last.h", b"long tail(void) { return 22; }\n")
+        success = self.build(root)
+        self.assertEqual(success.returncode, 0, success.stderr.decode())
+        self.check_acquired_headers(success, [outer, early, last])
+        saved = self.exe.read_bytes()
+        last.write_bytes(b"long tail(void) { return ; }\n")
+        malformed = self.build(root)
+        self.assertNotEqual(malformed.returncode, 0)
+        self.check_acquired_headers(malformed, [outer, early, last])
+        self.assertEqual(self.exe.read_bytes(), saved)
+        last.unlink()
+        missing = self.build(root)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn(b"missing header", missing.stderr)
+        self.check_acquired_headers(missing, [outer, early])
+        self.assertEqual(self.exe.read_bytes(), saved)
+
+    def test_direct_cc_detects_a_failed_output_write_on_short_translations(self):
+        compiler = self.compile_cc()
+        text = b"long program_main(void) { return 7; }\n"
+        root = self.source("root.c", text)
+        for options, data in (((), text), (("--source", root), b"")):
+            with self.subTest(options=options), open("/dev/full", "wb") as full:
+                refused = subprocess.run([compiler, "32768", "4096", *options], input=data,
+                                         stdout=full, stderr=subprocess.PIPE, timeout=10)
+                self.assertEqual(refused.returncode, 1)
+                self.assertEqual(refused.stderr, b"byte %d - output full\r\n" % len(text))
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as closed_pipe:
+            refused = subprocess.run([compiler, "32768", "4096", "--source", root],
+                                     stdout=closed_pipe, stderr=subprocess.PIPE, timeout=10)
+        self.assertEqual(refused.returncode, 1)
+        self.assertEqual(refused.stderr, b"byte %d - output full\r\n" % len(text))
+
     def test_witness_keeps_the_high_word_of_the_result(self):
         built = self.build(HERE / "witness.c")
         self.assertEqual(built.returncode, 0, built.stderr.decode())
@@ -68,7 +172,8 @@ class LinuxChecks(unittest.TestCase):
         translation = next(stage for stage in report["stages"] if stage["stage"] == "translate 0")
         self.assertEqual(translation["argv"], [str(evidence / "CC"), "32768", "4096",
                                                 "--source", str(root), "--snapshot",
-                                                str(evidence / "0.source"), "--protect-output", str(self.exe)])
+                                                str(evidence / "0.source"), "--header-evidence",
+                                                str(evidence / "0.headers"), "--protect-output", str(self.exe)])
         assembly = (evidence / "0.s").read_bytes()
         self.assertLess(assembly.index(b"early:\n"), assembly.index(b"tail:\n"))
         self.assertLess(assembly.index(b"tail:\n"), assembly.index(b"program_main:\n"))
@@ -374,16 +479,17 @@ class LinuxChecks(unittest.TestCase):
                          instructions + b'.section .note.GNU-stack,"",@progbits\n')
         self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000011\n"))
         translation = report["translations"][0]
-        self.assertEqual(translation, {"source": str(source), "input": "0.source", "compiler": "CC"})
+        self.assertEqual(translation, {"source": str(source), "input": "0.source", "compiler": "CC", "headers": []})
         for label, path in (("CC", compiler), ("0.source", source), ("image", self.exe)):
             contents = path.read_bytes()
             self.assertEqual(report["artifacts"][label],
                              {"bytes": len(contents), "sha256": hashlib.sha256(contents).hexdigest()})
         self.assertEqual(set(report["tools"]), {"clang", "as", "ld", "objcopy"})
         stages = {stage["stage"]: stage for stage in report["stages"]}
-        self.assertEqual(stages["translate 0"]["argv"], [str(compiler), "32768", "4096",
-                                                         "--source", str(source), "--snapshot",
-                                                         str(evidence / "0.source"), "--protect-output", str(self.exe)])
+        self.assertEqual(stages["translate 0"]["argv"],
+                         [str(compiler), "32768", "4096", "--source", str(source),
+                          "--snapshot", str(evidence / "0.source"), "--header-evidence",
+                          str(evidence / "0.headers"), "--protect-output", str(self.exe)])
         self.assertEqual(stages["translate 0"]["returncode"], 0)
         self.assertEqual(stages["combine"]["argv"][1], "-r")
         self.assertEqual(stages["localize"]["argv"][1], "--keep-global-symbol=program_main")

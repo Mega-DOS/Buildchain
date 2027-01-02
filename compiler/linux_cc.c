@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -15,15 +16,34 @@
 #define CC_NAMED_SOURCE
 #include "cc.c"
 
+// Match the shared file row layout in parts/headers.inc. Derive the row
+// count from that table so this adapter uses the same header capacity.
+enum { FILE_WORDS = 6, FILE_FIRST = 1, FILE_END = 2, FILE_STATE = 3 };
+enum { FILE_ROWS = sizeof files / (sizeof files[0] * FILE_WORDS) };
+static_assert(sizeof files == FILE_ROWS * FILE_WORDS * sizeof files[0]);
+
 static struct {
     char *path;
     dev_t device;
     ino_t inode;
-} opened[9];
+} opened[FILE_ROWS];
 static char **include_roots;
 static unsigned root_count;
 static const char *protected_output;
 static const char *root_snapshot;
+static FILE *header_evidence;
+
+static void record_header(const char *path, const struct stat *file, unsigned row, unsigned mark) {
+    if (!header_evidence) return;
+    unsigned first = files[row+FILE_FIRST];
+    unsigned count = files[row+FILE_END] - first;
+    // A NUL ends the pathname. The byte count bounds the immutable payload.
+    if (fprintf(header_evidence, "%llu %llu %u %s", (unsigned long long)file->st_dev,
+                (unsigned long long)file->st_ino, count, path) < 0 ||
+        fputc(0, header_evidence) == EOF ||
+        fwrite(workspace + first, 1, count, header_evidence) != count || fflush(header_evidence))
+        fail(mark, "header evidence failed");
+}
 
 static void snapshot_root(unsigned count) {
     FILE *copy = fopen(root_snapshot, "wbx");
@@ -58,10 +78,10 @@ static bool append_source(int fd, unsigned row, unsigned mark) {
         }
     }
     // The pending bytes occupy unused space until the complete read passes.
-    files[row+1] = length;
+    files[row+FILE_FIRST] = length;
     length += count;
-    files[row+2] = length;
-    files[row+3] = 0;
+    files[row+FILE_END] = length;
+    files[row+FILE_STATE] = 0;
     return true;
 }
 
@@ -86,17 +106,26 @@ static int open_source(const char *path, unsigned mark, bool root) {
         for (unsigned i = 0; i <= headers; ++i) {
             if (opened[i].device == file.st_dev && opened[i].inode == file.st_ino) {
                 close(fd);
-                return (int)(i * 6);
+                unsigned row = i * FILE_WORDS;
+                // Bytes and once/cycle state belong to the inode. A fresh
+                // traversal uses the path selected by this include.
+                if (row && !files[row+FILE_STATE] && strcmp(path, opened[i].path)) {
+                    char *spelling = strdup(path);
+                    if (!spelling) { fail(mark, "read failed"); return -1; }
+                    free(opened[i].path);
+                    opened[i].path = spelling;
+                }
+                return (int)row;
             }
         }
-        if (headers == 8) {
+        if (headers == FILE_ROWS - 1) {
             close(fd);
             fail(mark, "header limit");
             return -1;
         }
     }
     unsigned i = root ? 0 : headers + 1;
-    unsigned row = i * 6;
+    unsigned row = i * FILE_WORDS;
     char *name = strdup(path);
     if (!name) {
         close(fd);
@@ -110,7 +139,10 @@ static int open_source(const char *path, unsigned mark, bool root) {
     opened[i].path = name;
     opened[i].device = file.st_dev;
     opened[i].inode = file.st_ino;
-    if (!root) headers = i;
+    if (!root) {
+        headers = i;
+        record_header(path, &file, row, mark);
+    }
     return (int)row;
 }
 
@@ -128,11 +160,12 @@ static int search_directory(const char *dir, size_t size, const char *name, unsi
 static unsigned source_header(unsigned at, unsigned size, unsigned mark) {
     if (!named_source()) return framed_header(at, size, mark);
     char name[64];
+    if (size >= sizeof name) { fail(mark, "header name limit"); return 0; }
     memcpy(name, workspace + at, size);
     name[size] = '\0';
     int row = -1;
     if (workspace[at - 1] == '"') {
-        const char *parent = opened[file_row / 6].path;
+        const char *parent = opened[file_row / FILE_WORDS].path;
         const char *slash = strrchr(parent, '/');
         row = search_directory(parent, slash ? (size_t)(slash - parent + 1) : 0, name, mark);
     }
@@ -144,21 +177,32 @@ static unsigned source_header(unsigned at, unsigned size, unsigned mark) {
 }
 
 int main(int argc, char **argv) {
+    // The compiler checks each write before reporting success. Let that
+    // check see a full destination or closed pipe as soon as it writes.
+    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR ||
+        setvbuf(stdout, nullptr, _IONBF, 0) || setvbuf(stderr, nullptr, _IONBF, 0)) return 2;
     if (argc < 4 || strcmp(argv[3], "--source")) return counted_main(argc, argv);
     if (argc < 5) return 2;
+    const char *header_capture = nullptr;
     include_roots = argv + 5;
     for (int i = 5; i < argc; i += 2) {
         if (i + 1 == argc) return 2;
         if (!strcmp(argv[i], "-I")) include_roots[root_count++] = argv[i+1];
         else if (!strcmp(argv[i], "--snapshot")) root_snapshot = argv[i+1];
+        else if (!strcmp(argv[i], "--header-evidence")) header_capture = argv[i+1];
         else if (!strcmp(argv[i], "--protect-output")) protected_output = argv[i+1];
         else return 2;
     }
     output_room = strtoul(argv[1], nullptr, 10);
     log_room = strtoul(argv[2], nullptr, 10);
     files[0] = 1;
-    if (open_source(argv[4], 0, true) < 0) fail(0, "missing source");
+    if (header_capture) {
+        header_evidence = fopen(header_capture, "wbx");
+        if (!header_evidence) fail(0, "header evidence failed");
+    }
+    if (!error && open_source(argv[4], 0, true) < 0) fail(0, "missing source");
     int status = (int)stream_main();
-    for (unsigned i = 0; i < sizeof opened / sizeof opened[0]; ++i) free(opened[i].path);
+    if (header_evidence && fclose(header_evidence)) status = 2;
+    for (unsigned i = 0; i < FILE_ROWS; ++i) free(opened[i].path);
     return status;
 }

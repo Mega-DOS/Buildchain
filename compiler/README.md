@@ -80,8 +80,12 @@ The driver prints a fresh sibling directory for each attempt. Clang builds
 [Linux adapter](linux_cc.c) includes the ordinary [compiler entry](cc.c)
 and serves both named and counted inputs. For each translation, CC opens
 the original root path and records its bytes in the indexed `.source` file
-once a bounded read completes. Read the unaltered `.s` and `.cc.log` files
-for its assembly and diagnostics.
+once a bounded read completes. CC saves each newly acquired header's bytes
+in the indexed `.headers` capture. Each translation in `report.json` lists
+its headers with the selected absolute path, device and inode, and capture
+file, byte offset, size and SHA-256. These identities describe the bytes
+CC acquired and survive a later include or translation failure. Read the
+unaltered `.s` and `.cc.log` files for assembly and diagnostics.
 
 GNU AS reads the separate `.elf.s` files. The driver removes an exact
 leading `.role program` line, aligns the base of the first `.bss`
@@ -106,10 +110,13 @@ on replacement. A non-executable file takes the candidate's executable mode.
 The report records a rejected publication and retains the staged image.
 A failed compile, link or publication leaves a saved executable runnable.
 To exercise a counted short write, pass `--assembly-limit 8`. The attempt
-retains the eight-byte prefix and the diagnostic. Run the saved executable
-after the failure, then repeat the build with the default capacity.
+retains the eight-byte prefix and the diagnostic. Direct CC also diagnoses
+a refused write to its assembly output, including a full device or a closed
+pipe. Run the saved executable after a failed build, then repeat the build
+with the default capacity.
 
-One Linux reference run used `/usr/bin/clang` (Clang 23.1.8) and
+The Linux reference run at [7a797d5](https://github.com/Mega-DOS/Buildchain/commit/7a797d5ac496cfdd762a0b3964d2beae1ede4063)
+used `/usr/bin/clang` (Clang 23.1.8) and
 `/usr/bin/as`, `/usr/bin/ld` and `/usr/bin/objcopy` (GNU binutils
 2.47.20260726). The 284-byte witness produced 757 bytes of raw assembly,
 a 1,040-byte assembler object, a 1,192-byte localized object and a
@@ -756,8 +763,10 @@ build. The focused test builds from a private copy and confirms the changed
 output.
 
 Pass `--source` after the two stream capacities to have CC open a named
-file. A quoted header searches the including file's directory first.
-Repeat `-I DIR` to add search roots in argument order. Angle includes start
+file. A quoted header searches the directory of the path selected for
+its including file. Each traversal can select a different path to a cached
+header. Cached bytes, `#pragma once` and cycle checks use the file's device
+and inode. Repeat `-I DIR` to add search roots in argument order. Angle includes start
 with those roots. The Linux driver forwards its own `-I` options to CC.
 
 ```sh
