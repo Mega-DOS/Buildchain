@@ -43,13 +43,14 @@ class Evidence:
         self.report = {"output": str(output), "tools": {}, "support_sources": {},
                        "translations": [], "stages": []}
 
-    def tool(self, key, name, version_prefix):
+    def tool(self, key, name, version_prefix, arguments=("--version",), environment=None):
         path = shutil.which(name)
         if path is None:
             raise ValueError(f"tool not found: {name}")
         path = Path(path).absolute()
-        version = self.command(f"identify {key}", [path, "--version"],
-                               f"{key}.version", f"{key}.version.log")
+        version = self.command(f"identify {key}", [path, *arguments],
+                               f"{key}.version", f"{key}.version.log",
+                               environment=environment)
         if version_prefix not in version.partition(b"\n")[0]:
             raise ValueError(f"expected {version_prefix.decode()} from {path}")
         self.report["tools"][key] = {"path": str(path), "realpath": str(path.resolve()),
@@ -198,14 +199,15 @@ def publish_image(image, destination):
 
 def build(args, evidence):
     work = evidence.work
-    clang = evidence.tool("clang", args.clang, b"clang version")
+    environment = compiler_environment()
+    evidence.report["compiler_environment"] = {"unset": list(COMPILER_ENVIRONMENT_VARIABLES)}
+    clang = evidence.tool("clang", args.clang, b"clang version",
+                          ("--no-default-config", "--version"), environment)
     assembler = evidence.tool("as", "as", b"GNU assembler")
     linker = evidence.tool("ld", "ld", b"GNU ld")
     objcopy = evidence.tool("objcopy", "objcopy", b"GNU objcopy")
     cc_source = HERE / "cc.c"
     runtime_source = HERE / "linux_runtime.c"
-    environment = compiler_environment()
-    evidence.report["compiler_environment"] = {"unset": list(COMPILER_ENVIRONMENT_VARIABLES)}
     evidence.report["compiler_limits"] = {
         "workspace_bytes": args.workspace_limit,
         "assembly_bytes": HOST_ASSEMBLY_LIMIT,

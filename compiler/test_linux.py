@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from shutil import copy2, copytree
+from shutil import copy2, copytree, which
 
 
 HERE = Path(__file__).resolve().parent
@@ -24,9 +24,10 @@ class LinuxChecks(unittest.TestCase):
         self.work = Path(workspace.name)
         self.exe = self.work / "program"
 
-    def build(self, *sources, options=(), output=None):
+    def build(self, *sources, options=(), output=None, environment=None):
         return subprocess.run([sys.executable, "-B", HERE / "linux.py", "-o", output or self.exe,
-                               *options, *sources], capture_output=True, timeout=60)
+                               *options, *sources], capture_output=True, timeout=60,
+                              env=environment)
 
     def run_program(self, data=b"", output=subprocess.PIPE, input_stream=None,
                     diagnostics=subprocess.PIPE):
@@ -150,6 +151,43 @@ class LinuxChecks(unittest.TestCase):
         for stage_name in ("identify compiler sources", "bootstrap", "runtime"):
             stage = next(row for row in report["stages"] if row["stage"] == stage_name)
             self.assertIn("--no-default-config", stage["argv"])
+
+    def test_clang_identification_ignores_private_default_config(self):
+        system_clang = Path(which(os.environ.get("CLANG", "clang"))).resolve()
+        clean = subprocess.run([system_clang, "--no-default-config", "--version"],
+                               capture_output=True, check=True)
+        target = next(line for line in clean.stdout.splitlines() if line.startswith(b"Target: "))
+        triple = target.removeprefix(b"Target: ").decode()
+
+        private = self.work / "private-clang"
+        private.mkdir()
+        clang = private / "clang"
+        clang.write_text(f"#!/bin/sh\nexec {system_clang} --config-user-dir={private} \"$@\"\n",
+                         encoding="ascii")
+        clang.chmod(0o755)
+        config = private / f"{triple}-clang.cfg"
+        config.write_text("--target=aarch64-unknown-linux-gnu\n", encoding="ascii")
+        hostile = os.environ.copy()
+        configured = subprocess.run([clang, "--version"], capture_output=True, check=True,
+                                    env=hostile)
+        self.assertIn(b"Target: aarch64-unknown-linux-gnu\n", configured.stdout)
+        self.assertIn(str(config).encode(), configured.stdout)
+
+        hostile["CCC_OVERRIDE_OPTIONS"] = "+--target=powerpc64-unknown-linux-gnu"
+        built = self.build(HERE / "witness.c", options=("--clang", clang), environment=hostile)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        evidence = Path(built.stdout.decode().strip())
+        version = (evidence / "clang.version").read_bytes()
+        self.assertIn(target + b"\n", version)
+        self.assertNotIn(b"Configuration file:", version)
+        report = json.loads((evidence / "report.json").read_text())
+        identified = next(stage for stage in report["stages"] if stage["stage"] == "identify clang")
+        self.assertEqual(identified["argv"], [str(clang), "--no-default-config", "--version"])
+        for tool in ("as", "ld", "objcopy"):
+            identified = next(stage for stage in report["stages"]
+                              if stage["stage"] == f"identify {tool}")
+            self.assertEqual(identified["argv"], [report["tools"][tool]["path"], "--version"])
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000001\n"))
 
     def test_link_separately_translated_caller_and_edited_helper(self):
         role = b"#pragma megados role program\n"
