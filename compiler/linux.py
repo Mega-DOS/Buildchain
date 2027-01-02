@@ -19,7 +19,15 @@ from time import perf_counter_ns
 
 HERE = Path(__file__).resolve().parent
 ADAPTER = HERE.parent / "experiments/ld/bootstrap_host.c"
-ASSEMBLY_LIMIT = 32768
+DEFAULT_ASSEMBLY_LIMIT = 32768
+DEFAULT_DIAGNOSTIC_LIMIT = 4096
+HOST_ASSEMBLY_LIMIT = 524288
+HOST_DIAGNOSTIC_LIMIT = 65536
+HOST_FUNCTIONS = 256
+HOST_NODES = 128
+HOST_DEPTH = 24
+HOST_WORKSPACE = 1048576
+HOST_WORKSPACE_LIMIT = 16777216
 CFLAGS = ("-std=c23", "-Wall", "-Wextra", "-Werror", "-O2")
 
 
@@ -142,13 +150,36 @@ def build(args, evidence):
     linker = evidence.tool("ld", "ld", b"GNU ld")
     objcopy = evidence.tool("objcopy", "objcopy", b"GNU objcopy")
     cc_source = HERE / "cc.c"
+    limits_source = HERE / "host_limits.h"
+    state_source = HERE / "host_state.h"
+    put_source = HERE / "host_put.h"
     runtime_source = HERE / "linux_runtime.c"
     # The ordinary entry selects these files directly, without the joined-source manifest.
-    support = [cc_source, ADAPTER, runtime_source, *sorted((HERE / "parts").glob("*.inc"))]
+    shared = ("preamble.inc", "state.inc", "streamhead.inc", "streams.inc",
+              "tokens.inc", "headers.inc", "names.inc", "integers.inc", "nodes.inc",
+              "records.inc", "enums.inc", "locals.inc", "storage.inc", "parameters.inc",
+              "statements.inc", "parser.inc", "amd64.inc", "functions.inc", "translate.inc")
+    support = [cc_source, limits_source, state_source, put_source, ADAPTER, runtime_source,
+               *((HERE / "parts" / name) for name in shared)]
     evidence.report["support_sources"] = {str(path): identity(path.read_bytes()) for path in support}
+    evidence.report["compiler_limits"] = {
+        "workspace_bytes": args.workspace_limit,
+        "assembly_bytes": HOST_ASSEMBLY_LIMIT,
+        "diagnostic_bytes": HOST_DIAGNOSTIC_LIMIT,
+        "signature_rows": HOST_FUNCTIONS,
+        "usable_signatures": HOST_FUNCTIONS - 1,
+        "node_rows_per_function": HOST_NODES,
+        "usable_nodes_per_function": HOST_NODES - 1,
+        "nesting": HOST_DEPTH,
+    }
 
     compiler = work / "CC"
-    evidence.command("bootstrap", [clang, *CFLAGS, cc_source, ADAPTER, "-o", compiler],
+    hosted = ["-DCC_HOSTED", f"-DCC_HOST_SPACE={args.workspace_limit}",
+              f"-DCC_HOST_OUTPUT={HOST_ASSEMBLY_LIMIT}",
+              f"-DCC_HOST_LOG={HOST_DIAGNOSTIC_LIMIT}",
+              f"-DCC_HOST_FUNCTIONS={HOST_FUNCTIONS}", f"-DCC_HOST_NODES={HOST_NODES}",
+              f"-DCC_HOST_DEPTH={HOST_DEPTH}"]
+    evidence.command("bootstrap", [clang, *CFLAGS, *hosted, cc_source, ADAPTER, "-o", compiler],
                      "bootstrap.out", "bootstrap.log")
     entry = "stream_main" if args.stream else "program_main"
     entry_prefix = f"function {entry} ".encode()
@@ -161,7 +192,8 @@ def build(args, evidence):
         translation = {"source": str(source.absolute()), "input": snapshot,
                        "compiler": compiler.name}
         evidence.report["translations"].append(translation)
-        raw = evidence.command(f"translate {index}", [compiler, str(args.assembly_limit), "4096"],
+        raw = evidence.command(f"translate {index}",
+                               [compiler, str(args.assembly_limit), str(args.diagnostic_limit)],
                                f"{index}.s", f"{index}.cc.log", data)
         diagnostics = (work / f"{index}.cc.log").read_bytes()
         translation["requirements"] = translation_requirements(data, raw, diagnostics)
@@ -199,14 +231,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-o", "--output", type=Path, required=True)
     parser.add_argument("--clang", default=os.environ.get("CLANG", "clang"))
-    parser.add_argument("--assembly-limit", type=int, default=ASSEMBLY_LIMIT,
+    parser.add_argument("--workspace-limit", type=int, default=HOST_WORKSPACE,
+                        help="compiled capacity for source plus staged assembly")
+    parser.add_argument("--assembly-limit", type=int, default=DEFAULT_ASSEMBLY_LIMIT,
                         help="capacity in bytes of each CC assembly output stream")
+    parser.add_argument("--diagnostic-limit", type=int, default=DEFAULT_DIAGNOSTIC_LIMIT,
+                        help="capacity in bytes of each CC diagnostic output stream")
     parser.add_argument("--stream", action="store_true",
                         help="use stream_main and map its counted streams to Linux stdio")
     parser.add_argument("sources", type=Path, nargs="+")
     args = parser.parse_args()
-    if not 0 <= args.assembly_limit <= ASSEMBLY_LIMIT:
-        parser.error(f"--assembly-limit must be between 0 and {ASSEMBLY_LIMIT}")
+    if not 1 <= args.workspace_limit <= HOST_WORKSPACE_LIMIT:
+        parser.error(f"--workspace-limit must be between 1 and {HOST_WORKSPACE_LIMIT}")
+    if not 0 <= args.assembly_limit <= HOST_ASSEMBLY_LIMIT:
+        parser.error(f"--assembly-limit must be between 0 and {HOST_ASSEMBLY_LIMIT}")
+    if not 0 <= args.diagnostic_limit <= HOST_DIAGNOSTIC_LIMIT:
+        parser.error(f"--diagnostic-limit must be between 0 and {HOST_DIAGNOSTIC_LIMIT}")
 
     try:
         if platform.system() != "Linux" or platform.machine() != "x86_64":

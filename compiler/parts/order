@@ -1,4 +1,9 @@
-streams.inc 2898
+preamble.inc 289
+limits.inc 81
+state.inc 1105
+streamhead.inc 446
+put.inc 458
+streams.inc 519
 tokens.inc 4592
 headers.inc 5698
 names.inc 2264

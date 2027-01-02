@@ -2,8 +2,8 @@
 
 The values form one arithmetic series.  The answer therefore comes from
 the series, not from production CC's output.  Every generated definition is
-reachable from program_main; whitespace padding is used only at the measured
-workspace boundary.
+reachable from program_main. The exact-fit run changes the hosted backing
+limit; it does not pad or split this translation.
 
 Mega-DOS contributors and OpenAI Codex. MIT, see ../LICENSE.
 """
@@ -13,8 +13,12 @@ from pathlib import Path
 import subprocess
 import sys
 
+import linux
 
-SPACE = 40960
+
+HOST_SPACE = linux.HOST_WORKSPACE
+HOST_OUTPUT = linux.HOST_ASSEMBLY_LIMIT
+HOST_LOG = linux.HOST_DIAGNOSTIC_LIMIT
 # The reviewed Stage 0 compiler measurements in README.md.  A deliberate
 # compiler-source change must refresh both the reference and this qualification.
 COMPILER_FUNCTIONS = 105
@@ -35,11 +39,11 @@ def unit_name(index):
     return f"scale_unit_{index:02d}".encode()
 
 
-def unit(index, change=0):
-    """Return one independently translatable unit with twelve live leaves."""
+def unit(index, change=0, overflow=False):
+    """Return one group of definitions in the compiler-sized translation."""
     if not 0 <= index < UNITS or change not in (0, 1):
         raise ValueError("invalid scale unit")
-    pieces = [b"#pragma megados role program\n"]
+    pieces = []
     first_group = index * GROUPS
     for group in range(first_group, first_group + GROUPS):
         pieces.append(b"static long " + group_name(group)
@@ -50,6 +54,9 @@ def unit(index, change=0):
                 magnitude += change
             pieces.append(b"    accumulated_directory_bytes = accumulated_directory_bytes + "
                           + str(magnitude).encode() + b";\n")
+        if overflow and group == UNITS * GROUPS - 1:
+            pieces.append(b"    accumulated_directory_bytes = "
+                          b"accumulated_directory_bytes + 1;\n")
         pieces.append(b"    return accumulated_directory_bytes;\n}\n\n")
     pieces.append(b"long " + unit_name(index) + b"(void) {\n    return "
                   + b" + ".join(group_name(group) + b"()" for group in range(
@@ -58,27 +65,23 @@ def unit(index, change=0):
 
 
 def entry():
-    declarations = b"".join(b"long " + unit_name(index) + b"(void);\n"
-                            for index in range(UNITS))
-    return (b"#pragma megados role program\n" + declarations
-            + b"long program_main(void) {\n    return "
+    return (b"long program_main(void) {\n    return "
             + b" + ".join(unit_name(index) + b"()" for index in range(UNITS))
             + b";\n}\n")
 
 
-def sources(change=0):
-    return [unit(index, change) for index in range(UNITS)] + [entry()]
+def translation(change=0, overflow=False):
+    return (b"#pragma megados role program\n"
+            + b"".join(unit(index, change, overflow) for index in range(UNITS))
+            + entry())
 
 
 def write_sources(directory, change=0):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    paths = []
-    for index, contents in enumerate(sources(change)):
-        path = directory / (f"unit-{index:02d}.c" if index < UNITS else "entry.c")
-        path.write_bytes(contents)
-        paths.append(path)
-    return paths
+    path = directory / "scale.c"
+    path.write_bytes(translation(change))
+    return [path]
 
 
 def answer(change=0):
@@ -90,31 +93,21 @@ def function_count():
     return UNITS * (GROUPS + 1) + 1
 
 
-def exact_fit(source, assembly_bytes):
-    """Move the real first token so source plus assembly fills SPACE."""
-    size = SPACE - assembly_bytes
-    if len(source) > size:
-        raise ValueError("scale unit does not fit measured workspace")
-    request, body = source.split(b"\n", 1)
-    return request + b"\n" + body.rjust(size - len(request) - 1)
-
-
-def static_stack_bytes(assemblies):
-    """Measure the longest generated call path from fixed AMD64 frames."""
+def generated_stack_bytes(assembly):
+    """Measure generated fixed frames, excluding the Clang Linux runtime."""
     import re
 
     pattern = rb"(?m)^(\w+):\n pushq %rbp\n movq %rsp, %rbp\n subq \$(\d+), %rsp\n"
     frames, calls = {}, {}
-    for assembly in assemblies:
-        starts = list(re.finditer(pattern, assembly))
-        for i, match in enumerate(starts):
-            end = starts[i + 1].start() if i + 1 < len(starts) else len(assembly)
-            name = match[1]
-            if name in frames:
-                raise ValueError(f"repeated scale function {name.decode()}")
-            frames[name] = 16 + int(match[2])
-            calls[name] = set(re.findall(rb"(?m)^ call (\w+)$",
-                                         assembly[match.end():end]))
+    starts = list(re.finditer(pattern, assembly))
+    for i, match in enumerate(starts):
+        end = starts[i + 1].start() if i + 1 < len(starts) else len(assembly)
+        name = match[1]
+        if name in frames:
+            raise ValueError(f"repeated scale function {name.decode()}")
+        frames[name] = 16 + int(match[2])
+        calls[name] = set(re.findall(rb"(?m)^ call (\w+)$",
+                                     assembly[match.end():end]))
     if len(frames) != function_count() or b"program_main" not in frames:
         raise ValueError("incomplete scale call graph")
     if set().union(*calls.values()) - frames.keys():
@@ -153,7 +146,9 @@ def main():
     print(*(str(path) for path in paths), sep="\n", flush=True)
     if args.output:
         command = [sys.executable, "-B", HERE / "linux.py", "--clang", args.clang,
-                   "-o", args.output, *paths]
+                   "--workspace-limit", str(HOST_SPACE),
+                   "--assembly-limit", str(HOST_OUTPUT),
+                   "--diagnostic-limit", str(HOST_LOG), "-o", args.output, *paths]
         raise SystemExit(subprocess.run(command).returncode)
 
 

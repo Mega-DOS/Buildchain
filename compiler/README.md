@@ -121,15 +121,14 @@ in 1.36 s and ran it in about 1 ms.
 ### Compile at compiler scale
 
 [Buildchain #34](https://github.com/Mega-DOS/Buildchain/issues/34) keeps a
-larger host-only qualification separate from the short Linux witness. Sixteen
-translation units each define twelve reachable leaf functions and one
-reachable aggregator. A seventeenth entry calls every aggregator. The 2,304
+larger host-only qualification separate from the short Linux witness. One
+translation defines 192 reachable leaf functions, sixteen reachable
+aggregators and `program_main`. The 2,304
 independently predictable values form one arithmetic series; no generated
-function or declaration is dead. Their aggregate source is larger than the
-62,368-byte joined compiler source, their 209 definitions exceed its current
-105 functions and their aggregate assembly exceeds its current output. Every
-source and assembly pair still passes through the compiler's fixed
-per-translation workspace. Build and run it without a Core checkout.
+function or declaration is dead. Its source is larger than the 62,368-byte
+joined compiler source, its 209 definitions exceed the compiler's current
+105 functions and its assembly exceeds the compiler's current output. Build
+and run the single translation without a Core checkout.
 
 ```sh
 make compiler-scale
@@ -142,35 +141,44 @@ make test-compiler-scale
 Expect `0000000294fa2d80`. The generator's `--change 1` option changes the
 last value in the last leaf, and therefore the independent answer, by one.
 The focused check builds both variants and requires different executable
-bytes. It then moves the real tokens in that last large unit until source
-plus staged assembly occupies all 40,960 workspace bytes. One further byte
-must report `workspace full` at its physical offset without publishing a
-partial assembly or replacing the working executable. An exact-fit retry
-must reproduce the saved image byte for byte.
+bytes. It rebuilds hosted CC with a workspace equal to the substantive
+translation's measured source-plus-assembly charge; it does not pad or split
+the input. A further live assignment in the last leaf must report `workspace
+full` at its physical offset without publishing partial assembly or replacing
+the working executable. An exact-fit retry must reproduce the saved image
+byte for byte.
 
 For each translation, `report.json` records source, assembly, their combined
 workspace charge, peak IR rows and function count under `requirements`.
 The artifact identities and stage times account for CC, GNU AS, the
 relocatable GNU LD step, objcopy, the runtime object and the final link.
-The qualification computes a 384-byte maximum fixed call path from the
-generated System V frames. GNU AS and LD have no lower configured capacity
-in this run; CC's 32,768-byte assembly ceiling and shared 40,960-byte
-workspace remain the governing per-translation limits.
+The hosted capacity adapter defaults to a 1,048,576-byte shared backing,
+524,288 assembly bytes, 65,536 diagnostic bytes and 256 signature rows (255
+usable). The Linux driver records those bounds under `compiler_limits`;
+`--workspace-limit` can select a smaller backing for a measured run. The fixed Stage 0 adapter
+remains at 40,960 shared bytes, 32,768 assembly bytes, 4,096 diagnostic bytes
+and 32 signature rows (31 usable). Both adapters use the same scanner, parser
+and emitter. GNU AS and LD have no lower configured capacity in this run.
+
+The qualification also computes a 384-byte fixed-frame call path from the
+production-CC-generated System V assembly. That figure deliberately excludes
+the separately Clang-compiled Linux entry and C library; it is not a whole
+process stack bound.
 
 | Requirement | Current Stage 0 compiler build | Linux scale qualification |
 | --- | ---: | ---: |
-| Source input | 62,368 bytes | 196,903 bytes across 17 units; 12,272 largest |
+| Source input | 62,368 bytes | 196,023 bytes in one translation |
 | Reachable definitions | 105 compiler functions | 209 generated functions |
-| Assembly output | 350,772 bytes | 371,529 bytes total; 23,114 largest |
-| Peak source plus assembly | 413,140 bytes in the Stage 0 arena | 35,386 normal; 40,960 exact fit |
-| Static stack bound | 4,032 bytes | 384 bytes |
-| Assembler products | 84,193-byte compiler object | 98,456 bytes across 17 objects |
-| Linked program | 68,096-byte compiler PE | 95,376-byte ELF |
+| Assembly output | 350,772 bytes | 370,857 bytes |
+| Source plus assembly | 413,140 bytes in the Stage 0 arena | 566,880 bytes; exact hosted fit |
+| Stack measurement | 4,032-byte compiler bound | 384 generated-code bytes; runtime excluded |
+| Assembler product | 84,193-byte compiler object | 85,080-byte ELF object |
+| Linked program | 68,096-byte compiler PE | 94,976-byte ELF |
 
 One reference scale run used the tool versions above. Its bootstrapped CC
 was 90,328 bytes; the host executables were 137,368-byte Clang,
 829,976-byte GNU AS, 1,594,224-byte GNU LD and 189,168-byte GNU objcopy.
-The combined and localized objects were each 85,632 bytes and the fixed
+The combined and localized objects were each 85,232 bytes and the fixed
 runtime object was 1,912 bytes. These host executable sizes describe that
 installation, not compiler capacities; the report records them so another
 run can identify what actually handled assembly and linking.
@@ -769,7 +777,12 @@ on its published compiler revision.
 
 | Part | Responsibility |
 | --- | --- |
-| [streams](parts/streams.inc) | Limits, shared state, diagnostics and byte output |
+| [preamble](parts/preamble.inc) | Fixed-width aliases and source identity |
+| [limits](parts/limits.inc) | Fixed Stage 0 capacities |
+| [state](parts/state.inc) | Translation ownership and fixed Stage 0 backing |
+| [streamhead](parts/streamhead.inc) | Stream grants, first failure and workspace arithmetic |
+| [put](parts/put.inc) | Fixed Stage 0 assembly and diagnostic capacity checks |
+| [streams](parts/streams.inc) | Text, decimal and diagnostic staging |
 | [tokens](parts/tokens.inc) | Physical source offsets, comments, numbers and names |
 | [headers](parts/headers.inc) | Supplied files, directive processing, saved positions and diagnostics |
 | [names](parts/names.inc) | Signature storage, counted spellings, reserved words and lookup |
@@ -786,14 +799,18 @@ on its published compiler revision.
 | [functions](parts/functions.inc) | Call reports, exported labels and function frames |
 | [translate](parts/translate.inc) | Role request, translation loop and stream entry |
 
-The ordinary host entry is [cc.c](cc.c). It selects the parts with literal
-C includes in the same order. Compile it directly for routine host
+The ordinary host entry is [cc.c](cc.c). Its fixed path selects the parts with
+literal C includes in manifest order. Compile it directly for routine host
 inspection; changing an included part is picked up by the next build without
-editing a size or digest manifest. The duplicated list in `cc.c` and
-[parts/order](parts/order) is deliberate. The host compiler follows literal
-includes, while the Stage 0 bridge needs an ordered byte-copy plan with no
-preprocessing. Keep the lists in the same order and review both when adding
-or moving a part. The public stream test
+editing a size or digest manifest. The hosted path swaps only the
+[capacity](host_limits.h), [translation backing](host_state.h) and
+[diagnostic capacity](host_put.h) adapters. It gives the same implementation
+larger bounded arrays; it does not join, preprocess or partition a user
+translation. The duplicated fixed list in
+`cc.c` and [parts/order](parts/order) is deliberate. The host compiler follows
+literal includes, while the Stage 0 bridge needs an ordered byte-copy plan
+with no preprocessing. Keep the fixed path in manifest order and review both
+adapters when changing the seam. The public stream test
 ([test_source_entry.py](test_source_entry.py)) verifies that an included
 part edit changes host compiler output; it does not compare the two lists.
 
@@ -822,7 +839,7 @@ success. [Fault tests](test_source_parts.py) cover omissions, duplicates,
 wrong order, changed bytes, failed writes and retry. The Stage 0 host tests
 and `make compiler-q35` reconstruct fresh bytes themselves.
 
-For the Stage 0 bridge, read the 272-byte ASCII manifest, bounded at 1 KiB.
+For the Stage 0 bridge, read the 348-byte ASCII manifest, bounded at 1 KiB.
 Each LF-terminated line contains a leaf name, one space and its decimal byte
 count. Require unique names and the stated lengths. Copy the parts in that
 order into one new destination. Check each end of input and append **no
