@@ -17,7 +17,8 @@ static void object_role(void) {
 static void translate(void) {
     struct translation *u = &unit[0];
     struct function_ir *f = &body[0];
-    index_headers();
+    if (named_source()) limit = files[2];
+    else index_headers();
     if (error) return;
     check_splices();
     if (error) return;
@@ -29,7 +30,7 @@ static void translate(void) {
         if (token == END) {
             resume_file();
             next();
-        } else if (token == '#' && files[2] < length) {
+        } else if (token == '#' && (named_source() || files[2] < length)) {
             directive();
             next();
         } else if (accept("typedef")) {
@@ -62,6 +63,7 @@ static void release_translation(void) {
     u->exports = 0;
     u->labels = 0;
     u->peak = 0;
+    files[0] = 0;
     file_row = 0;
     file_begin = 0;
     limit = 0;
@@ -86,11 +88,10 @@ static void release_translation(void) {
     bad = 0;
 }
 
-static long compile_stream(void) {
-    if (!have_input() || !have_output() || !have_log()) return 2;
+static void read_counted_source(void) {
     long c = read_byte();
     while (c >= 0 && !error) {
-        if (!c || c > 126 || (c < 32 && c != 30 && (c < 9 || c > 13))) fail(length, "invalid byte");
+        if (!source_byte(c)) fail(length, "invalid byte");
         else if (!fits(length, 1)) fail(length, "workspace full");
         else {
             workspace[length] = c;
@@ -99,10 +100,15 @@ static long compile_stream(void) {
         }
     }
     if (c < -1) fail(length, "read failed");
+}
+
+static long compile_stream(void) {
+    if (!have_input() || !have_output() || !have_log()) return 2;
+    if (!named_source()) read_counted_source();
     if (!error) translate();
     unsigned i = 0;
     while (!error && i < used) {
-        if (write_byte(workspace[length+i])) fail(length, "output full");
+        if (write_byte(assembly_byte(i))) fail(length, "output full");
         i += 1;
     }
     // A failed translation must not mix partial success records with

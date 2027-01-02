@@ -36,8 +36,15 @@ static unsigned name(void) {
     return at;
 }
 static unsigned span(unsigned at) {
+    unsigned end = length;
+    // Named files are appended in row order and can have no separator.
+    if (at < end && files[0]) {
+        unsigned row = 0;
+        while (at >= files[row+2]) { row += 6; }
+        end = files[row+2];
+    }
     unsigned i = at;
-    while (i < length && (letter(workspace[i]) || digit(workspace[i]))) { i += 1; }
+    while (i < end && (letter(workspace[i]) || digit(workspace[i]))) { i += 1; }
     return i - at;
 }
 static bool same(unsigned a, unsigned b) {

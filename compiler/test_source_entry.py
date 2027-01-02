@@ -4,11 +4,13 @@ See compiler/README.md. Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE
 """
 
 from pathlib import Path
-from shutil import copytree
+from shutil import copy2, copytree
 from tempfile import TemporaryDirectory
 import os
 import subprocess
 import unittest
+
+import host
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -24,12 +26,13 @@ class SourceEntry(unittest.TestCase):
                 name for name in names if name in {"__pycache__", ".build"}
             })
             host_binary = temp_root / "cc"
-            host_runtime = ROOT / "experiments/ld/bootstrap_host.c"
+            host_runtime = Path("experiments/ld/bootstrap_host.c")
+            (temp_root / host_runtime.parent).mkdir(parents=True)
+            copy2(ROOT / host_runtime, temp_root / host_runtime)
 
             def build():
-                subprocess.run([compiler, "-std=c23", "-Wall", "-Wextra", "-Werror", "-O2",
-                                str(compiler_root / "cc.c"), str(host_runtime),
-                                "-o", str(host_binary)], check=True)
+                subprocess.run(host.command(compiler, host_binary, compiler_root / host.ENTRY.name),
+                               check=True)
 
             def invoke():
                 return subprocess.run([host_binary, "32768", "4096"],

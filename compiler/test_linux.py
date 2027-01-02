@@ -23,9 +23,9 @@ class LinuxChecks(unittest.TestCase):
         self.work = Path(workspace.name)
         self.exe = self.work / "program"
 
-    def build(self, *sources, options=(), output=None):
+    def build(self, *sources, options=(), output=None, cwd=None):
         return subprocess.run([sys.executable, "-B", HERE / "linux.py", "-o", output or self.exe,
-                               *options, *sources], capture_output=True, timeout=60)
+                               *options, *sources], capture_output=True, timeout=60, cwd=cwd)
 
     def run_program(self, data=b"", output=subprocess.PIPE, input_stream=None,
                     diagnostics=subprocess.PIPE):
@@ -52,6 +52,83 @@ class LinuxChecks(unittest.TestCase):
         built = self.build(edited)
         self.assertEqual(built.returncode, 0, built.stderr.decode())
         self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000002\n"))
+
+    def test_original_named_root_reads_a_late_quoted_header(self):
+        sources = self.work / "src"
+        sources.mkdir()
+        root = self.source("src/root.c", b"long early(void) { return 19; }\n"
+                           b'#include "tail.h"\n'
+                           b"long program_main(void) { return early() + tail(); }\n")
+        tail = self.source("src/tail.h", b"long tail(void) { return 22; }\n")
+
+        built = self.build(root, cwd=self.work)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        evidence = Path(built.stdout.decode().strip())
+        report = json.loads((evidence / "report.json").read_text())
+        translation = next(stage for stage in report["stages"] if stage["stage"] == "translate 0")
+        self.assertEqual(translation["argv"], [str(evidence / "CC"), "32768", "4096",
+                                                "--source", str(root), "--snapshot",
+                                                str(evidence / "0.source"), "--protect-output", str(self.exe)])
+        assembly = (evidence / "0.s").read_bytes()
+        self.assertLess(assembly.index(b"early:\n"), assembly.index(b"tail:\n"))
+        self.assertLess(assembly.index(b"tail:\n"), assembly.index(b"program_main:\n"))
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
+        self.assertEqual((evidence / "0.source").read_bytes(), root.read_bytes())
+        root_bytes = root.read_bytes()
+        saved_image = self.exe.read_bytes()
+
+        tail.unlink()
+        refused = self.build(root, cwd=self.work)
+        self.assertNotEqual(refused.returncode, 0)
+        refused_evidence = Path(refused.stdout.decode().strip())
+        self.assertEqual((refused_evidence / "0.cc.log").read_bytes(), b"byte 32 - missing header\r\n")
+        self.assertEqual((refused_evidence / "0.s").read_bytes(), b"")
+        self.assertEqual(self.exe.read_bytes(), saved_image)
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
+
+        tail.write_bytes(b"long tail(void) { return 23; }\n")
+        rebuilt = self.build(root, cwd=self.work)
+        self.assertEqual(rebuilt.returncode, 0, rebuilt.stderr.decode())
+        self.assertEqual(root.read_bytes(), root_bytes)
+        self.assertEqual(self.run_program(), (0, b"", b"", b"000000000000002a\n"))
+
+        refused = self.build(root, output=tail, cwd=self.work)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"output aliases input source", refused.stderr)
+        self.assertEqual(tail.read_bytes(), b"long tail(void) { return 23; }\n")
+
+    def test_search_order_and_shared_workspace_with_a_late_named_file(self):
+        for directory in ("src", "first", "second"):
+            (self.work / directory).mkdir()
+        root = self.source("src/root.c", b"long early(void) { return 19; }\n"
+                           b'#include <tail.h>\n'
+                           b"long program_main(void) { return early() + tail(); }\n")
+        self.source("src/tail.h", b"#error local copy\n")
+        self.source("second/tail.h", b"#error second root\n")
+        header = b"long tail(void) { return 22; }\n"
+        tail = self.source("first/tail.h", header)
+        options = ("-I", "first", "-I", "second")
+        built = self.build(root, options=options, cwd=self.work)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
+        evidence = Path(built.stdout.decode().strip())
+        assembly = (evidence / "0.s").read_bytes()
+
+        command = [evidence / "CC", "32768", "4096", "--source", root, *options]
+        remaining = 40960 - root.stat().st_size - len(header) - len(assembly)
+        tail.write_bytes(header + b" " * remaining)
+        exact = subprocess.run(command, cwd=self.work, stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=10, check=True)
+        self.assertEqual(exact.stdout, assembly)
+
+        for extra in (1, len(assembly) + 1):
+            with self.subTest(extra=extra):
+                tail.write_bytes(header + b" " * (remaining + extra))
+                refused = subprocess.run(command, cwd=self.work, stdin=subprocess.DEVNULL,
+                                         capture_output=True, timeout=10)
+                self.assertEqual(refused.returncode, 1)
+                self.assertIn(b"workspace full\r\n", refused.stderr)
+                self.assertEqual(refused.stdout, b"")
 
     def test_link_separately_translated_caller_and_edited_helper(self):
         role = b"#pragma megados role program\n"
@@ -300,7 +377,9 @@ class LinuxChecks(unittest.TestCase):
                              {"bytes": len(contents), "sha256": hashlib.sha256(contents).hexdigest()})
         self.assertEqual(set(report["tools"]), {"clang", "as", "ld", "objcopy"})
         stages = {stage["stage"]: stage for stage in report["stages"]}
-        self.assertEqual(stages["translate 0"]["argv"], [str(compiler), "32768", "4096"])
+        self.assertEqual(stages["translate 0"]["argv"], [str(compiler), "32768", "4096",
+                                                         "--source", str(source), "--snapshot",
+                                                         str(evidence / "0.source"), "--protect-output", str(self.exe)])
         self.assertEqual(stages["translate 0"]["returncode"], 0)
         self.assertEqual(stages["combine"]["argv"][1], "-r")
         self.assertEqual(stages["localize"]["argv"][1], "--keep-global-symbol=program_main")

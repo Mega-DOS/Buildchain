@@ -24,8 +24,8 @@ struct function_ir {
 };
 static struct function_ir body[1];
 
-// Once input ends, stage assembly immediately after its last byte.
-// Offsets into the original source remain valid through translation.
+// Source grows upward and assembly grows downward. Appending a file
+// leaves both existing source offsets and staged assembly in place.
 static uint8_t workspace[SPACE];
 static uint8_t digits[10];
 static unsigned length;
@@ -54,6 +54,21 @@ static bool fits(unsigned prefix, unsigned count) {
     return prefix <= SPACE && count <= SPACE - prefix;
 }
 
+static bool source_byte(long c) {
+    return c > 0 && c <= 126 && (c >= 32 || c == 30 || (c >= 9 && c <= 13));
+}
+
+static unsigned find_header(unsigned at, unsigned size);
+
+// The joined compiler only opens headers supplied in the counted input.
+static unsigned source_header(unsigned at, unsigned size, unsigned mark) {
+    unsigned row = find_header(at, size);
+    if (!row) fail(mark, "missing header");
+    return row;
+}
+
+static unsigned assembly_byte(unsigned i) { return workspace[SPACE - 1 - i]; }
+
 static void put(unsigned c, bool log) {
     if (log) {
         if (logged == 4096) fail(length, "evidence limit");
@@ -65,7 +80,7 @@ static void put(unsigned c, bool log) {
         if (used >= OUTPUT) fail(length, "assembly limit");
         else if (!fits(length, used + 1)) fail(length, "workspace full");
         else {
-            workspace[length+used] = c;
+            workspace[SPACE - 1 - used] = c;
             used += 1;
         }
     }

@@ -173,11 +173,13 @@ heap or concurrent entry.
   assembly, first error and log remain live for that stream. Each stored
   spelling survives reuse of the function slots. A later definition can
   reuse its prototype's signature until the first emitted import.
-- The [file index](parts/headers.inc) borrows names and contents from
-  the same immutable input. Each entered header saves one parent row and
-  cursor until EOF. An active header cannot be entered again. Its once
-  flag and all typedefs survive the return to the parent. A fresh stream
-  starts with empty tables and reinitializes each row before use.
+- The [file index](parts/headers.inc) describes immutable ranges in the
+  source workspace. A counted header borrows its key from the framing.
+  The Linux adapter tracks named paths and adds each range after a bounded
+  read. Each entered header saves one parent row and cursor until EOF.
+  An active header cannot be entered again. Its once flag and all typedefs
+  survive the return to the parent. A fresh stream starts with empty tables
+  and reinitializes each row before use.
 - The [record table](parts/records.inc) keeps a tag, a range of members,
   byte size and alignment for each structure or enum. Structure fields
   retain the name, offset and type, including pointer and base
@@ -245,8 +247,8 @@ before release and the final sum separately. The latter uses 23 rows and
 no local slots. Each IR row uses two byte tags and four 64-bit words.
 Row zero stays reserved in the IR, signature and local tables. The IR peak
 precedes the last assembly byte. Adding those high-water marks would
-overstate simultaneous use. At exact fit the entire 40,960-byte workspace
-is live even though many table slots remain unused.
+overstate simultaneous use. Source and assembly advance from opposite ends
+of the workspace. At exact fit their live ranges meet at a byte boundary.
 
 The [header client](README.md#read-supplied-headers) uses three file
 rows, two header visits, two aliases and three functions. A second

@@ -97,6 +97,10 @@ static void filter(const char *caller) {
     check_node(37, '}', NONE, 563, 22, 0);
 }
 
+static void check_assembly(void) {
+    for (unsigned i = 0; i < used; ++i) assert(putchar((int)assembly_byte(i)) != EOF);
+}
+
 static void emit_without_source(unsigned imports) {
     const struct function_ir *f = &body[0];
     assert(!logged && used == strlen(".role program\n.text\n"));
@@ -112,9 +116,9 @@ static void emit_without_source(unsigned imports) {
     generate(f);
     assert(!error && !depth);
     for (unsigned i = 1; i <= imports; ++i) assert(linkage[i] == IMPORTED);
-    size_t written = fwrite(workspace + length, 1, used, stdout);
+    check_assembly();
     size_t reported = fwrite(diagnostics, 1, logged, stderr);
-    assert(written == used && reported == logged);
+    assert(reported == logged);
 }
 
 // A real stream cannot hold UINT_MAX bytes. Exercise the production
@@ -165,7 +169,7 @@ static void inventory(const char *input_bytes) {
         empty_function();
     }
     assert(pos == length && used == 22882);
-    assert(fwrite(workspace + length, 1, used, stdout) == used);
+    check_assembly();
 }
 
 // Layout alone cannot distinguish pointers to const from unqualified ones

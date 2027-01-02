@@ -33,7 +33,7 @@ static uint64_t parameter_list(void) {
         if (f->parameters == 5) { fail(start, "parameter limit"); return 0; }
         unsigned t = parameter_type();
         if (error) return 0;
-        unsigned at = length;
+        unsigned at = SPACE;
         if (token == NAME) {
             at = declarator();
             if (local_index(at)) fail(at, "duplicate parameter");
@@ -74,7 +74,7 @@ static bool unsupported_record(uint64_t types, bool definition) {
 static void definition_parameters(unsigned at, uint64_t types) {
     if (unsupported_record(types, true)) fail(at, "unsupported record parameter");
     for (unsigned i = 1; i <= body[0].parameters; ++i) {
-        if (local_names[i] == length) fail(at, "missing parameter name");
+        if (local_names[i] == SPACE) fail(at, "missing parameter name");
     }
 }
 

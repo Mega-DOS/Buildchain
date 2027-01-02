@@ -76,10 +76,12 @@ whose seven output bytes are `02 00 01 03 02 0f 0c`.
 ### Inspect the build
 
 The driver prints a fresh sibling directory for each attempt. Clang builds
-`CC` there from the ordinary [compiler entry](cc.c) and the
-[counted stream adapter](../experiments/ld/bootstrap_host.c).
-Each indexed `.source` file contains the bytes sent to that CC. Read the
-unaltered `.s` and `.cc.log` files for its assembly and diagnostics.
+`CC` there with the same recipe as `make compiler-host`. The
+[Linux adapter](linux_cc.c) includes the ordinary [compiler entry](cc.c)
+and serves both named and counted inputs. For each translation, CC opens
+the original root path and records its bytes in the indexed `.source` file
+once a bounded read completes. Read the unaltered `.s` and `.cc.log` files
+for its assembly and diagnostics.
 
 GNU AS reads the separate `.elf.s` files. The driver removes an exact
 leading `.role program` line, aligns the base of the first `.bss`
@@ -97,7 +99,7 @@ resolved GNU linker with the system startup objects and C library. Read
 times in nanoseconds, every translation's compiler and input, and byte
 counts and SHA-256 identities for the sources and artifacts. Its `image`
 identity describes the linked candidate. The driver refuses an output path
-that names an input source, including a symlink or hardlink alias. A successful
+that names an input source, including an acquired header or an alias. A successful
 command moves the candidate to `-o` with one rename on the destination
 filesystem. An existing executable retains its ordinary permission bits
 on replacement. A non-executable file takes the candidate's executable mode.
@@ -729,16 +731,15 @@ on its published compiler revision.
 | [functions](parts/functions.inc) | Call reports, exported labels and function frames |
 | [translate](parts/translate.inc) | Role request, translation loop and stream entry |
 
-The ordinary host entry is [cc.c](cc.c). It selects the parts with literal
-C includes in the same order. Compile it directly for routine host
-inspection; changing an included part is picked up by the next build without
-editing a size or digest manifest. The duplicated list in `cc.c` and
+The ordinary host entry [cc.c](cc.c) selects the parts with literal C
+includes. The [Linux adapter](linux_cc.c) binds named file acquisition to
+those parts when building the public host executable. The next build takes
+included part edits directly from the source tree. The duplicated list in `cc.c` and
 [parts/order](parts/order) is deliberate. The host compiler follows literal
 includes, while the Stage 0 bridge needs an ordered byte-copy plan with no
 preprocessing. Keep the lists in the same order and review both when adding
-or moving a part. The public stream test
-([test_source_entry.py](test_source_entry.py)) verifies that an included
-part edit changes host compiler output; it does not compare the two lists.
+or moving a part. The [public stream test](test_source_entry.py) verifies
+that an included part edit changes host compiler output.
 
 Build and exercise the ordinary entry without joining source parts:
 
@@ -753,6 +754,25 @@ CLANG=/path/to/clang make compiler-host test-compiler-entry
 and optimization enabled. Each part edit is included by the next direct
 build. The focused test builds from a private copy and confirms the changed
 output.
+
+Pass `--source` after the two stream capacities to have CC open a named
+file. A quoted header searches the including file's directory first.
+Repeat `-I DIR` to add search roots in argument order. Angle includes start
+with those roots. The Linux driver forwards its own `-I` options to CC.
+
+```sh
+.build/compiler-host/CC 32768 4096 --source compiler/witness.c
+python3 -B compiler/linux.py -I path/to/headers -o .build/compiler-linux/program path/to/root.c
+```
+
+CC acquires each header when it reaches the directive, including after an
+earlier function has emitted assembly. The [Linux tests](test_linux.py)
+compile from a different directory, change a late sibling header, and
+check that a missing header leaves the saved executable runnable. Named
+input currently shares the eight-header, 32-visit and workspace limits
+with counted input. Named diagnostics currently report byte offsets in
+the accumulated source workspace. Originating file and line reporting
+remains part of [Buildchain #32](https://github.com/Mega-DOS/Buildchain/issues/32).
 
 Stage 0 and Q35 still need one self-contained source stream. The focused
 entry commands above are for routine host inspection and part-edit checks.
@@ -780,18 +800,18 @@ wc -c .build/compiler/cc.c
 shasum -a 256 .build/compiler/cc.c
 ```
 
-The result is 62,368 bytes with SHA-256
-`98b50412a8461c93d33b541033298b533147b4c528b66f97ffeebaf67f72e95f`.
+The result is 63,384 bytes with SHA-256
+`83d4888133c65835746491e4f52fe91e3f42dda6f59ca0307ec6c10b29edd460`.
 The largest part is 7,170 bytes. The host holds the parts and joined
-bytes together during assembly, 124,736 payload bytes plus metadata and
-interpreter overhead. During file publication the new copy needs 62,368
+bytes together during assembly, 126,768 payload bytes plus metadata and
+interpreter overhead. During file publication the new copy needs 63,384
 bytes beside any retained output. A streaming implementation can fill the
 destination directly with a bounded copy buffer. On Q35 the host uploads
 the checked stream once. The guest receives one 64 KiB page-rounded
 source buffer. This test does not run a guest file collector.
 
-Stage 0 uses 413,140 of 507,904 arena bytes for the source and 350,772
-assembly bytes. AS produces 84,193 bytes and LD produces a 68,096-byte
+Stage 0 uses 417,805 of 507,904 arena bytes for the source and 354,421
+assembly bytes. AS produces 84,991 bytes and LD produces a 69,120-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
 exact instruction stream. The static bound is 4,032 bytes.
 
@@ -866,8 +886,9 @@ The [typed call walkthrough](ir.md) follows the ordinary caller through
 all six operations, then through AS and LD. It also explains how to test
 the same compiler instance after a failed translation.
 
-1. `compile_stream` reads counted bytes. `index_headers` bounds the main
-   file and any supplied headers. `object_role` checks the optional
+1. `compile_stream` reads counted bytes or uses the named root acquired
+   by the host adapter. `index_headers` bounds the main file and any
+   headers supplied in the counted stream. `object_role` checks the optional
    first line before tokenization. `next` recognizes a token at its
    physical byte offset, skipping whitespace and both C comment forms.
    Lookup compares original spans. Each signature saves its own spelling.
@@ -933,11 +954,11 @@ last good assembly, then compares a retry byte for byte.
 
 [Buildchain #29](https://github.com/Mega-DOS/Buildchain/issues/29) shares
 the former 8 KiB source and 32 KiB assembly arrays. The [reader](parts/translate.inc)
-keeps the complete input at the start of a 40 KiB byte array. The
-[emitter](parts/streams.inc) appends assembly there after EOF. Offsets
-always refer to the original stream. The last successful byte can occupy
-index 40,959. There is no terminator, alignment gap, heap or spill file.
-Every previously fitting pair of lengths still fits.
+keeps the input at the start of a 40 KiB byte array. The
+[emitter](parts/streams.inc) stages bytes downward from index 40,959
+and drains them in emission order. A named header can grow the source
+upward while the two live ranges still fit. Source offsets stay stable.
+The two ranges can meet exactly, with no terminator or alignment gap.
 
 The compiler maintainer uses **8,192 source bytes** as a trial planning
 target. The [observer](q35_workspace.py) flags a positive difference for

@@ -22,10 +22,10 @@ It handles a small part of C23. It cannot yet compile its own source.
 | [Build the first compiler](#build-the-first-experiment) | Cross-build the original arithmetic experiment and run its host tests. |
 
 From Buildchain, `make compiler-host` builds the ordinary host compiler
-directly from `compiler/cc.c` and `experiments/ld/bootstrap_host.c`.
-`make test-compiler-entry` checks that the public host stream observes an
-edit to an included part. These commands do not join the parts or consult
-the Stage 0 digest. Use `make test-compiler MD_CORE=../Core-cc65` for the
+from the [Linux adapter](compiler/linux_cc.c) and the parts selected by
+[cc.c](compiler/cc.c). It accepts original named files and counted input.
+`make test-compiler-entry` changes an included part in a private copy and
+checks the public host stream. The host recipe follows the C includes. Use `make test-compiler MD_CORE=../Core-cc65` for the
 full bridge and migration qualification, including the pinned Stage 0 build.
 
 ```sh

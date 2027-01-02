@@ -1,4 +1,4 @@
-"""Build an AMD64 Linux program from the production compiler's byte streams.
+"""Build an AMD64 Linux program from named C sources with production CC.
 
 Mega-DOS contributors and OpenAI Codex. MIT, see ../LICENSE.
 """
@@ -15,11 +15,11 @@ import tempfile
 from pathlib import Path
 from time import perf_counter_ns
 
+import host
+
 
 HERE = Path(__file__).resolve().parent
-ADAPTER = HERE.parent / "experiments/ld/bootstrap_host.c"
 ASSEMBLY_LIMIT = 32768
-CFLAGS = ("-std=c23", "-Wall", "-Wextra", "-Werror", "-O2")
 
 
 def identity(data):
@@ -45,9 +45,9 @@ class Evidence:
                                      "version": version.decode(errors="replace").strip()}
         return path
 
-    def command(self, stage, args, output, diagnostics, source=None):
+    def command(self, stage, args, output, diagnostics):
         started = perf_counter_ns()
-        result = subprocess.run(args, input=source, capture_output=True)
+        result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True)
         self.report["stages"].append(
             {"stage": stage, "argv": list(map(str, args)), "elapsed_ns": perf_counter_ns() - started,
              "returncode": result.returncode, "stdout": output, "stderr": diagnostics}
@@ -124,28 +124,29 @@ def build(args, evidence):
     assembler = evidence.tool("as", "as", b"GNU assembler")
     linker = evidence.tool("ld", "ld", b"GNU ld")
     objcopy = evidence.tool("objcopy", "objcopy", b"GNU objcopy")
-    cc_source = HERE / "cc.c"
     runtime_source = HERE / "linux_runtime.c"
     # The ordinary entry selects these files directly, without the joined-source manifest.
-    support = [cc_source, ADAPTER, runtime_source, *sorted((HERE / "parts").glob("*.inc"))]
+    support = [*host.SUPPORT, runtime_source, *sorted((HERE / "parts").glob("*.inc"))]
     evidence.report["support_sources"] = {str(path): identity(path.read_bytes()) for path in support}
 
     compiler = work / "CC"
-    evidence.command("bootstrap", [clang, *CFLAGS, cc_source, ADAPTER, "-o", compiler],
+    evidence.command("bootstrap", host.command(clang, compiler),
                      "bootstrap.out", "bootstrap.log")
     entry = "stream_main" if args.stream else "program_main"
     entry_prefix = f"function {entry} ".encode()
     entries = []
     objects = []
+    search = [arg for directory in args.includes for arg in ("-I", directory)]
     for index, source in enumerate(args.sources):
-        data = source.read_bytes()
+        source = source.absolute()
         snapshot = f"{index}.source"
-        (work / snapshot).write_bytes(data)
         evidence.report["translations"].append(
-            {"source": str(source.absolute()), "input": snapshot, "compiler": compiler.name}
+            {"source": str(source), "input": snapshot, "compiler": compiler.name}
         )
-        raw = evidence.command(f"translate {index}", [compiler, str(args.assembly_limit), "4096"],
-                               f"{index}.s", f"{index}.cc.log", data)
+        raw = evidence.command(f"translate {index}",
+                               [compiler, str(args.assembly_limit), "4096", "--source", source,
+                                "--snapshot", work / snapshot, "--protect-output", args.output,
+                                *search], f"{index}.s", f"{index}.cc.log")
         entries.extend(line for line in (work / f"{index}.cc.log").read_bytes().splitlines()
                        if line.startswith(entry_prefix))
         adapted = work / f"{index}.elf.s"
@@ -168,7 +169,7 @@ def build(args, evidence):
 
     runtime = work / "runtime.o"
     runtime_flags = ("-DCOUNTED_STREAMS",) if args.stream else ()
-    evidence.command("runtime", [clang, *CFLAGS, *runtime_flags, "-c", runtime_source, "-o", runtime],
+    evidence.command("runtime", [clang, *host.CFLAGS, *runtime_flags, "-c", runtime_source, "-o", runtime],
                      "runtime.out", "runtime.log")
     image = work / "image"
     evidence.command("link", [clang, f"--ld-path={linker}", "-v", "-no-pie", "-Wl,-z,noexecstack",
@@ -184,6 +185,8 @@ def main():
                         help="capacity in bytes of each CC assembly output stream")
     parser.add_argument("--stream", action="store_true",
                         help="use stream_main and map its counted streams to Linux stdio")
+    parser.add_argument("-I", dest="includes", action="append", default=[], type=Path,
+                        help="append a directory to the header search path")
     parser.add_argument("sources", type=Path, nargs="+")
     args = parser.parse_args()
     if not 0 <= args.assembly_limit <= ASSEMBLY_LIMIT:

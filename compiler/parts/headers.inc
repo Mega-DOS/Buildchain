@@ -1,16 +1,19 @@
 
-// Fixture input on the existing stream. The main file is followed by
-// RS H LF and zero or more (name LF, original header, RS) records.
-// Neither a filesystem lookup nor a preprocessed copy is involved.
+// The counted stream can supply the main file followed by RS H LF
+// and zero or more (name LF, original header, RS) records. A host adapter
+// can instead acquire named files as the same directive parser enters them.
 // See README.md. Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 //
 // One row per file: name, first byte, exclusive end, state, parent row,
-// resume offset. Row zero holds the main file. State 1 means active,
+// resume offset. Row zero holds the main file, with its name field
+// set to 1 for named input. State 1 means active,
 // state 2 means #pragma once was seen (even on the current traversal).
 static uint64_t files[9 * 6];
 static unsigned file_row;
 static unsigned headers;
 static unsigned visits;
+
+static bool named_source(void) { return files[0] == 1; }
 
 // C splices lines before recognizing comments. Until we can do that,
 // refuse the physical backslash before any directive or trivia can
@@ -130,11 +133,12 @@ static void directive(void) {
     pos = path_end(at, limit);
     if (error) return;
     if (peek() != close) { fail(pos, "expected header delimiter"); return; }
-    unsigned row = find_header(at, pos - at);
+    unsigned size = pos - at;
     pos += 1;
     finish_line();
     if (error) return;
-    if (!row) { fail(mark, "missing header"); return; }
+    unsigned row = source_header(at, size, mark);
+    if (error) return;
     if (files[row+3] == 2) return;
     if (files[row+3] == 1) { fail(mark, "recursive include"); return; }
     // Bound repeated visits even in a branching, acyclic include graph.
@@ -159,7 +163,7 @@ static void resume_file(void) {
 }
 
 static void location(void) {
-    if (file_row && bad >= file_begin && bad <= limit) {
+    if (!named_source() && file_row && bad >= file_begin && bad <= limit) {
         report("header ");
         for (unsigned i = files[file_row]; i < file_begin - 1; ++i) put(workspace[i], true);
         report(" byte ");
