@@ -82,7 +82,10 @@ def publish(image, destination):
     else:
         if not stat.S_ISREG(mode):
             raise ValueError(f"output is not a regular file: {destination}")
-        image.chmod(stat.S_IMODE(mode))
+        if mode & 0o111:
+            image.chmod(mode & 0o777)
+    if not image.stat().st_mode & 0o111:
+        raise ValueError("linked image has no execute permissions")
     os.replace(image, destination)
 
 
@@ -154,6 +157,10 @@ def main():
         if platform.system() != "Linux" or platform.machine() != "x86_64":
             raise ValueError("AMD64 Linux is required")
         args.output = args.output.absolute()
+        if args.output.exists():
+            for source in args.sources:
+                if args.output.samefile(source):
+                    raise ValueError(f"output aliases input source: {source}")
         args.output.parent.mkdir(parents=True, exist_ok=True)
         work = Path(tempfile.mkdtemp(prefix=f".{args.output.name}.", dir=args.output.parent))
         print(work, flush=True)

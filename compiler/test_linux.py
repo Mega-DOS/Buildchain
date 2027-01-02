@@ -23,8 +23,8 @@ class LinuxChecks(unittest.TestCase):
         self.work = Path(workspace.name)
         self.exe = self.work / "program"
 
-    def build(self, *sources, options=()):
-        return subprocess.run([sys.executable, "-B", HERE / "linux.py", "-o", self.exe,
+    def build(self, *sources, options=(), output=None):
+        return subprocess.run([sys.executable, "-B", HERE / "linux.py", "-o", output or self.exe,
                                *options, *sources], capture_output=True, timeout=60)
 
     def run_program(self, data=b"", output=subprocess.PIPE):
@@ -77,6 +77,41 @@ class LinuxChecks(unittest.TestCase):
                 built = self.build(*files, options=options)
                 self.assertEqual(built.returncode, 0, built.stderr.decode())
                 self.assertEqual(self.run_program(data), expected)
+
+    def test_reject_output_aliases_before_building(self):
+        original = b"long program_main(void) { return 7; }\n"
+        for kind in ("same path", "symlink", "hardlink"):
+            with self.subTest(kind=kind):
+                source = self.source("input.c", original)
+                output = self.work / kind
+                if kind == "same path":
+                    output = source
+                elif kind == "symlink":
+                    output.symlink_to(source)
+                else:
+                    os.link(source, output)
+                refused = self.build(source, output=output)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(b"output aliases input source", refused.stderr)
+                self.assertEqual(refused.stdout, b"")
+                self.assertEqual(source.read_bytes(), original)
+                self.assertTrue(output.samefile(source))
+
+    def test_publication_keeps_executable_permissions_and_clears_special_bits(self):
+        source = self.source("new.c", b"long program_main(void) { return 7; }\n")
+        for old_mode in (0o600, 0o6751):
+            with self.subTest(old_mode=oct(old_mode)):
+                self.exe.write_bytes(b"placeholder")
+                self.exe.chmod(old_mode)
+                built = self.build(source)
+                self.assertEqual(built.returncode, 0, built.stderr.decode())
+                mode = stat.S_IMODE(self.exe.stat().st_mode)
+                self.assertEqual(mode & 0o7000, 0)
+                if old_mode & 0o111:
+                    self.assertEqual(mode, 0o751)
+                else:
+                    self.assertTrue(mode & 0o111)
+                self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000007\n"))
 
     def test_failed_builds_keep_the_prior_image_and_mode_until_retry(self):
         built = self.build(HERE / "witness.c")
