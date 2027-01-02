@@ -12,15 +12,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from output_fixture import INTERFACE, SOURCE
+
 
 HERE = Path(__file__).resolve().parent
-
-
-def output_helpers():
-    source = (HERE / "parts" / "streams.inc").read_bytes()
-    begin = source.index(b"static void text")
-    end = source.index(b"\n\nstatic void decimal", begin)
-    return source[begin:end] + b"\n"
 
 
 class LinuxChecks(unittest.TestCase):
@@ -61,21 +56,7 @@ class LinuxChecks(unittest.TestCase):
         self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000002\n"))
 
     def test_compiler_output_helpers_emit_exact_separate_streams_and_recover(self):
-        interface = (b"long write_byte(long);\nlong write_log_byte(long);\n"
-                     b"static void put(unsigned c, bool log) {\n"
-                     b"long status = log ? write_log_byte(c) : write_byte(c);\n}\n" +
-                     output_helpers())
-        program = (interface +
-                   b"long stream_main(void) {\n"
-                   b"unsigned char edge[2];\n"
-                   b"edge[0] = 91;\nedge[1] = 93;\n"
-                   b"put(edge[0], false);\n"
-                   b"emit(\"line\\nquote=\\\" slash=\\\\\");\n"
-                   b"emit(\"\");\n"
-                   b"emit(\"stop\\0NOT-EMITTED\");\n"
-                   b"put(edge[1], false);\n"
-                   b"report(\"diagnostic\\tstream\\r\\n\");\n"
-                   b"return 0;\n}\n")
+        program = SOURCE
         source = self.source("output.c", program)
         built = self.build(source, options=("--stream",))
         self.assertEqual(built.returncode, 0, built.stderr.decode())
@@ -97,7 +78,8 @@ class LinuxChecks(unittest.TestCase):
         self.assertNotIn(b".section .rdata\n", adapted)
         self.assertEqual(adapted.count(b".section .rodata\n"), 1)
 
-        bad_program = interface + b"long stream_main(void) { text(1, false); return 0; }\n"
+        bad_program = (b"#pragma megados role program\n" + INTERFACE
+                       + b"long stream_main(void) { text(1, false); return 0; }\n")
         bad = self.source("bad-pointer.c", bad_program)
         refused = self.build(bad, options=("--stream",))
         self.assertNotEqual(refused.returncode, 0)

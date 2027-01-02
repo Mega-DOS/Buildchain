@@ -82,6 +82,9 @@ definition compiled by production CC. That definition calls only the declared
 it does not reimplement the formatting logic. The source uses the helper's
 real `const char *` parameter and indexed reads, a writable local byte array,
 void definitions and calls, and the helper's `i += 1` local update.
+The same complete fixture goes through native AS. A second ordinary object
+supplies its declared stream functions and `program_main`, so native LD must
+also resolve and link the generated object without an ELF adapter.
 
 ```sh
 python3 -B -m unittest \
@@ -816,18 +819,18 @@ wc -c .build/compiler/cc.c
 shasum -a 256 .build/compiler/cc.c
 ```
 
-The result is 66,717 bytes with SHA-256
-`0fec026cbc177ba99ad6123a91b20f9abc8528c742b471034343d32fae44ee15`.
-The largest part is 8,552 bytes. The host holds the parts and joined
-bytes together during assembly, 133,434 payload bytes plus metadata and
-interpreter overhead. During file publication the new copy needs 66,717
+The result is 66,730 bytes with SHA-256
+`56c4a573212c87d16e3b2db388aa0d0ef0f5a8a654fec596460b736b4a0665b5`.
+The largest part is 8,565 bytes. The host holds the parts and joined
+bytes together during assembly, 133,460 payload bytes plus metadata and
+interpreter overhead. During file publication the new copy needs 66,730
 bytes beside any retained output. A streaming implementation can fill the
 destination directly with a bounded copy buffer. On Q35 the host uploads
 the checked stream once. The guest source buffer occupies seventeen 4 KiB
 pages after rounding. This test does not run a guest file collector.
 
-Stage 0 uses 445,326 of 507,904 arena bytes for the source and 378,609
-assembly bytes. AS produces 90,894 bytes and LD produces a 73,728-byte
+Stage 0 uses 445,464 of 507,904 arena bytes for the source and 378,734
+assembly bytes. AS produces 90,906 bytes and LD produces a 73,728-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
 exact instruction stream. The static bound is 4,032 bytes.
 

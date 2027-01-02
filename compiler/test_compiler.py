@@ -23,6 +23,7 @@ from external import CALLS, inspect_call, limits, reference_image, refusals
 from compiler_stack import (DEPTH, ENTRY, EXPRESSION, IMAGE, TEXT_BYTES, compiler_bound,
                             fixed_bound, fixed_pair, nested_call, read_trace)
 import model
+import output_fixture
 import workspace
 from workspace_host import WorkspaceChecks
 
@@ -266,6 +267,25 @@ EFER=0000000000000d00
                                  (b"", b"byte %d - void return value\r\n" % at))
                 self.assertEqual(self.invoke("bootstrap", source, 32768),
                                  (assembly, evidence))
+
+    def test_complete_output_helper_fixture_passes_native_as_and_ld(self):
+        assembly, evidence = self.invoke("bootstrap", output_fixture.SOURCE, 32768)
+        self.assertTrue(assembly.startswith(b".role program\n.text\n"))
+        self.assertIn(b"function text expression=void ", evidence)
+        self.assertNotIn(b"(%rax,%rcx)", assembly)
+        self.assertIn(b" addq %rcx, %rax\n movzbq (%rax), %rax\n", assembly)
+        obj, _ = self.invoke("as", assembly, 16384)
+
+        runtime = (b"#pragma megados role program\n"
+                   b"long stream_main(void);"
+                   b"long write_byte(long c){return 0;}"
+                   b"long write_log_byte(long c){return 0;}"
+                   b"long program_main(void){return stream_main();}")
+        support, _ = self.invoke("bootstrap", runtime, 4096)
+        support_obj, _ = self.invoke("as", support, 4096)
+        image, log = self.invoke("ld", counted(obj, support_obj), 16384)
+        self.assertEqual(log, b"linked\r\n")
+        builder.seed.check_program(image, builder.seed.PORT.cpu, output_fixture.HERE)
 
     def test_ir_reclaimed_for_each_function_and_bounded_within_one(self):
         expr = b" + ".join([b"1"]*10)

@@ -11,6 +11,6 @@ storage.inc 4858
 parameters.inc 4444
 statements.inc 4201
 parser.inc 7026
-amd64.inc 8552
+amd64.inc 8565
 functions.inc 3670
 translate.inc 3694

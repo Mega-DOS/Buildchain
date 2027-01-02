@@ -131,7 +131,7 @@ static void lower(unsigned id, unsigned live) {
         lower(b, live+1);
         emit(" movq %rax, %rcx\n movq ");
         slot(live+1);
-        emit(", %rax\n movzbq (%rax,%rcx), %rax\n");
+        emit(", %rax\n addq %rcx, %rax\n movzbq (%rax), %rax\n");
         canonical(t);
     }
     else if (kind == CALL) {

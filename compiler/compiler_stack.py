@@ -14,8 +14,8 @@ EXPRESSION = 0x4000C887
 TEXT_BYTES = 66912
 # The two recursion guards, direct transfers and handwritten stream runtime
 # below are assumptions about these exact CC instructions. Review changes.
-ASSEMBLY = "c379262b5b9a2a44fdc1b3fb8d912187a6723138d5b774cc1da5d97cc71ecf23"
-IMAGE = "ac4543b88ddd4e12d9050675209b49d73c95d6d600496e582fa584c7fa44377a"
+ASSEMBLY = "5c6ddd790f29be31535e1f785da3f01faf9bf97df137f6523b38887b829757ba"
+IMAGE = "7865d3e2fe243cc9d3ff56b45b489fd54ac1c920fb94edc5b08d8912f33d5de6"
 
 
 def nested_call(levels):
