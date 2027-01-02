@@ -92,6 +92,18 @@ class LinuxChecks(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.exe.stat().st_mode), 0o751)
         self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000007\n"))
 
+    def test_counted_filter_bytes_and_result_use_separate_streams(self):
+        original = HERE / "transform.c"
+        updated = self.source("transform.c", original.read_bytes().replace(b"byte + 1", b"byte + 2"))
+        data = b"\x00\xfe\xff\x01\x00\r\n"
+        for helper, expected in ((original, b"\x01\xff\x00\x02\x01\x0e\x0b"),
+                                 (updated, b"\x02\x00\x01\x03\x02\x0f\x0c")):
+            with self.subTest(expected=expected):
+                built = self.build(HERE / "filter.c", helper, options=("--stream",))
+                self.assertEqual(built.returncode, 0, built.stderr.decode())
+                self.assertEqual(self.run_program(data), (0, expected, b"", b"0000000000000000\n"))
+                self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000000\n"))
+
 
 if __name__ == "__main__":
     unittest.main()

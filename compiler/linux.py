@@ -75,7 +75,8 @@ def build(args, work):
         objects.append(obj)
 
     runtime = work / "runtime.o"
-    command([clang, *CFLAGS, "-c", HERE / "linux_runtime.c", "-o", runtime],
+    runtime_flags = ("-DCOUNTED_STREAMS",) if args.stream else ()
+    command([clang, *CFLAGS, *runtime_flags, "-c", HERE / "linux_runtime.c", "-o", runtime],
             work / "runtime.out", work / "runtime.log")
     image = work / "image"
     command([clang, f"--ld-path={linker}", "-v", "-no-pie", "-Wl,-z,noexecstack",
@@ -89,6 +90,8 @@ def main():
     parser.add_argument("--clang", default=os.environ.get("CLANG", "clang"))
     parser.add_argument("--assembly-limit", type=int, default=ASSEMBLY_LIMIT,
                         help="capacity in bytes of each CC assembly output stream")
+    parser.add_argument("--stream", action="store_true",
+                        help="use stream_main and map its counted streams to Linux stdio")
     parser.add_argument("sources", type=Path, nargs="+")
     args = parser.parse_args()
     if not 0 <= args.assembly_limit <= ASSEMBLY_LIMIT:
