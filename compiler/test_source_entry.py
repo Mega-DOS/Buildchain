@@ -47,7 +47,7 @@ class SourceEntry(unittest.TestCase):
             hosted = ("-DCC_HOSTED", "-DCC_HOST_SPACE=1048576",
                       "-DCC_HOST_OUTPUT=524288", "-DCC_HOST_LOG=65536",
                       "-DCC_HOST_FUNCTIONS=32", "-DCC_HOST_NODES=1024",
-                      "-DCC_HOST_DEPTH=24", "-DCC_HOST_OBJECTS=32")
+                      "-DCC_HOST_DEPTH=24", "-DCC_HOST_OBJECTS=32", "-DCC_HOST_STORAGE=786432")
             for profile, options in (("parts", ()), ("full", hosted)):
                 with self.subTest(profile=profile):
                     build(options)
@@ -100,7 +100,7 @@ class SourceEntry(unittest.TestCase):
             build(("-DCC_HOSTED", "-DCC_HOST_SPACE=1048576",
                    "-DCC_HOST_OUTPUT=524288", "-DCC_HOST_LOG=65536",
                    "-DCC_HOST_FUNCTIONS=32", "-DCC_HOST_NODES=1024",
-                   "-DCC_HOST_DEPTH=24", "-DCC_HOST_OBJECTS=32"))
+                   "-DCC_HOST_DEPTH=24", "-DCC_HOST_OBJECTS=32", "-DCC_HOST_STORAGE=786432"))
             self.assertEqual([translate(source) for source in corpus], base)
 
     def test_host_build_cannot_take_a_missing_part_from_the_environment(self):

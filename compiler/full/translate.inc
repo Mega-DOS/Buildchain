@@ -25,15 +25,8 @@ static void translate(void) {
     object_role();
     next();
     emit(".text\n");
-    // Only switch files between complete top-level declarations.
-    while (!error && (token != END || file_row)) {
-        if (token == END) {
-            resume_file();
-            next();
-        } else if (token == '#' && (named_source() || files[2] < length)) {
-            directive();
-            next();
-        } else if (accept("typedef")) {
+    while (!error && token != END) {
+        if (accept("typedef")) {
             type_alias();
         } else if (accept("struct")) {
             record_definition();
@@ -44,7 +37,7 @@ static void translate(void) {
         release_function();
     }
     if (!error) finalize_references();
-    if (!u->exports) fail(files[2], "missing entry");
+    if (!u->exports) fail(start, "missing entry");
     if (!error) {
         report("source=");
         decimal(length, true);
@@ -68,19 +61,11 @@ static void preprocess_translation(void) {
     preprocessing_only = true;
     next();
     bool first = true;
-    while (!error && (token != END || file_row)) {
-        if (token == END) {
-            resume_file();
-            next();
-        } else if (token == '#' && (named_source() || files[2] < length)) {
-            directive();
-            next();
-        } else {
-            if (!first) put(' ', false);
-            for (unsigned i = start; i < pos; ++i) put(workspace[i], false);
-            first = false;
-            next();
-        }
+    while (!error && token != END) {
+        if (!first) put(' ', false);
+        for (unsigned i = start; i < pos; ++i) put(workspace[i], false);
+        first = false;
+        next();
     }
     if (!error) {
         put(10, false);

@@ -986,6 +986,7 @@ class LinuxChecks(unittest.TestCase):
         for directory in ("src", "first", "second"):
             (self.work / directory).mkdir()
         root = self.source("src/root.c", b"long early(void) { return 19; }\n"
+                           b"typedef unsigned boundary;\n"
                            b'#include <tail.h>\n'
                            b"long program_main(void) { return early() + tail(); }\n")
         self.source("src/tail.h", b"#error local copy\n")
@@ -1007,10 +1008,11 @@ class LinuxChecks(unittest.TestCase):
         self.assertEqual(exact.stdout, assembly)
 
         # Overflow once during emission, then during header acquisition.
+        # The typedef separates early's closing brace from include lookahead.
         # The second source would fit before early's assembly occupies space.
         assembly_before_header = assembly.index(b" retq\n") + len(b" retq\n")
         overflow_during_read = len(assembly) - assembly_before_header + 1
-        for extra, line in ((1, 4), (overflow_during_read, 2)):
+        for extra, line in ((1, 5), (overflow_during_read, 3)):
             with self.subTest(extra=extra):
                 tail.write_bytes(header + b" " * (remaining + extra))
                 refused = subprocess.run(command, cwd=self.work, stdin=subprocess.DEVNULL,

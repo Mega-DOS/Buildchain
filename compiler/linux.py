@@ -30,6 +30,7 @@ HOST_NODES = 1024
 HOST_DEPTH = 24
 HOST_OBJECTS = 32
 HOST_OBJECT_LIMIT = 64
+HOST_STORAGE = 786432
 HOST_WORKSPACE = 1048576
 HOST_WORKSPACE_LIMIT = 16777216
 CFLAGS = (host.NO_DEFAULT_CONFIG, *host.CFLAGS)
@@ -268,6 +269,7 @@ def build(args, evidence):
         "usable_nodes_per_function": args.node_limit - 1,
         "nesting": HOST_DEPTH,
         "object_rows": args.object_limit,
+        "static_storage_bytes": HOST_STORAGE,
         "stored_source_offset_bits": 64,
     }
 
@@ -277,7 +279,7 @@ def build(args, evidence):
               f"-DCC_HOST_LOG={HOST_DIAGNOSTIC_LIMIT}",
               f"-DCC_HOST_FUNCTIONS={args.function_limit}",
               f"-DCC_HOST_NODES={args.node_limit}", f"-DCC_HOST_DEPTH={HOST_DEPTH}",
-              f"-DCC_HOST_OBJECTS={args.object_limit}"]
+              f"-DCC_HOST_OBJECTS={args.object_limit}", f"-DCC_HOST_STORAGE={HOST_STORAGE}"]
     support = [*compiler_sources(evidence, clang, [*CFLAGS, *hosted], cc_source, environment),
                *host.SUPPORT, runtime_source]
     evidence.report["support_sources"] = {

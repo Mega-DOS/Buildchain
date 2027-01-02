@@ -67,7 +67,7 @@ static void directive(void) {
         directive_name();
         unsigned at = start;
         unsigned end = pos;
-        if (at == end) { fail(at, "expected macro name"); return; }
+        if (at == end) { fail(source_mark(at), "expected macro name"); return; }
         directive_end();
         if (error) return;
         if (conditions == 16) { fail(at, "conditional limit"); return; }
@@ -116,7 +116,7 @@ static void directive(void) {
         directive_name();
         unsigned at = start;
         unsigned end = pos;
-        if (at == end) { fail(at, "expected macro name"); return; }
+        if (at == end) { fail(source_mark(at), "expected macro name"); return; }
         if (define && peek() == '(') {
             fail(at, "function-like macro unsupported");
             return;
@@ -168,14 +168,14 @@ static void directive(void) {
         if (error) return;
         unsigned close = peek() == '<' ? '>' : '"';
         if (peek() != '<' && peek() != '"') {
-            fail(pos, "expected header name");
+            fail(source_mark(pos), "expected header name");
             return;
         }
         pos += 1;
         unsigned at = pos;
         pos = path_end(at, limit);
         if (error) return;
-        if (peek() != close) { fail(pos, "expected header delimiter"); return; }
+        if (peek() != close) { fail(source_mark(pos), "expected header delimiter"); return; }
         unsigned size = pos - at;
         pos += 1;
         directive_end();
@@ -238,8 +238,8 @@ static void inactive_next(void) {
     }
 }
 
-// The parser sees active, macro-expanded tokens. Includes still return an
-// end token so the translation loop changes files between declarations.
+// Every consumer sees the active, macro-expanded stream. Physical include
+// boundaries and directives are consumed before returning a parser token.
 static void next(void) {
     token = END;
     while (!error) {
@@ -255,11 +255,23 @@ static void next(void) {
                 file_row = preprocessor_get(368+expansions);
                 continue;
             }
-            if (conditions != preprocessor_get(464 + file_row / FILE_WORDS))
-                fail(limit, "unterminated conditional");
-            return;
+            if (conditions != preprocessor_get(464 + file_row / FILE_WORDS)) {
+                fail(source_mark(limit), "unterminated conditional");
+                return;
+            }
+            if (!file_row) {
+                start = source_mark(limit);
+                return;
+            }
+            resume_file();
+            continue;
         }
-        if ((named_source() || files[2] < length) && token == NAME) {
+        if (!named_source() && files[2] == length) return;
+        if (!expansions && token == '#') {
+            directive();
+            continue;
+        }
+        if (token == NAME) {
             replacement_found = find_macro(start, pos);
             if (replacement_found && preprocessor_get(256+replacement_found-1)) {
                 replacement_macro = replacement_found - 1;

@@ -42,9 +42,9 @@ class PreprocessorChecks(unittest.TestCase):
             self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"", b""))
             return result.read()
 
-    def compile_cc(self):
+    def compile_cc(self, options=()):
         compiler = self.work / "CC"
-        subprocess.run(host.command("clang", compiler), check=True,
+        subprocess.run([*host.command("clang", compiler), *options], check=True,
                        env=host.clang_environment())
         return compiler
 
@@ -82,6 +82,24 @@ class PreprocessorChecks(unittest.TestCase):
             capture_output=True, timeout=10)
         self.assertEqual(overflow.returncode, 1)
         self.assertEqual(overflow.stderr, b"byte 40960 - workspace full\r\n")
+
+    def test_hosted_storage_capacity_accepts_exact_and_refuses_one_over(self):
+        compiler = self.compile_cc(("-DCC_HOST_STORAGE=8388608",))
+        command = [compiler, "32768", "8192"]
+        fit = (b"static unsigned char bytes[8388608];"
+               b"long program_main(void) { return 42; }")
+        accepted = subprocess.run(command, input=fit, capture_output=True, timeout=10)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr.decode())
+        self.assertIn(b" .zero 8388608\n", accepted.stdout)
+
+        overflow = fit.replace(b"8388608", b"8388609")
+        refused = subprocess.run(command, input=overflow, capture_output=True, timeout=10)
+        self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
+                         (1, b"", b"byte 21 - storage limit\r\n"))
+
+        retried = subprocess.run(command, input=fit, capture_output=True, timeout=10)
+        self.assertEqual((retried.returncode, retried.stdout, retried.stderr),
+                         (0, accepted.stdout, accepted.stderr))
 
     def test_two_guarded_configurations_compile_and_run_independently(self):
         self.source("include/left.h", b"#include <shared.h>\n")
@@ -243,6 +261,70 @@ class PreprocessorChecks(unittest.TestCase):
         built = self.build(source, output)
         self.assertEqual(built.returncode, 0, built.stderr.decode())
         self.assertEqual(self.answer(output), b"000000000000002a\n")
+
+    def test_function_lookahead_crosses_directives_and_nested_headers(self):
+        root = self.source(
+            "inside.c",
+            b"#define SELECTED\n"
+            b"long program_main(void) {\n"
+            b"#ifdef SELECTED\n"
+            b"    return 1 +\n"
+            b'#include "wrapped.h"\n'
+            b"    ;\n"
+            b"#else\n"
+            b'#include "missing.h"\n'
+            b"#endif\n"
+            b"}\n")
+        self.source("wrapped.h", b'#include "operand.h"\n')
+        operand = self.source("operand.h", b"#ifndef UNUSED\n41\n#else\n99\n#endif\n")
+        output = self.work / "program"
+        built = self.build(root, output)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.answer(output), b"000000000000002a\n")
+        saved = output.read_bytes()
+
+        operand.write_bytes(b"#ifndef UNUSED\nunknown\n#else\n99\n#endif\n")
+        refused = self.build(root, output)
+        self.assertNotEqual(refused.returncode, 0)
+        evidence = Path(refused.stdout.decode().strip())
+        self.assertEqual((evidence / "0.cc.log").read_bytes(),
+                         f"{operand}:2 - unknown name\r\n".encode())
+        self.assertEqual((evidence / "0.s").read_bytes(), b"")
+        self.assertEqual(output.read_bytes(), saved)
+
+        operand.write_bytes(b"#ifndef UNUSED\n40\n#else\n99\n#endif\n")
+        retried = self.build(root, output)
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+        self.assertEqual(self.answer(output), b"0000000000000029\n")
+
+    def test_adjacent_header_start_and_root_end_keep_distinct_diagnostics(self):
+        root = self.source(
+            "ends-at-include.c",
+            b"long program_main(void) {\n    return\n"
+            b'#include "tail.h"\n')
+        header = self.source("tail.h", b"42; }")
+        output = self.work / "program"
+        built = self.build(root, output)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.answer(output), b"000000000000002a\n")
+        saved = output.read_bytes()
+
+        for contents, diagnostic in (
+            (b"unknown", f"{header}:1 - unknown name\r\n"),
+            (b"42", f"{root}:4 - unexpected token\r\n"),
+        ):
+            with self.subTest(contents=contents):
+                header.write_bytes(contents)
+                refused = self.build(root, output)
+                self.assertNotEqual(refused.returncode, 0)
+                evidence = Path(refused.stdout.decode().strip())
+                self.assertEqual((evidence / "0.cc.log").read_bytes(), diagnostic.encode())
+                self.assertEqual(output.read_bytes(), saved)
+
+        header.write_bytes(b"42; }")
+        retried = self.build(root, output)
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+        self.assertEqual(output.read_bytes(), saved)
 
 
 if __name__ == "__main__":

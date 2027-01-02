@@ -8,16 +8,18 @@
 #define write_log_byte host_write_log_byte
 #endif
 #include "full/preamble.inc"
-#if defined(CC_HOSTED)
+#ifdef CC_HOSTED
 #include "host_limits.h"
 #include "host_state.h"
-#elif defined(CC_FULL_GUEST)
+#else
+#ifdef CC_FULL_GUEST
 #error full guest capacity adapter is not implemented; see Buildchain #43 and #44
 #else
 #error full profile requires an explicit hosted or guest capacity adapter
 #endif
+#endif
 #include "full/streamhead.inc"
-#if defined(CC_HOSTED)
+#ifdef CC_HOSTED
 #include "host_put.h"
 #endif
 #include "full/streams.inc"
@@ -38,7 +40,7 @@ static void location(void) { named_location(bad); }
 #include "full/names.inc"
 #include "parts/integers.inc"
 #include "full/nodes.inc"
-#if defined(CC_HOSTED)
+#ifdef CC_HOSTED
 #include "host_recordstate.h"
 #endif
 #include "full/records.inc"

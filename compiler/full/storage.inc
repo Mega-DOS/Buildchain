@@ -72,8 +72,7 @@ static void object_definition(unsigned base, unsigned at) {
     unsigned bytes = count * size;
     unsigned offset = padded(bss_bytes, base > U64 && base < 32
                              ? records[(base-U64-1)*5+4] : size, at);
-    // The existing assembler and linker both cap BSS at 768 KiB.
-    if (offset > 786432 || bytes > 786432 - offset) { fail(at, "storage limit"); return; }
+    if (offset > STORAGE || bytes > STORAGE - offset) { fail(at, "storage limit"); return; }
     slot = 336 + 4 * objects;
     records[slot] = at;
     records[slot+1] = base;

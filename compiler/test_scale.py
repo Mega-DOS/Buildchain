@@ -76,6 +76,7 @@ class ScaleChecks(unittest.TestCase):
             "usable_nodes_per_function": 127,
             "nesting": 24,
             "object_rows": 32,
+            "static_storage_bytes": 786432,
             "stored_source_offset_bits": 64,
         })
         support = {Path(path).name for path in report["support_sources"]}

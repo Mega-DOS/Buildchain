@@ -91,7 +91,9 @@ static uint8_t workspace[SPACE];
 static uint8_t digits[10];
 static unsigned length;
 static unsigned used;
+#ifndef CC_HOSTED
 static uint8_t diagnostics[4096];
+#endif
 static unsigned logged;
 static const char *error;
 static unsigned bad;

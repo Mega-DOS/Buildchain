@@ -357,7 +357,7 @@ EFER=0000000000000d00
         hosted = ["-DCC_HOSTED", "-DCC_HOST_SPACE=1048576", "-DCC_HOST_OUTPUT=524288",
                   "-DCC_HOST_LOG=65536", "-DCC_HOST_FUNCTIONS=32",
                   "-DCC_HOST_NODES=1024", "-DCC_HOST_DEPTH=24",
-                  "-DCC_HOST_OBJECTS=32"]
+                  "-DCC_HOST_OBJECTS=32", "-DCC_HOST_STORAGE=786432"]
         subprocess.run([*cc, *hosted, HERE / "cc.c",
                         HERE.parent / "experiments/ld/bootstrap_host.c", "-o", compiler],
                        check=True)
@@ -388,7 +388,7 @@ EFER=0000000000000d00
         hosted = ["-DCC_HOSTED", "-DCC_HOST_SPACE=1048576", "-DCC_HOST_OUTPUT=524288",
                   "-DCC_HOST_LOG=65536", "-DCC_HOST_FUNCTIONS=64",
                   "-DCC_HOST_NODES=1024", "-DCC_HOST_DEPTH=24",
-                  "-DCC_HOST_OBJECTS=64"]
+                  "-DCC_HOST_OBJECTS=64", "-DCC_HOST_STORAGE=786432"]
         subprocess.run([*cc, *hosted, HERE / "cc.c",
                         HERE.parent / "experiments/ld/bootstrap_host.c", "-o", compiler],
                        check=True)

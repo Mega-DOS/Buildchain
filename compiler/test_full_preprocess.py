@@ -28,6 +28,83 @@ class FullPreprocessChecks(unittest.TestCase):
              *options, source],
             capture_output=True, timeout=120)
 
+    def hosted_root(self):
+        root = self.work / "hosted.c"
+        # These configure the target, while the translating CC uses Linux's
+        # larger workspace. The target's enum limits fit CC's enumerator range.
+        root.write_bytes(
+            b"#define CC_HOSTED\n"
+            b"#define CC_HOST_SPACE 61440\n"
+            b"#define CC_HOST_OUTPUT 32768\n"
+            b"#define CC_HOST_LOG 4096\n"
+            b"#define CC_HOST_FUNCTIONS 32\n"
+            b"#define CC_HOST_NODES 1024\n"
+            b"#define CC_HOST_DEPTH 24\n"
+            b"#define CC_HOST_OBJECTS 32\n"
+            b"#define CC_HOST_STORAGE 8388608\n"
+            b'#include "cc.c"\n')
+        return root
+
+    def test_hosted_root_preprocesses_ordinary_entry_and_its_full_closure(self):
+        root = self.hosted_root()
+        result = self.preprocess(root, options=("-I", HERE))
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        evidence = Path(result.stdout.decode().strip())
+        report = json.loads((evidence / "report.json").read_text())
+        translation, = report["translations"]
+        self.assertEqual(translation["compiler"], "CC")
+        self.assertEqual(translation["source"], str(root))
+        self.assertEqual(tuple(Path(row["path"]).relative_to(HERE).as_posix()
+                               for row in translation["headers"]), (
+            "cc.c", "profile_full.h", "full/preamble.inc", "host_limits.h",
+            "host_state.h", "full/state.inc", "full/streamhead.inc", "host_put.h",
+            "full/streams.inc", "full/tokens.inc", "host_headers.h",
+            "full/headers.inc", "host_preprocessor.h", "full/preprocessor.inc",
+            "full/names.inc", "parts/integers.inc", "full/nodes.inc",
+            "host_recordstate.h", "full/records.inc", "host_enum.h",
+            "host_enumstore.h", "full/enums.inc", "full/locals.inc",
+            "full/storage.inc", "full/parameters.inc", "full/statements.inc",
+            "full/parser.inc", "full/amd64.inc", "full/functions.inc",
+            "full/translate.inc",
+        ))
+        output = self.output.read_bytes()
+        self.assertIn(b"SPACE = 61440 , OUTPUT = 32768 , LOG = 4096 , "
+                      b"NODES = 1024 , FUNCTIONS = 32 , DEPTH = 24", output)
+        self.assertIn(b"static unsigned object_capacity = 32 ;", output)
+        self.assertIn(b"offset > 8388608 || bytes > 8388608 - offset", output)
+        self.assertIn(b"static void preprocess_translation ( void )", output)
+        self.assertNotIn(b"CC_HOST_", output)
+        for source, flags in ((root, ("-I", HERE)), (self.output, ())):
+            checked = subprocess.run(
+                [os.environ.get("CLANG", "clang"), "--no-default-config", "-std=c23",
+                 "-Wall", "-Wextra", "-Werror", "-fsyntax-only", *flags, source],
+                capture_output=True, timeout=30)
+            self.assertEqual(checked.returncode, 0, checked.stderr.decode())
+
+    def test_hosted_root_translation_reaches_the_record_array_member(self):
+        root = self.hosted_root()
+        self.output.write_bytes(b"previous output\n")
+        result = subprocess.run(
+            [sys.executable, "-B", HERE / "linux.py", "--stream", "-o", self.output,
+             "-I", HERE, root], capture_output=True, timeout=120)
+        self.assertNotEqual(result.returncode, 0)
+        state = HERE / "full/state.inc"
+        self.assertEqual(state.read_bytes().splitlines()[39].strip(), b"char request[29];")
+        evidence = Path(result.stdout.decode().strip())
+        self.assertEqual((evidence / "0.cc.log").read_bytes(),
+                         f"{state}:40 - unexpected token\r\n".encode())
+        self.assertEqual((evidence / "0.source").read_bytes(), root.read_bytes())
+        self.assertEqual((evidence / "0.s").read_bytes(), b"")
+        self.assertEqual(self.output.read_bytes(), b"previous output\n")
+        report = json.loads((evidence / "report.json").read_text())
+        self.assertEqual(report["mode"], "compile")
+        translation, = report["translations"]
+        self.assertEqual(tuple(Path(row["path"]).relative_to(HERE).as_posix()
+                               for row in translation["headers"]), (
+            "cc.c", "profile_full.h", "full/preamble.inc", "host_limits.h",
+            "host_state.h", "full/state.inc",
+        ))
+
     def test_real_entry_resolves_its_active_source_tree(self):
         result = self.preprocess()
         self.assertEqual(result.returncode, 0, result.stderr.decode())

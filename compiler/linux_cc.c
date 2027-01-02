@@ -37,6 +37,9 @@
 #ifndef CC_HOST_OBJECTS
 #define CC_HOST_OBJECTS 32
 #endif
+#ifndef CC_HOST_STORAGE
+#define CC_HOST_STORAGE 786432
+#endif
 #define CC_NAMED_SOURCE
 #include "cc.c"
 

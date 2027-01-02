@@ -14,6 +14,12 @@ static unsigned visits;
 
 static bool named_source(void) { return files[0] == 1; }
 
+// Named files share boundaries. Marks beyond SPACE distinguish a file's
+// end from the first byte of the next file stored in the workspace.
+static unsigned source_mark(unsigned at) {
+    return named_source() && at == limit ? SPACE + 1 + file_row : at;
+}
+
 // C splices lines before recognizing comments. Until we can do that,
 // refuse the physical backslash before any directive or trivia can
 // hide it. Check only the file being entered, never the record framing.
@@ -42,7 +48,7 @@ static unsigned path_end(unsigned at, unsigned stop) {
         first = c == '/';
         i += 1;
     }
-    if (first) fail(i, "invalid header name");
+    if (first) fail(source_mark(i), "invalid header name");
     return i;
 }
 
@@ -124,7 +130,8 @@ static void resume_file(void) {
 // Token lookahead can return from an included file before a later semantic
 // check reports an earlier byte. Recover the owning file from stable ranges.
 static unsigned source_row(unsigned at) {
-    if (at >= files[file_row+1] && at <= files[file_row+2]) return file_row;
+    if (at > SPACE) return at - SPACE - 1;
+    if (at >= files[file_row+1] && at < files[file_row+2]) return file_row;
     for (unsigned i = 0; i <= headers; ++i) {
         unsigned row = i * FILE_WORDS;
         if (at >= files[row+1] && at < files[row+2]) return row;
