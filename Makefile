@@ -97,6 +97,13 @@ test-compiler-preprocessor:
 test-compiler-full-preprocess:
 	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_full_preprocess.py
 
+.PHONY: compiler-selfhost test-compiler-selfhost
+compiler-selfhost:
+	$(PYTHON) -B compiler/selfhost.py build --clang "$(CLANG)" -o .build/compiler-selfhost/CC
+
+test-compiler-selfhost:
+	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_selfhost.py
+
 CORE ?= ../Core
 STAGE0 ?= ../Buildchain-reviewed
 .PHONY: compiler-q35

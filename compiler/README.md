@@ -73,6 +73,72 @@ Expect bytes `01 ff 00 02 01 0e 0b` and result `0000000000000000`.
 The focused test also checks EOF, a closed output pipe and a helper edit
 whose seven output bytes are `02 00 01 03 02 0f 0c`.
 
+### Attempt the Linux self-host build
+
+[Buildchain #41](https://github.com/Mega-DOS/Buildchain/issues/41) uses a
+Clang-built named-source CC as its initial seed. That CC reads
+[`selfhost.c`](selfhost.c), which selects a 4 MiB workspace, a 2 MiB assembly
+stream, a 256 KiB diagnostic stream, 256 signature rows, 1,024 node rows and
+128 static-object rows. The root requests 8 MiB of zero-filled storage through
+the hosted storage limit once that adapter is available. It includes the
+ordinary `cc.c` and selects its counted-source path.
+
+```sh
+make compiler-selfhost
+```
+
+To run the driver directly or supply a saved named-source seed, use these
+commands. Supply a seed with enough workspace, output and diagnostic capacity
+for the compiler translation.
+
+```sh
+python3 -B compiler/selfhost.py build -o .build/compiler-selfhost/CC
+python3 -B compiler/selfhost.py build --seed path/to/seed -o .build/compiler-selfhost/CC
+```
+
+Each attempt prints the path to a fresh sibling directory. The `report.json`
+there identifies each tool, command, producer, Clang dependency, linker
+input and artifact. The seed saves the original root and the headers it
+acquires as it performs include selection and translation. The report
+records the byte count and SHA-256 of these inputs and build outputs.
+
+On this revision the attempt exits 1 at `profile_full.h:11 - unsupported
+directive`. The named seed reads `cc.c`, `profile_full.h` and
+`full/preamble.inc`, then stops at the first `#if defined(CC_HOSTED)`.
+The attempt preserves the diagnostic and empty `compiler.raw.s` in the
+reported directory. A previous `.build/compiler-selfhost/CC` stays in place.
+`make test-compiler-selfhost` reproduces the exact refusal and exercises
+the pre-publication checks with a Clang-built CC as a stand-in.
+
+Once the seed completes translation, the driver retains `compiler.raw.s`
+and adapts the role, read-only data, BSS alignment and stack declarations for
+ELF. GNU AS builds `compiler.o`. Clang builds `system.o` from the fixed
+[`bootstrap_host.c`](../experiments/ld/bootstrap_host.c) stream adapter.
+GNU LD links those objects through the Clang driver.
+
+Before publishing CC, the driver gives that exact candidate a counted
+frame containing an original root and guarded header. The witness includes
+the header twice and exits 41. Changing only the header changes the exit
+status to 42. A malformed header must preserve the runnable 42 image.
+Restoring the valid header must reproduce the frame, assembly, object and
+executable byte for byte. The report includes the candidate path and hash,
+its inputs, and each witness execution. The driver atomically publishes CC
+after those checks pass.
+
+To compile one counted-stream program with the generated CC, supply a C
+root with `long stream_main(void)` and the headers it may include, keyed by
+their include spelling.
+
+```sh
+python3 -B compiler/selfhost.py compile --compiler .build/compiler-selfhost/CC \
+  --header value.h path/to/value.h -o .build/compiler-selfhost/witness path/to/witness.c
+.build/compiler-selfhost/witness 0 0
+```
+
+The final two arguments give the program zero output and diagnostic bytes
+for this status-only witness. The generated compiler reads `program.frame`
+through its counted stream and performs preprocessing and translation.
+
 ### Print through the compiler's text helpers
 
 The Linux test extracts `text`, `emit` and `report` unchanged from
