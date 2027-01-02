@@ -129,8 +129,8 @@ its inputs, and each witness execution. The driver atomically publishes CC
 after those checks pass. A failed translation preserves any previous CC.
 Run `make test-compiler-selfhost` to exercise the full build, a saved-seed
 retry, a storage-limited failure and the published compiler. This checks
-one generation on Linux. It leaves guest builds and fixed-point comparison
-to later work.
+one generation on Linux. Continue with the [counted-stream rebuild](#rebuild-cc-after-removing-the-seed)
+to compare the next two generations.
 
 To compile one counted-stream program with the generated CC, supply a C
 root with `long stream_main(void)` and the headers it may include, keyed by
@@ -145,6 +145,106 @@ python3 -B compiler/selfhost.py compile --compiler .build/compiler-selfhost/CC \
 The final two arguments give the program zero output and diagnostic bytes
 for this status-only witness. The generated compiler reads `program.frame`
 through its counted stream and performs preprocessing and translation.
+
+### Rebuild CC after removing the seed
+
+[Buildchain #42](https://github.com/Mega-DOS/Buildchain/issues/42) starts
+with the counted-stream CC from the initial build. Each pass gets a
+fresh work directory, the original files in
+[`rebuild-sources.txt`](rebuild-sources.txt), one counted CC, and the fixed
+Linux stream object built from
+[`bootstrap_host.c`](../experiments/ld/bootstrap_host.c). The manifest
+lists `selfhost.c` followed by the 30 files the ordinary hosted compiler
+acquires, in the order the named CC acquired them in #41. That includes
+`cc.c` as the first header.
+
+The driver copies the original bytes into a counted frame with an entry
+for each include spelling. The imported CC reads that frame on stdin and
+handles preprocessing and translation. The fixed ELF adapter in
+[`linux.py`](linux.py) removes the program role marker, assigns the
+read-only and aligned data sections, and adds the GNU stack note. GNU AS
+assembles the result. Clang drives GNU LD with the new object and the
+imported stream object. The external link inputs include the host startup
+objects, libraries, linker scripts, and dynamic loader. Python orchestrates
+the pass, GNU size measures the ELF sections, and GNU ar identifies
+individual archive members when the linker selects them.
+
+The reference C and header bytes are from Buildchain revision
+[`b78f49cc0ddaf81b580ecfd5127706f5e552407e`](https://github.com/Mega-DOS/Buildchain/tree/b78f49cc0ddaf81b580ecfd5127706f5e552407e).
+Use the checkout containing the rebuild driver and record its revision and
+working tree state before copying the sources. Each pass inventories the
+actual source bytes even when the source directory is outside a Git checkout.
+
+```sh
+set -eu
+work=$(mktemp -d)
+git rev-parse HEAD >"$work/checkout-revision"
+git status --porcelain=v1 >"$work/checkout-status"
+initial=$(python3 -B compiler/selfhost.py build -o "$work/initial/CC")
+cp "$work/initial/CC" "$work/counted-CC"
+cp "$initial/system.o" "$work/system.o"
+rm -r "$work/initial"
+
+while IFS= read -r file; do
+    mkdir -p "$work/sources/$(dirname "$file")"
+    cp "compiler/$file" "$work/sources/$file"
+done <compiler/rebuild-sources.txt
+
+second=$(make -s compiler-rebuild REBUILD_CC="$work/counted-CC" \
+    REBUILD_SOURCE_DIR="$work/sources" REBUILD_STREAM_OBJECT="$work/system.o" \
+    REBUILD_OUTPUT="$work/generation-2/CC")
+rm "$work/counted-CC"
+third=$(make -s compiler-rebuild REBUILD_CC="$work/generation-2/CC" \
+    REBUILD_SOURCE_DIR="$work/sources" REBUILD_STREAM_OBJECT="$work/system.o" \
+    REBUILD_OUTPUT="$work/generation-3/CC")
+
+for artifact in compiler.sources compiler.frame compiler.cc.log \
+    compiler.raw.s compiler.elf.s compiler.o system.o image; do
+    cmp "$second/$artifact" "$third/$artifact"
+done
+cmp "$work/generation-2/CC" "$work/generation-3/CC"
+printf '%s\n' "$second/report.json" "$third/report.json"
+```
+
+Each report names and hashes the executable that translated the frame and
+records the original files and offsets, assembly, objects, executable,
+tool versions and hashes, link dependencies, section sizes and per-stage
+times. A reference run used Clang 23.1.8 and GNU binutils 2.47.20260726.
+Generation 2 took 0.63 seconds including 0.23 seconds translating CC.
+Generation 3 took 0.63 seconds including 0.24 seconds translating CC.
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Source frame | 120,594 | `ae4f19e0fc07c747c88c013d8f78f51fa4f5ccce07710d1eaf4400b1886ef500` |
+| Raw assembly | 741,141 | `bb40220bee77235056ac6c66ade48acbff5ffcd628ea223212d8df54cb651763` |
+| ELF assembly | 741,276 | `01efbec5c5b09f6f8b20b620810422825129011a1591e05a357855e8cd06f12a` |
+| Compiler object | 198,256 | `7148d505175e6314faa9c8a3b431c01da6fa03ac10ccfe9c6688d079c0df9fca` |
+| Stream object | 3,704 | `0a5a375a5b69332075a377fcf93998fcd836e4fb79109a0266b0481bea143723` |
+| Linked CC | 161,744 | `bb9143d94b6a17b6026561ad4766166d006d76dedb2b771334dc41fd38aeefb3` |
+
+The 120,072 original source bytes use 522 framing bytes. Translation
+uses 861,735 shared bytes and 824 peak IR rows for 167 functions and
+92 static objects. Its diagnostic stream is 58,853 bytes. The compiler
+object has 4,522,748 bytes of BSS and the linked compiler has 4,522,832.
+The assembler and linker outputs compare directly, including the GNU
+build ID. Report paths, elapsed times, linker traces and filesystem metadata
+vary between attempts. The executable bytes depend on the host link inputs.
+
+Each new CC compiles and runs a guarded-header witness before the driver
+atomically replaces the destination. Run `make test-compiler-rebuild` to
+repeat both generations with the earlier work directories removed. The
+test also runs an independent guarded program that exits 37. It edits
+`full/translate.inc` and observes the new diagnostic `byte 29 - changed entry`
+from the rebuilt compiler. Removing that file fails with its source path
+and preserves the published CC. Restoring its original bytes in a clean
+pass reproduces the original outputs and the `byte 29 - missing entry`
+diagnostic.
+
+This qualification covers the AMD64 Linux hosted subset. General declarators,
+wide and floating-point types, and wider preprocessing support remain open
+along with the [other implementation gaps](#implementation-gaps).
+[Buildchain #43](https://github.com/Mega-DOS/Buildchain/issues/43) tracks
+the next self-build on Mega-DOS.
 
 ### Print through the compiler's text helpers
 
