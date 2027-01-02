@@ -30,21 +30,30 @@ def _coff_text_symbols(image, wanted):
     symbol_end = table + count * 18
     if section_end > len(image) or table < section_end or symbol_end + 4 > len(image):
         raise ValueError("Native COFF symbol bounds")
-    text = 0
+    text = None
     for i in range(sections):
         row = 20 + i * 40
         if image[row:row+8].rstrip(b"\0") == b".text":
-            if text:
+            if text is not None:
                 raise ValueError("Repeated native COFF text")
-            text = i + 1
+            virtual_size, _, raw_size, raw = unpack_from("<IIII", image, row+8)
+            if not raw_size or raw > len(image) or raw_size > len(image) - raw:
+                raise ValueError("Native COFF text bounds")
+            limits = tuple(size for size in (virtual_size, raw_size) if size)
+            text = (i + 1, limits)
     strings, = unpack_from("<I", image, symbol_end)
-    if not text or strings < 4 or symbol_end + strings > len(image):
+    if text is None or strings < 4 or symbol_end + strings > len(image):
         raise ValueError("Native COFF string bounds")
 
     found = {}
     i = 0
     while i < count:
         row = table + i * 18
+        if row + 18 > symbol_end:
+            raise ValueError("Native COFF symbol row bounds")
+        auxiliaries = image[row+17]
+        if auxiliaries > count - i - 1 or row + (auxiliaries + 1) * 18 > symbol_end:
+            raise ValueError("Native COFF auxiliary bounds")
         raw = image[row:row+8]
         if raw[:4] == b"\0\0\0\0":
             offset, = unpack_from("<I", raw, 4)
@@ -56,9 +65,12 @@ def _coff_text_symbols(image, wanted):
             name = image[symbol_end+offset:end]
         else:
             name = raw.rstrip(b"\0")
-        value, section, _, storage, auxiliaries = unpack_from("<IhHBB", image, row+8)
+        value, section, _, storage, _ = unpack_from("<IhHBB", image, row+8)
         if name in wanted:
-            if name in found or section != text or storage != 2 or auxiliaries:
+            text_section, limits = text
+            if any(value >= size for size in limits):
+                raise ValueError("Native COFF code symbol bounds")
+            if name in found or section != text_section or storage != 2 or auxiliaries:
                 raise ValueError("Unexpected native COFF code symbol")
             found[name] = value
         i += auxiliaries + 1

@@ -6,6 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 import subprocess
+from struct import pack, unpack_from
 import sys
 import unittest
 
@@ -121,6 +122,28 @@ class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
         self.assertEqual(runtime_symbol_address(marked_object, marked_image,
                                                 b"expression", b"program_main"),
                          EXPRESSION)
+
+        table, count = unpack_from("<II", marked_object, 8)
+        strings = table + count * 18
+        name = marked_object.index(b"expression\0", strings) - strings
+        rows = [table + i * 18 for i in range(count)
+                if marked_object[table+i*18:table+i*18+8] == pack("<II", 0, name)]
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+
+        def changed(at, data):
+            return marked_object[:at] + data + marked_object[at+len(data):]
+
+        string_bytes, = unpack_from("<I", marked_object, strings)
+        malformed = (
+            ("value", changed(row+8, pack("<I", 0xffffffff)), "code symbol bounds"),
+            ("auxiliary", changed(row+17, b"\xff"), "auxiliary bounds"),
+            ("truncated", marked_object[:strings+3], "symbol bounds"),
+            ("name", changed(row+4, pack("<I", string_bytes)), "symbol name bounds"),
+        )
+        for label, obj, why in malformed:
+            with self.subTest(malformed=label), self.assertRaisesRegex(ValueError, why):
+                runtime_symbol_address(obj, marked_image, b"expression", b"program_main")
 
     def test_compiler_stack_trace_needs_a_complete_user_run(self):
         def sample(pc, sp):
