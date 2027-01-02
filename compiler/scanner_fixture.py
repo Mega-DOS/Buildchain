@@ -14,10 +14,34 @@ def function(name):
     brace = TOKENS.index(b"{", at)
     depth = 1
     end = brace + 1
+    quoted = 0
+    comment = 0
     while depth:
-        if TOKENS[end] == 123:
+        byte = TOKENS[end]
+        following = TOKENS[end + 1] if end + 1 < len(TOKENS) else 0
+        if comment == 1:
+            if byte == 10:
+                comment = 0
+        elif comment == 2:
+            if byte == 42 and following == 47:
+                comment = 0
+                end += 1
+        elif quoted:
+            if byte == 92:
+                end += 1
+            elif byte == quoted:
+                quoted = 0
+        elif byte == 47 and following == 47:
+            comment = 1
+            end += 1
+        elif byte == 47 and following == 42:
+            comment = 2
+            end += 1
+        elif byte == 34 or byte == 39:
+            quoted = byte
+        elif byte == 123:
             depth += 1
-        elif TOKENS[end] == 125:
+        elif byte == 125:
             depth -= 1
         end += 1
     return TOKENS[begin:end] + b"\n"

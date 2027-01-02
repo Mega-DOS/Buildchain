@@ -24,13 +24,14 @@ DEFAULT_DIAGNOSTIC_LIMIT = 4096
 HOST_ASSEMBLY_LIMIT = 524288
 HOST_DIAGNOSTIC_LIMIT = 65536
 HOST_FUNCTIONS = 32
+HOST_FUNCTION_LIMIT = 64
 HOST_NODES = 1024
 HOST_DEPTH = 24
 HOST_OBJECTS = 32
+HOST_OBJECT_LIMIT = 64
 HOST_WORKSPACE = 1048576
 HOST_WORKSPACE_LIMIT = 16777216
-FULL_SHARED_PARTS = ("headers.inc", "names.inc", "integers.inc", "enums.inc",
-                     "parameters.inc", "translate.inc")
+FULL_SHARED_PARTS = ("headers.inc", "names.inc", "integers.inc", "parameters.inc")
 CFLAGS = ("-std=c23", "-Wall", "-Wextra", "-Werror", "-O2")
 
 
@@ -161,7 +162,7 @@ def build(args, evidence):
         "workspace_bytes": args.workspace_limit,
         "assembly_bytes": HOST_ASSEMBLY_LIMIT,
         "diagnostic_bytes": HOST_DIAGNOSTIC_LIMIT,
-        "signature_rows": HOST_FUNCTIONS,
+        "signature_rows": args.function_limit,
         "node_rows_per_function": args.node_limit,
         "nesting": HOST_DEPTH,
         "object_rows": args.object_limit,
@@ -177,7 +178,7 @@ def build(args, evidence):
     hosted = ["-DCC_HOSTED", f"-DCC_HOST_SPACE={args.workspace_limit}",
               f"-DCC_HOST_OUTPUT={HOST_ASSEMBLY_LIMIT}",
               f"-DCC_HOST_LOG={HOST_DIAGNOSTIC_LIMIT}",
-              f"-DCC_HOST_FUNCTIONS={HOST_FUNCTIONS}",
+              f"-DCC_HOST_FUNCTIONS={args.function_limit}",
               f"-DCC_HOST_NODES={args.node_limit}",
               f"-DCC_HOST_DEPTH={HOST_DEPTH}",
               f"-DCC_HOST_OBJECTS={args.object_limit}"]
@@ -242,6 +243,8 @@ def main():
                         help="capacity in bytes of each CC diagnostic output stream")
     parser.add_argument("--node-limit", type=int, default=HOST_NODES,
                         help="compiled IR rows available to each function")
+    parser.add_argument("--function-limit", type=int, default=HOST_FUNCTIONS,
+                        help="compiled signature rows available to a translation")
     parser.add_argument("--object-limit", type=int, default=HOST_OBJECTS,
                         help="compiled static-object rows available to a translation")
     parser.add_argument("--stream", action="store_true",
@@ -256,8 +259,10 @@ def main():
         parser.error(f"--diagnostic-limit must be between 0 and {HOST_DIAGNOSTIC_LIMIT}")
     if not 2 <= args.node_limit <= HOST_NODES:
         parser.error(f"--node-limit must be between 2 and {HOST_NODES}")
-    if not 1 <= args.object_limit <= HOST_OBJECTS:
-        parser.error(f"--object-limit must be between 1 and {HOST_OBJECTS}")
+    if not 2 <= args.function_limit <= HOST_FUNCTION_LIMIT:
+        parser.error(f"--function-limit must be between 2 and {HOST_FUNCTION_LIMIT}")
+    if not 1 <= args.object_limit <= HOST_OBJECT_LIMIT:
+        parser.error(f"--object-limit must be between 1 and {HOST_OBJECT_LIMIT}")
 
     try:
         if platform.system() != "Linux" or platform.machine() != "x86_64":

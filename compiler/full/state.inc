@@ -47,8 +47,14 @@ struct function_ir {
 };
 static struct function_ir body[1];
 static uint8_t scope_base[16];
+static uint8_t scope_slots[16];
 static unsigned scope_depth;
 static unsigned control_depth;
+static unsigned active_slots;
+// Full-profile declarations retain source linkage until the translation has
+// seen every definition. Native AS accepts calls to later local labels.
+static uint8_t internal_linkage[FUNCTIONS];
+static uint8_t referenced[FUNCTIONS];
 
 static void initialize_opcodes(void) {
     unsigned code = 128;

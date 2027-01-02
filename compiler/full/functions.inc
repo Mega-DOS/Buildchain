@@ -31,14 +31,16 @@ static void describe_parameters(uint64_t types, bool abi) {
 
 static void record_call(unsigned current, unsigned id) {
     unsigned fn = right[id];
+    if (internal_linkage[fn]) referenced[fn] = 1;
     report("source-call ");
     symbol(current, true);
     report(" ");
     symbol(fn, true);
     report("\r\n");
     if (linkage[fn] == DEFINED || linkage[fn] == EXPORTED) return;
-    // AS wants exactly one declaration, and an unused C prototype
-    // must not create an undefined COFF symbol.
+    // Native AS resolves a declared-static call to a later local label.
+    // External declarations retain their exact reviewed import behavior.
+    if (linkage[fn] == DECLARED && internal_linkage[fn]) return;
     if (linkage[fn] == DECLARED) {
         emit(".extern ");
         symbol(fn, false);
@@ -54,6 +56,15 @@ static void record_call(unsigned current, unsigned id) {
     report(" result=");
     describe(results[fn]);
     report("\r\n");
+}
+
+static void finalize_references(void) {
+    for (unsigned fn = 1; fn <= unit[0].signatures; ++fn) {
+        if (referenced[fn] && internal_linkage[fn] && linkage[fn] == DECLARED) {
+            fail(names[fn], "undefined static function");
+            return;
+        }
+    }
 }
 
 static void generate(const struct function_ir *f) {
@@ -73,7 +84,8 @@ static void generate(const struct function_ir *f) {
             || op[i] == OP_SHIFT_RIGHT || op[i] == OP_BIT_AND)
             slots += 1;
         if (op[i] == '[') slots += 1;
-        if (op[i] == ']') slots += 1;
+        if (op[i] == ':') slots += 1;
+        if (op[i] == '.') slots += 1;
         if (op[i] == ',' && other[i] < 5) slots += 1;
         if (op[i] == CALL) record_call(current, i);
     }

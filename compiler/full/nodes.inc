@@ -21,6 +21,7 @@ static void release_function(void) {
     f->root = 0;
     f->locals = 0;
     f->slots = 0;
+    active_slots = 0;
     depth = 0;
     scope_depth = 0;
     control_depth = 0;

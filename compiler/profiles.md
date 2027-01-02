@@ -4,6 +4,10 @@
 
 Status: accepted for Buildchain #38.
 
+Buildchain #39 extends only the full profile with the production expression
+fixture, typed address IR and translation-final static-linkage check. It does
+not change this decision or the byte-pinned base profile.
+
 ## Context
 
 The reviewed base compiler is one 72,519-byte Stage 0 source. Its 413,938-byte
@@ -46,28 +50,40 @@ Paired modules must preserve these interfaces:
   rows. Full structured rows carry their own branch labels and loop opener
   identity; lowering never recovers nesting from an implicit current loop.
 - Record base types remain canonical (`U64 + 1 + tag`). The storage module owns
-  object type/extent/layout plus scalar and dynamic-byte loads/stores. Clients
-  do not index object metadata directly.
-- A block restores its lexical local mark. Function and translation release
-  reset scope depth, control depth, node rows, objects and all existing state.
+  object type, extent and layout. A full-profile indexed-address row owns its
+  typed base expression, converted index and byte scale; U8, U32, U64 and
+  record member loads and stores consume that address instead of reconstructing
+  it during lowering. Clients do not index object metadata directly.
+- A block restores both its lexical-name and active-slot marks while the
+  function retains the high-water frame size. Function and translation release
+  reset scope depth, control depth, node rows, objects, internal linkage,
+  pending static references and all existing state.
 - The native AS dialect, counted streams, role marker, saved-output behavior and
   SysV calling convention are identical. Full scanner assembly must pass both
   GNU and native AS/LD.
 
 `test_source_entry.py` compiles a shared corpus with both profiles and requires
 identical assembly and diagnostics. Full-only Linux tests then cover nested
-loops, inner `continue`, lexical reuse, exact control depth and the production
-scanner.
+loops, inner `continue`, lexical reuse, exact control depth, the production
+scanner and the exact production expression parser.
 
 ## Small paired modules
 
-`tokens.inc`, `nodes.inc` and `functions.inc` have small textual deltas but
+`tokens.inc`, `nodes.inc`, `enums.inc`, `functions.inc` and `translate.inc`
+have small textual deltas but
 semantic ownership: the full token set adds `!=`, node release owns the two new
-depth counters, and frame accounting owns the dynamic-byte spill. Splitting
-those function bodies into include fragments would make neither variant a
-coherent C module and would scatter profile conditionals through shared code.
-They remain explicit paired variants, guarded by the deterministic manifests
-and differential corpus. Byte-identical modules are never copied into `full/`.
+depth counters and active-slot mark, full enums own anonymous explicit capacity
+values, frame accounting owns address/value spills, and full translation owns
+the final unresolved-static check and linkage reset. Splitting those function
+bodies into include fragments would make neither variant a coherent C module
+and would scatter profile conditionals through shared code. They remain
+explicit paired variants, guarded by the deterministic manifests and
+differential corpus. Byte-identical modules are never copied into `full/`.
+
+Hosted full defaults remain 32 signature and 32 object rows. The expression
+fixture explicitly selects the bounded maximum of 64 for each; its exact
+minimum is 64 signature and 63 object rows. This does not widen the base/native
+capacities or introduce a second workspace owner.
 
 ## Merge danger
 

@@ -45,12 +45,14 @@ static unsigned atom(void) {
     at = name();
     unsigned fn = local_index(at);
     unsigned value = 0;
+    unsigned extent = 0;
     if (fn) {
         value = load_local(element(fn), at);
     } else {
         fn = object_slot(at);
         if (fn) {
-            if (object_value(fn, 2)) value = address_node(fn, 0, at);
+            extent = object_value(fn, 2);
+            if (extent) value = address_node(fn, 0, at);
             else if (object_value(fn, 1) > U64 && object_value(fn, 1) < 32)
                 fail(at, "expected record address");
             else value = load_object(fn, at);
@@ -58,29 +60,19 @@ static unsigned atom(void) {
     }
     if (value) {
         if (take('[')) {
-            fn = type[value];
-            if (fn >= 96) fn = fn - 96;
-            else if (fn >= 32) fn = fn - 32;
-            else fn = NONE;
-            if (fn != CHAR && fn != U8 && fn != I8)
-                fail(at, "expected character pointer");
             unsigned index = expression(1);
-            if (type[index] > U64) fail(origin[index], "pointer used as index");
-            index = convert(index, U64);
             need(']');
-            fn = node('[', fn, at);
-            if (fn) {
-                arg[fn] = value;
-                right[fn] = index;
-            }
-            value = fn;
+            value = indexed_node(value, index, extent, at);
+            fn = type[value];
+            fn = fn >= 96 ? fn - 96 : fn >= 32 ? fn - 32 : NONE;
+            if (fn <= U64) value = load_address(value, at);
         }
         return value;
     }
     fn = enumerator(at);
     if (fn) return enum_literal(fn, at);
     fn = lookup(at);
-    if (!fn || fn == body[0].symbol) {
+    if (!fn) {
         fail(at, "unknown name");
         return 0;
     }
@@ -158,7 +150,7 @@ static unsigned expression(unsigned min) {
         return a;
     }
     if (type[a] == NONE) fail(origin[a], "unsupported void call");
-    if (!error && token == TOKEN_ARROW) a = member(a, false);
+    if (!error && (token == TOKEN_ARROW || token == '.')) a = member(a, false);
     while (!error && priority(token) >= min) {
         unsigned kind = token;
         unsigned at = start;
@@ -222,6 +214,7 @@ static void function(void) {
     unsigned previous = lookup(at);
     need('(');
     uint64_t parameter = parameter_list();
+    active_slots = f->slots;
     need(')');
     bool prototype = take(';');
     if (error) return;
@@ -229,18 +222,20 @@ static void function(void) {
         fail(at, "incompatible declaration");
         return;
     }
+    if (previous && internal_linkage[previous] != local) {
+        fail(at, "conflicting linkage");
+        return;
+    }
     // Retain entry prototypes too. A later typedef shares this namespace.
     if (main_function && (local || result_type != I64 || parameter)) fail(at, "invalid entry");
     if (prototype) {
-        if (local) fail(at, "unsupported static prototype");
         // A compatible redeclaration does not consume another signature.
         if (previous) return;
     }
     if (previous) {
         if (linkage[previous] == DEFINED || linkage[previous] == EXPORTED)
             fail(at, "duplicate function");
-        if (local) fail(at, "conflicting linkage");
-        // AS cannot turn a previously emitted .extern into a definition.
+        // Only external calls emit imports before the end of translation.
         if (linkage[previous] == IMPORTED) fail(at, "definition after import unsupported");
     } else if (u->signatures == FUNCTIONS - 1) fail(at, "function limit");
     if (error) return;
@@ -250,6 +245,7 @@ static void function(void) {
     bind_name(current, at);
     results[current] = result_type;
     params[current] = parameter;
+    internal_linkage[current] = local;
     if (prototype) {
         linkage[current] = DECLARED;
         return;

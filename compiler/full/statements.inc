@@ -27,6 +27,7 @@ static void statement(unsigned loop) {
         if (scope_depth == 16) fail(at, "block nesting limit");
         if (!error) {
             scope_base[scope_depth] = f->locals;
+            scope_slots[scope_depth] = active_slots;
             scope_depth += 1;
         }
         while (!error && token != '}') { statement(loop); }
@@ -138,9 +139,20 @@ static void statement(unsigned loop) {
     unsigned cell = 0;
     unsigned object = 0;
     bool declaration = word("bool") || word("long") || word("unsigned") ||
+                       word("const") || word("struct") ||
                        (token == NAME && alias_type(at));
     if (declaration) {
-        unsigned t = integer();
+        bool qualified = accept("const");
+        unsigned t = NONE;
+        if (accept("struct")) {
+            t = U64 + 1 + tag_index(name(), false);
+            if (accept("const")) qualified = true;
+            if (!take('*')) fail(start, "expected record pointer");
+            t += 32 + (qualified ? 64 : 0);
+        } else {
+            if (qualified) fail(start, "expected struct");
+            t = integer();
+        }
         at = declarator();
         if (take('[')) {
             if (t != U8 || token != NUMBER || !number) fail(start, "expected byte array extent");
@@ -155,8 +167,9 @@ static void statement(unsigned loop) {
         at = name();
         unsigned index = local_index(at);
         object = object_slot(at);
-        if (index && index <= f->parameters && token == TOKEN_ARROW) {
-            cell = member(load_local(index, at), true);
+        if ((index || object) && token == TOKEN_ARROW) {
+            unsigned pointer = index ? load_local(index, at) : load_object(object, at);
+            cell = member(pointer, true);
             need('=');
             unsigned value = expression(1);
             need(';');
@@ -167,6 +180,17 @@ static void statement(unsigned loop) {
             need('[');
             unsigned subscript = expression(1);
             need(']');
+            if (object_value(object, 1) > U64 && object_value(object, 1) < 32) {
+                unsigned pointer = address_node(object, 0, at);
+                pointer = indexed_node(pointer, subscript, object_value(object, 2), at);
+                if (token != '.') fail(start, "expected member");
+                cell = member(pointer, true);
+                need('=');
+                unsigned value = expression(1);
+                need(';');
+                store_member(cell, value, at);
+                return;
+            }
             need('=');
             unsigned value = expression(1);
             need(';');

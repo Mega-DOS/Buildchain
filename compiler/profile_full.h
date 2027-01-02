@@ -25,7 +25,7 @@
 #include "host_recordstate.h"
 #endif
 #include "full/records.inc"
-#include "parts/enums.inc"
+#include "full/enums.inc"
 #include "full/locals.inc"
 #include "full/storage.inc"
 #include "parts/parameters.inc"
@@ -33,4 +33,4 @@
 #include "full/parser.inc"
 #include "full/amd64.inc"
 #include "full/functions.inc"
-#include "parts/translate.inc"
+#include "full/translate.inc"
