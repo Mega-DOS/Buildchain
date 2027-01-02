@@ -33,4 +33,3 @@ PROGRAM = (b"long stream_main(void) {\n"
 
 # The role marker is understood by native AS/LD and removed by the ELF adapter.
 SOURCE = b"#pragma megados role program\n" + INTERFACE + PROGRAM
-
