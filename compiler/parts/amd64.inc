@@ -143,6 +143,24 @@ static void lower(unsigned id, unsigned live) {
         // Only AL is defined for a bool result. Ignore any high bits.
         if (t == BOOL) emit(" movzbq %al, %rax\n");
         else canonical(t);
+    } else if (kind == '&' + 128 || kind == '|' + 128) {
+        struct translation *u = &unit[0];
+        unsigned done = u->labels;
+        u->labels = done + 2;
+        lower(a, live);
+        emit(" testq %rax, %rax\n");
+        emit(kind == '&' + 128 ? " je " : " jne ");
+        label(done);
+        emit("\n");
+        lower(b, live);
+        emit(" testq %rax, %rax\n setne %al\n movzbq %al, %rax\n jmp ");
+        label(done+1);
+        emit("\n");
+        label(done);
+        emit(":\n");
+        immediate(kind == '|' + 128);
+        label(done+1);
+        emit(":\n");
     } else if (kind == SELECT) {
         struct translation *u = &unit[0];
         unsigned first = u->labels;
@@ -176,10 +194,15 @@ static void lower(unsigned id, unsigned live) {
         if (kind == '+') emit(" addq %rcx, %rax\n");
         else if (kind == '-') emit(" subq %rcx, %rax\n");
         else if (kind == '*') emit(" imulq %rcx, %rax\n");
-        else if (kind == '<') {
+        else if (kind == '<' || kind == '>' || kind == '<' + 128 ||
+                 kind == '>' + 128 || kind == '=' + 128) {
             emit(" cmpq %rcx, %rax\n");
-            if (type[a] == U32 || type[a] == U64) emit(" setb %al\n");
-            else emit(" setl %al\n");
+            bool u = type[a] == U32 || type[a] == U64;
+            if (kind == '=' + 128) emit(" sete %al\n");
+            else if (kind == '<') emit(u ? " setb %al\n" : " setl %al\n");
+            else if (kind == '>') emit(u ? " seta %al\n" : " setg %al\n");
+            else if (kind == '<' + 128) emit(u ? " setbe %al\n" : " setle %al\n");
+            else emit(u ? " setae %al\n" : " setge %al\n");
             emit(" movzbq %al, %rax\n");
         }
         else fail(origin[id], "unknown IR node");

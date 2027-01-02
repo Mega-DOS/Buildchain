@@ -85,7 +85,17 @@ static void next(void) {
     start = pos;
     if (pos == limit) return;
     unsigned c = peek();
-    if (letter(c)) {
+    if (c == 39) {
+        if (pos + 2 >= limit || workspace[pos+2] != 39 || workspace[pos+1] < 32 ||
+            workspace[pos+1] > 126 || workspace[pos+1] == 39 || workspace[pos+1] == 92) {
+            fail(start, "malformed character literal");
+        } else {
+            token = NUMBER;
+            number = workspace[pos+1];
+            number_type = I32;
+            pos += 3;
+        }
+    } else if (letter(c)) {
         token = NAME;
         while (letter(peek()) || digit(peek())) { pos += 1; }
         if (pos - start > 31) fail(start, "identifier limit");
@@ -110,6 +120,11 @@ static void next(void) {
         // between '-' and '>' must never form an arrow.
         if (c == '-' && peek() == '>') {
             token = 128;
+            pos += 1;
+        }
+        else if (((c == '<' || c == '>' || c == '=') && peek() == '=') ||
+                 ((c == '&' || c == '|') && peek() == c)) {
+            token = c + 128;
             pos += 1;
         }
         else if ((c == '-' || c == '+') && c == peek()) fail(start, "unsupported operator");

@@ -13,13 +13,13 @@ static unsigned atom(void) {
         return inner;
     }
     if (take('!')) {
-        unsigned v = expression(5);
+        unsigned v = expression(8);
         unsigned id = node('!', I32, at);
         if (id) arg[id] = v;
         return id;
     }
     if (take('-')) {
-        unsigned v = expression(5);
+        unsigned v = expression(8);
         if (type[v] > U64) fail(at, "unsupported pointer negation");
         v = convert(v, promote(type[v]));
         unsigned neg = node(NEGATE, type[v], at);
@@ -69,9 +69,12 @@ static unsigned atom(void) {
 
 static unsigned priority(unsigned kind) {
     if (kind == '?') return 1;
-    if (kind == '<') return 2;
-    if (kind == '+' || kind == '-') return 3;
-    if (kind == '*') return 4;
+    if (kind == '|' + 128) return 2;
+    if (kind == '&' + 128) return 3;
+    if (kind == '=' + 128) return 4;
+    if (kind == '<' || kind == '>' || kind == '<' + 128 || kind == '>' + 128) return 5;
+    if (kind == '+' || kind == '-') return 6;
+    if (kind == '*') return 7;
     return 0;
 }
 
@@ -102,11 +105,16 @@ static unsigned expression(unsigned min) {
             a = choice;
         } else {
             unsigned b = expression(priority(kind) + 1);
-            if (type[a] > U64 || type[b] > U64) fail(at, "unsupported pointer operation");
-            unsigned t = common(type[a], type[b]);
-            a = convert(a, t);
-            b = convert(b, t);
-            unsigned id = node(kind, kind == '<' ? I32 : t, at);
+            unsigned t = I32;
+            if (kind != '&' + 128 && kind != '|' + 128) {
+                if (type[a] > U64 || type[b] > U64) fail(at, "unsupported pointer operation");
+                t = common(type[a], type[b]);
+                a = convert(a, t);
+                b = convert(b, t);
+                if (kind == '<' || kind == '>' || kind == '<' + 128 ||
+                    kind == '>' + 128 || kind == '=' + 128) t = I32;
+            }
+            unsigned id = node(kind, t, at);
             if (id) {
                 arg[id] = a;
                 right[id] = b;

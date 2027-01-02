@@ -20,8 +20,8 @@ import charmap_proof as charmap
 import ordinary
 import source_parts
 from external import CALLS, inspect_call, limits, reference_image, refusals
-from compiler_stack import (DEPTH, ENTRY, EXPRESSION, IMAGE, TEXT_BYTES, compiler_bound,
-                            fixed_bound, fixed_pair, nested_call, read_trace)
+from compiler_stack import (DEPTH, ENTRY, EXPRESSION, IMAGE, STACK_BYTES, TEXT_BYTES,
+                            compiler_bound, fixed_bound, fixed_pair, nested_call, read_trace)
 import model
 import workspace
 from workspace_host import WorkspaceChecks
@@ -71,9 +71,9 @@ class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
         prologues = re.findall(rb"(?m)^(\w+):\n pushq %rbp\n movq %rsp, %rbp\n", assembly)
         framed = re.findall(rb"(?m)^(\w+):\n pushq %rbp\n movq %rsp, %rbp\n subq ", assembly)
         self.assertEqual(prologues, framed)
-        self.assertEqual(compiler_bound(assembly, 4032), 4032)
+        self.assertEqual(compiler_bound(assembly, STACK_BYTES), STACK_BYTES)
         with self.assertRaisesRegex(ValueError, "stack budget"):
-            compiler_bound(assembly, 4031)
+            compiler_bound(assembly, STACK_BYTES-1)
         with self.assertRaisesRegex(ValueError, "review"):
             compiler_bound(assembly.replace(b"subq $16", b"subq $32", 1), 16384)
         source = nested_call(DEPTH)
@@ -89,9 +89,9 @@ class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
                     + f"RIP={pc:016x} RFL=0 CPL=3 II=0\nEFER=0000000000000d00\n".encode())
 
         entry, top = 0x40001000, 0x4001b000
-        start, deep, end = sample(entry, top), sample(entry+48, top-4032), sample(entry+5, top)
+        start, deep, end = sample(entry, top), sample(entry+48, top-STACK_BYTES), sample(entry+5, top)
         good = start+deep+end
-        self.assertEqual(read_trace(good, top, 4096)["observed_bytes"], 4032)
+        self.assertEqual(read_trace(good, top, 4096)["observed_bytes"], STACK_BYTES)
         for bad in (b"", start+end, deep+end, start+deep, good[:-1], good+good, start+good,
                     start+sample(entry+TEXT_BYTES, top-8)+end, start+sample(entry+48, top-7)+end,
                     good.replace(b"RAX=0", b"RAX=X"), start+deep+sample(entry+5, top-8),
@@ -173,6 +173,7 @@ EFER=0000000000000d00
             (prefix + b"\xff", len(prefix), "invalid byte"),
             (b"\n/*", 1, "unterminated comment"),
             (prefix + b"4294967296u; }", len(prefix), "literal overflow"),
+            (prefix + b"'ab'; }", len(prefix), "malformed character literal"),
             (prefix + b"1--2; }", len(prefix) + 1, "unsupported operator"),
             (prefix + b"a"*32, len(prefix), "identifier limit"),
             (prefix + b"("*24 + b"0" + b")"*24 + b"; }", len(prefix)+24, "nesting limit"),

@@ -13,8 +13,8 @@ HERE = Path(__file__).resolve().parent
 PARTS = HERE / "parts"
 OUTPUT = HERE.parent / ".build/compiler/cc.c"
 # Complete translation unit consumed by the reviewed Stage 0 tools.
-SIZE = 62368
-SHA256 = "98b50412a8461c93d33b541033298b533147b4c528b66f97ffeebaf67f72e95f"
+SIZE = 64428
+SHA256 = "5ef91eccf6911d7b1b543e956d611cb9638da994b5ba805782da668d405c5f31"
 
 
 def read_part(path, limit):
