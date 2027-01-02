@@ -7,7 +7,7 @@ Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 from struct import pack, unpack_from
 
 from compiler_stack import (DEPTH, ENTRY, IMAGE, TEXT_BYTES, compiler_bound, fixed_pair,
-                            nested_call, read_trace)
+                            nested_call, nested_refusal, read_trace)
 from test.assembly_frames import check_frames
 from test.q35.execution.check_compiler import ABORT, ERROR, OK, get, put
 from test.q35.execution.check_native_copy import charge
@@ -47,7 +47,7 @@ def check_fixed_pair():
 def observe(boot, folder, row, top, reserve, case, dest):
     port = boot.port
     refused = case == "over"
-    source = nested_call(DEPTH + refused)
+    source = nested_refusal(DEPTH + 1) if refused else nested_call(DEPTH)
     (folder / (case + ".c")).write_bytes(source)
     put(port, "INPUT", source)
     command(port, f"create {dest} 4K")

@@ -22,7 +22,7 @@ import ordinary
 import stage0_source
 from external import CALLS, inspect_call, limits, reference_image, refusals
 from compiler_stack import (DEPTH, ENTRY, EXPRESSION, IMAGE, TEXT_BYTES, compiler_bound,
-                            fixed_bound, fixed_pair, nested_call, read_trace)
+                            fixed_bound, fixed_pair, nested_call, nested_refusal, read_trace)
 import model
 import workspace
 from workspace_host import WorkspaceChecks
@@ -64,6 +64,23 @@ def linked_symbol(obj, image, wanted):
     displacement, = unpack_from("<i", image, raw+1)
     runtime_program = image_base + entry + 5 + displacement
     return runtime_program + coff_symbol(obj, wanted) - coff_symbol(obj, b"program_main")
+
+
+def stack_path(assembly, path):
+    functions = assembly.split(b"\nprogram_main:\n")[0]
+    pattern = rb"(?m)^(\w+):\n pushq %rbp\n movq %rsp, %rbp\n subq \$(\d+), %rsp\n"
+    starts = list(re.finditer(pattern, functions))
+    frames, calls = {}, {}
+    for index, match in enumerate(starts):
+        end = starts[index+1].start() if index+1 < len(starts) else len(functions)
+        frames[match[1]] = 16 + int(match[2])
+        calls[match[1]] = set(re.findall(rb"(?m)^ call (\w+)$",
+                                         functions[match.end():end]))
+    for caller, target in zip(path, path[1:]):
+        if target not in calls[caller]:
+            raise ValueError(f"Missing reviewed edge {caller!r} -> {target!r}")
+    # The PE entry, stream runtime entry and grants precede stream_main.
+    return 48 + sum(frames[name] for name in path)
 
 
 class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
@@ -140,9 +157,24 @@ class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
         source = nested_call(DEPTH)
         saved = self.invoke("bootstrap", source, 32768)
         self.assertEqual(saved[0].count(b" call f\n"), 1)
-        self.assertEqual(self.invoke("bootstrap", nested_call(DEPTH+1), 32768, 4096, 1),
+        self.assertEqual(self.invoke("bootstrap", nested_refusal(DEPTH+1), 32768, 4096, 1),
                          (b"", b"byte 68 - nesting limit\r\n"))
         self.assertEqual(self.invoke("bootstrap", source, 32768), saved)
+
+    def test_compiler_stack_fixtures_reach_fit_and_refusal_paths(self):
+        fit = nested_call(DEPTH)
+        self.assertIn(b"f((struct stack_pair){0x1,0x2})", fit)
+        assembly, _ = self.invoke("cc", self.source.read_bytes(), 448 * 1024)
+        prefix = [b"stream_main", b"compile_stream", b"translate",
+                  b"function", b"statements"]
+        expressions = [name for _ in range(DEPTH)
+                       for name in (b"expression", b"atom")]
+        fit_path = prefix + expressions + [b"pair_literal", b"need", b"next",
+                                           b"raw_next", b"hexadecimal", b"peek"]
+        refusal_path = prefix + expressions + [b"take", b"next", b"raw_next",
+                                               b"trivia", b"peek"]
+        self.assertEqual((stack_path(assembly, fit_path),
+                          stack_path(assembly, refusal_path)), (4080, 4032))
 
     def test_compiler_stack_trace_address_follows_the_linked_entry(self):
         assembly, _ = self.invoke("cc", self.source.read_bytes(), 448 * 1024)

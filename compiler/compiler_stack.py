@@ -18,8 +18,15 @@ IMAGE = "35ce7efc9487882701d92fded23153e6483574baa3c8532281475b1cb2140cd7"
 
 
 def nested_call(levels):
-    # At the innermost level lookup compares two identifiers. Its leaf
-    # reaches a lower RSP than the limit diagnostic on a rejected parse.
+    # The innermost supported pair literal reaches the static deepest path.
+    n = levels - 1
+    return (b"struct stack_pair{unsigned first;unsigned second;};"
+            b"long f(struct stack_pair);long program_main(void){return "
+            + b"("*n + b"f((struct stack_pair){0x1,0x2})" + b")"*n + b";}")
+
+
+def nested_refusal(levels):
+    # Keep the original source and byte-68 limit diagnostic stable.
     n = levels - 1
     return b"long f(void);long program_main(void){return " + b"("*n + b"f()" + b")"*n + b";}"
 

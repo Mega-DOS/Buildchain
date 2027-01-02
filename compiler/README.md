@@ -1127,12 +1127,14 @@ updating the expected identities.
 
 [The Q35 observer](q35_stack.py) enables QEMU CPU logging without block
 chaining for just two runs of the original NATIVE. It restricts the log to
-the compiler's code. Starting with `long f(void);`, the entry returns
-`f()` wrapped in 23 pairs of parentheses. The first `expression` receives
-control 392 bytes below the initial stack top. Each nested call arrives
-another 144 bytes lower. The 24th reaches the identifier comparison.
-One more pair of parentheses produces `byte 68 - nesting limit` and no
-usable assembly. Expect 4,032 bytes on that run. It reaches `take`, `next`,
+the compiler's code. The successful input declares a supported two-word
+record argument and returns `f((struct stack_pair){0x1,0x2})` wrapped in 23
+pairs of parentheses. The first `expression` receives control 392 bytes
+below the initial stack top. Each nested call arrives another 144 bytes
+lower. The 24th reaches the pair literal and hexadecimal scanner, observing
+the 4,080-byte static bound. The refusal control retains `long f(void);` and
+wraps `f()` in 24 pairs. It produces `byte 68 - nesting limit` and no usable
+assembly. Expect 4,032 bytes on that run. It reaches `take`, `next`,
 `raw_next`, `trivia` and `peek` (192 bytes) before refusing the next
 expression.
 
