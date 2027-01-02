@@ -53,6 +53,43 @@ static void translate(void) {
     }
 }
 
+// Emit one normalized separator between preprocessing tokens. Each token's
+// original bytes still come from the active root, include or macro slice.
+#ifdef CC_HOSTED
+static void preprocess_translation(void) {
+    if (named_source()) limit = files[2];
+    else index_headers();
+    if (error) return;
+    check_splices();
+    if (error) return;
+    preprocessing_only = true;
+    next();
+    bool first = true;
+    while (!error && (token != END || file_row)) {
+        if (token == END) {
+            resume_file();
+            next();
+        } else if (token == '#' && (named_source() || files[2] < length)) {
+            directive();
+            next();
+        } else {
+            if (!first) put(' ', false);
+            for (unsigned i = start; i < pos; ++i) put(workspace[i], false);
+            first = false;
+            next();
+        }
+    }
+    if (!error) {
+        put(10, false);
+        report("source=");
+        decimal(length, true);
+        report(" assembly=");
+        decimal(used, true);
+        report(" peak_nodes=0\r\ncompiled\r\n");
+    }
+}
+#endif
+
 // Only the live prefixes of the source, signatures, IR and staged
 // streams are readable. No release depends on the monitor reloading BSS.
 static void release_translation(void) {
@@ -88,6 +125,9 @@ static void release_translation(void) {
     token = END;
     number = 0;
     number_type = NONE;
+#ifdef CC_HOSTED
+    preprocessing_only = false;
+#endif
     used = 0;
     logged = 0;
     error = nullptr;
@@ -111,7 +151,14 @@ static void read_counted_source(void) {
 static long compile_stream(void) {
     if (!have_input() || !have_output() || !have_log()) return 2;
     if (!named_source()) read_counted_source();
-    if (!error) translate();
+    if (!error) {
+#ifdef CC_HOSTED
+        if (preprocessing_only) preprocess_translation();
+        else translate();
+#else
+        translate();
+#endif
+    }
     unsigned i = 0;
     while (!error && i < used) {
         if (write_byte(assembly_byte(i))) fail(length, "output full");

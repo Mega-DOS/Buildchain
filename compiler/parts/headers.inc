@@ -8,7 +8,6 @@
 // resume offset. Row zero holds the main file, with its name field
 // set to 1 for named input. State 1 means active,
 // state 2 means #pragma once was seen (even on the current traversal).
-static uint64_t files[9 * 6];
 static unsigned file_row;
 static unsigned headers;
 static unsigned visits;
@@ -49,7 +48,7 @@ static unsigned path_end(unsigned at, unsigned stop) {
 
 static unsigned find_header(unsigned at, unsigned size) {
     for (unsigned i = 1; i <= headers; ++i) {
-        unsigned row = i * 6;
+        unsigned row = i * FILE_WORDS;
         unsigned key = files[row];
         if (key + size + 1 == files[row+1]) {
             unsigned j = 0;
@@ -75,13 +74,13 @@ static void index_headers(void) {
     }
     unsigned at = limit + 3;
     while (at < length && !error) {
-        if (headers == 8) { fail(at, "header limit"); return; }
+        if (headers == FILE_ROWS - 1) { fail(at, "header limit"); return; }
         unsigned end = path_end(at, length);
         if (error) return;
         if (end == length || workspace[end] != 10) { fail(end, "expected header newline"); return; }
         if (find_header(at, end - at)) { fail(at, "duplicate header"); return; }
         headers += 1;
-        unsigned row = headers * 6;
+        unsigned row = headers * FILE_WORDS;
         files[row] = at;
         files[row+1] = end + 1;
         at = separator(end + 1);
@@ -126,7 +125,7 @@ static void resume_file(void) {
 static unsigned source_row(unsigned at) {
     if (at >= files[file_row+1] && at <= files[file_row+2]) return file_row;
     for (unsigned i = 0; i <= headers; ++i) {
-        unsigned row = i * 6;
+        unsigned row = i * FILE_WORDS;
         if (at >= files[row+1] && at < files[row+2]) return row;
     }
     return file_row;

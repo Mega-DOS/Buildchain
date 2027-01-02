@@ -27,7 +27,17 @@ static unsigned source_header(unsigned at, unsigned size, unsigned mark);
 static void named_location(unsigned at);
 #endif
 #include "parts/tokens.inc"
+#ifdef CC_HOSTED
+#include "host_headers.h"
+#else
+#include "parts/headerfixed.inc"
+#endif
 #include "parts/headers.inc"
+#ifdef CC_HOSTED
+#include "host_preprocessor.h"
+#else
+#include "parts/preprocessorfixed.inc"
+#endif
 #include "parts/preprocessor.inc"
 #ifdef CC_NAMED_SOURCE
 #undef location

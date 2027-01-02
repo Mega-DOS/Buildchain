@@ -3,46 +3,13 @@
 // lists remain slices of the original files, so diagnostics and named-file
 // evidence keep their physical identities. See README.md.
 // Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
-static uint8_t preprocessor_state[946];
-static unsigned macros;
-static unsigned expansions;
-static unsigned conditions;
-static unsigned replacement_found;
-static unsigned replacement_macro;
-static unsigned replacement_index;
-static unsigned replacement_expanding;
-
-// Every saved source offset is below the 40,960-byte workspace limit.
-// Pack state into one narrow array to preserve Stage 0's wide-array slots.
+// The fixed adapter packs offsets to preserve Stage 0's wide-array slots;
+// the hosted adapter retains compiler-sized source offsets directly.
 // Each item uses two bytes: macro names, name ends, replacements, replacement
 // ends and live flags start at words 0, 64, 128, 192 and 256. Expansion
 // cursors, limits, begins, files and macro indices start at 320..384 in steps
 // of 16. Conditional parents, values, live flags and else flags use 400..448;
-// the nine physical-file conditional bases start at 464.
-static unsigned preprocessor_get(unsigned index) {
-    unsigned at = index * 2;
-    return preprocessor_state[at] + preprocessor_state[at+1] * 256;
-}
-static void preprocessor_set(unsigned index, unsigned value) {
-    unsigned at = index * 2;
-    preprocessor_state[at] = value - value / 256 * 256;
-    preprocessor_state[at+1] = value / 256;
-}
-
-static unsigned find_macro(unsigned at, unsigned end) {
-    unsigned size = end - at;
-    for (unsigned i = 0; i < macros; ++i) {
-        unsigned name_at = preprocessor_state[i*2] + preprocessor_state[i*2+1] * 256;
-        unsigned end_at = (64+i) * 2;
-        unsigned name_end = preprocessor_state[end_at] + preprocessor_state[end_at+1] * 256;
-        if (name_end - name_at != size) continue;
-        unsigned j = 0;
-        while (j < size && workspace[name_at+j] == workspace[at+j])
-            { j += 1; }
-        if (j == size) return i + 1;
-    }
-    return 0;
-}
+// the physical-file conditional bases start at 464.
 
 static void directive_space(void) {
     bool more = true;
@@ -119,7 +86,7 @@ static void directive(void) {
     if (otherwise || endif) {
         directive_end();
         if (error) return;
-        unsigned base = preprocessor_get(464 + file_row / 6);
+        unsigned base = preprocessor_get(464 + file_row / FILE_WORDS);
         if (conditions == base) { fail(mark, "unmatched conditional"); return; }
         if (endif) {
             conditions = conditions - 1;
@@ -214,7 +181,7 @@ static void directive(void) {
         directive_end();
         if (error) return;
         if (enter_header(at, size, mark))
-            preprocessor_set(464 + file_row / 6, conditions);
+            preprocessor_set(464 + file_row / FILE_WORDS, conditions);
         return;
     }
 
@@ -288,7 +255,7 @@ static void next(void) {
                 file_row = preprocessor_get(368+expansions);
                 continue;
             }
-            if (conditions != preprocessor_get(464 + file_row / 6))
+            if (conditions != preprocessor_get(464 + file_row / FILE_WORDS))
                 fail(limit, "unterminated conditional");
             return;
         }

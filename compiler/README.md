@@ -136,9 +136,9 @@ larger host-only qualification separate from the short Linux witness. One
 translation defines 192 reachable leaf functions, sixteen reachable
 aggregators and `program_main`. The 2,304
 independently predictable values form one arithmetic series; no generated
-function or declaration is dead. Its source is larger than the 62,368-byte
-joined compiler source, its 209 definitions exceed the compiler's current
-105 functions and its assembly exceeds the compiler's current output. Build
+function or declaration is dead. Its source and combined workspace charge
+are larger than the current 64,715-byte, 478,286-byte Stage 0 compiler build,
+and its 209 definitions exceed the compiler's current 117 functions. Build
 and run the single translation without a Core checkout.
 
 ```sh
@@ -187,13 +187,13 @@ process stack bound.
 
 | Requirement | Current Stage 0 compiler build | Linux scale qualification |
 | --- | ---: | ---: |
-| Source input | 62,368 bytes | 196,023 bytes in one translation |
-| Reachable definitions | 105 compiler functions | 209 generated functions |
-| Assembly output | 350,772 bytes | 370,857 bytes |
-| Source plus assembly | 413,140 bytes in the Stage 0 arena | 566,880 bytes; exact hosted fit |
-| Stack measurement | 4,032-byte compiler bound | 384 generated-code bytes; runtime excluded |
-| Assembler product | 84,193-byte compiler object | 85,080-byte ELF object |
-| Linked program | 68,096-byte compiler PE | 94,976-byte ELF |
+| Source input | 64,715 bytes | 196,023 bytes in one translation |
+| Reachable definitions | 117 compiler functions | 209 generated functions |
+| Assembly output | 413,571 bytes | 370,857 bytes |
+| Source plus assembly | 478,286 bytes in the Stage 0 arena | 566,880 bytes; exact hosted fit |
+| Stack measurement | 4,080-byte compiler bound | 384 generated-code bytes; runtime excluded |
+| Assembler product | 99,464-byte compiler object | 85,080-byte ELF object |
+| Linked program | 80,896-byte compiler PE | 94,976-byte ELF |
 
 One reference scale run used the tool versions above. Its bootstrapped CC
 was 90,400 bytes; the host executables were 137,368-byte Clang,
@@ -806,7 +806,9 @@ on its published compiler revision.
 | [put](parts/put.inc) | Fixed Stage 0 assembly and diagnostic capacity checks |
 | [streams](parts/streams.inc) | Text, decimal and diagnostic staging |
 | [tokens](parts/tokens.inc) | Physical source offsets, comments, numbers and names |
+| [headerfixed](parts/headerfixed.inc) | Fixed Stage 0 file-table layout and nine-row backing |
 | [headers](parts/headers.inc) | Supplied files, saved positions and header diagnostics |
+| [preprocessorfixed](parts/preprocessorfixed.inc) | Fixed Stage 0 packed 16-bit preprocessing offsets |
 | [preprocessor](parts/preprocessor.inc) | Active groups, directives and object-like macro replacement |
 | [names](parts/names.inc) | Signature storage, counted spellings, reserved words and lookup |
 | [integers](parts/integers.inc) | LP64 promotions, common type, type spelling and integer typedefs |
@@ -828,7 +830,8 @@ on its published compiler revision.
 The ordinary host entry [cc.c](cc.c) selects the parts with literal C
 includes. The hosted path swaps only the
 [capacity](host_limits.h), [translation backing](host_state.h),
-[diagnostic capacity](host_put.h), [wide enum](host_enum.h) and
+[diagnostic capacity](host_put.h), [file table](host_headers.h),
+[wide preprocessing state](host_preprocessor.h), [wide enum](host_enum.h) and
 [wide enum storage](host_enumstore.h) adapters. It gives the same
 implementation larger bounded arrays; it does not join, preprocess or
 partition a user translation. Clang's dependency output supplies the exact
@@ -874,7 +877,9 @@ earlier function has emitted assembly. The [Linux tests](test_linux.py)
 compile from a different directory, change a late sibling header, and
 check that a missing header leaves the saved executable runnable. Named
 input currently shares the eight-header, 32-visit and workspace limits
-with counted input. Named diagnostics report the selected originating path
+with counted input in the fixed adapter. Hosted CC retains 31 headers plus
+the root and stores source offsets in 64-bit rows. Named diagnostics report
+the selected originating path
 and one-based physical line. CRLF counts as one line boundary. Counted Stage 0
 input retains its 4,096-byte staged log, byte and supplied-header diagnostic
 format. Named host invocations grant 8,192 log bytes so one legal `PATH_MAX`
@@ -916,6 +921,42 @@ kept out of macro replacement. Directives within a declaration or function
 definition are another remaining preprocessing gap. A block comment used as
 directive trivia or replacement text must close on the same physical line.
 
+### Preprocess the complete compiler tree
+
+Select `-E` to make hosted production CC write the active preprocessing-token
+stream instead of parsing and lowering it. Start at the real entry: CC itself
+opens each literal include in directive order, carries one macro and conditional
+state through the complete closure, and preserves physical paths and lines in
+diagnostics. Clang dependency output is used only to inventory the compiler
+binary's bootstrap inputs; it never supplies a target include, target order or
+preprocessed byte.
+
+```sh
+python3 -B compiler/linux.py -E -o .build/compiler-linux/cc.i compiler/cc.c
+clang --no-default-config -std=c23 -Wall -Wextra -Werror \
+  -fsyntax-only .build/compiler-linux/cc.i
+make test-compiler-full-preprocess
+```
+
+The output contains each active token's original bytes with one safe space
+between tokens and one final LF. It is normalized token text, not a whitespace
+or comment-preserving copy. `report.json` records acquired headers in their
+independently observed order and at their production-CC workspace offsets,
+the root-plus-header row count, source and output
+bytes, and their peak simultaneous workspace charge. The hosted adapter uses
+64-bit preprocessing offsets and 32 file rows; the fixed Stage 0 adapter keeps
+its packed 16-bit offsets and nine rows. Exact `--assembly-limit` and
+`--diagnostic-limit` values succeed, while a one-byte-short destination leaves
+the previous output untouched and can be retried.
+
+No target predefined macros are injected, so preprocessing `cc.c` deliberately
+selects its fixed branch; selecting the hosted target branch belongs to the
+future predefined-macro interface. Ordinary compilation uses the same
+`next`, directive and `source_header` path directly and neither creates nor
+rereads a `.i` file. String and character tokens and general preprocessing
+numbers are accepted by this optional consumer without expanding the ordinary
+compiler parser's language.
+
 Stage 0 and Q35 still need one self-contained source stream. The focused
 entry commands above are for routine host inspection and part-edit checks.
 Run `make test-compiler MD_CORE=../Core-cc65` for the full bridge and
@@ -930,9 +971,9 @@ writes a temporary file, reads it back and replaces the previous output only
 on success. [Fault tests](test_stage0_source.py) cover a missing or rejected
 include, hostile ambient include paths and overrides, included edits, failed
 writes and retry.
-The Stage 0 host test independently feeds the retired byte-join input to the
-reviewed seed and requires byte-identical assembly. Ordinary Linux builds
-never save or reread this preprocessed text.
+The Stage 0 host test feeds the compatibility source generated from the real
+entry to the reviewed seed and pins its assembly. Ordinary Linux builds never
+save or reread this preprocessed text.
 
 ```sh
 make compiler-stage0-source
@@ -940,15 +981,15 @@ wc -c .build/compiler/stage0.c
 shasum -a 256 .build/compiler/stage0.c
 ```
 
-The Clang 23.1.8 reference result is 64,688 bytes with SHA-256
-`8211a2dcce4b9acb7be44160f6091c9728cc168f9df31a29125fb4a7d13acbe7`.
+The Clang 23.1.8 reference result is 64,715 bytes with SHA-256
+`2dd072596482a7a9d6e294fa342745ba2e8b62d704443585d949213251ae142e`.
 Whitespace can identify another host preprocessor without changing the
 compiler product; the report records the exact source identity. On Q35 the
 host uploads the completed stream once. The guest receives one 64 KiB
 page-rounded source buffer. This test does not run a guest preprocessor.
 
-Stage 0 uses 478,205 of 507,904 arena bytes for the reference source and 413,517
-assembly bytes. AS produces 99,452 bytes and LD produces an 80,896-byte
+Stage 0 uses 478,286 of 507,904 arena bytes for the reference source and 413,571
+assembly bytes. AS produces 99,464 bytes and LD produces an 80,896-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
 exact instruction stream. The static bound is 4,080 bytes.
 
@@ -1171,8 +1212,8 @@ saved frame pointer and the fixed allocation in each prologue. The stream
 entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
-The 73,887-byte code section starts at 0x40001000. The first instruction
-of `expression` is at 0x4000E9F6. The splice check uses a 32-byte frame
+The 73,899-byte code section starts at 0x40001000. The first instruction
+of `expression` is at 0x4000EA02. The splice check uses a 32-byte frame
 and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
 including its return slot and saved RBP. The counted reader and emitter
 check capacity before claiming a workspace byte.

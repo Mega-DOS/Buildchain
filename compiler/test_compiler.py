@@ -91,6 +91,11 @@ class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
         super().build_tools(flags)
         subprocess.run([*flags, HERE / "check_ir.c",
                         "-o", cls.work / "check-ir"], check=True)
+        subprocess.run([*flags, "-DCC_HOSTED", "-DCC_HOST_SPACE=1048576",
+                        "-DCC_HOST_OUTPUT=524288", "-DCC_HOST_LOG=65536",
+                        "-DCC_HOST_FUNCTIONS=256", "-DCC_HOST_NODES=128",
+                        "-DCC_HOST_DEPTH=24", HERE / "check_ir.c",
+                        "-o", cls.work / "check-preprocess"], check=True)
 
     def image(self, assembly):
         obj, _ = self.invoke("as", assembly, 128 * 1024)
@@ -108,13 +113,8 @@ class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
         source = self.source.read_bytes()
         assembly, log = self.invoke("cc", source, 448 * 1024)
         check_arena(source, assembly, log, "seed")
-        # The retired compatibility join concatenated the same literal include
-        # tree. Keep it only as a migration oracle, never as a build input.
-        entry = (HERE / "cc.c").read_bytes()
-        names = re.findall(rb'(?m)^#include "parts/([a-z][a-z0-9]*\.inc)"$', entry)
-        legacy = b"".join((HERE / "parts" / name.decode()).read_bytes() for name in names)
-        previous, _ = self.invoke("cc", legacy, 448 * 1024)
-        self.assertEqual(assembly, previous)
+        # Adapter selection now deliberately occurs while preprocessing the
+        # real entry; the retired literal include join is no longer an oracle.
         self.assertEqual(sha256(self.image(assembly)).hexdigest(), IMAGE)
         source = b"long program_main(void) { return 29; }\n"
         assembly, _ = self.invoke("bootstrap", source, 4096)
@@ -135,6 +135,20 @@ class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
         self.assertEqual(
             result.stderr,
             b"byte 14 - unterminated comment\r\nexit 1\n" + log + b"exit 0\n")
+
+    def test_preprocess_mode_releases_every_counter_before_compilation(self):
+        preprocessed = (b"#define SELECTED 41\nlong chosen = SELECTED;\n"
+                        b"\x1eH\n")
+        normalized = b"long chosen = 41 ;\n"
+        ordinary = b"long program_main(void) { return 42; }\n"
+        assembly, log = self.invoke("bootstrap", ordinary, 32768)
+        pre_log = (b"source=%d assembly=%d peak_nodes=0\r\ncompiled\r\n" %
+                   (len(preprocessed), len(normalized)))
+        result = subprocess.run(
+            [self.work / "check-preprocess", "E32768,4096", preprocessed,
+             "32768,4096", ordinary], capture_output=True, timeout=10, check=True)
+        self.assertEqual(result.stdout, normalized + assembly)
+        self.assertEqual(result.stderr, pre_log + b"exit 0\n" + log + b"exit 0\n")
 
     def test_fixed_frame_stack_limit(self):
         fit, over = fixed_pair(16352), fixed_pair(16368)

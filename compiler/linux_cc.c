@@ -16,10 +16,7 @@
 #define CC_NAMED_SOURCE
 #include "cc.c"
 
-// Match the shared file row layout in parts/headers.inc. Derive the row
-// count from that table so this adapter uses the same header capacity.
-enum { FILE_WORDS = 6, FILE_FIRST = 1, FILE_END = 2, FILE_STATE = 3 };
-enum { FILE_ROWS = sizeof files / (sizeof files[0] * FILE_WORDS) };
+// Match the shared file row layout and capacity selected by cc.c.
 static_assert(sizeof files == FILE_ROWS * FILE_WORDS * sizeof files[0]);
 
 static struct {
@@ -114,8 +111,8 @@ static bool is_evidence(const struct stat *file, const struct evidence_identity 
 static void record_header(const char *path, const struct stat *file, unsigned count, unsigned mark) {
     if (!header_evidence) return;
     // A NUL ends the pathname. The byte count bounds the captured payload.
-    if (fprintf(header_evidence, "%llu %llu %u %s", (unsigned long long)file->st_dev,
-                (unsigned long long)file->st_ino, count, path) < 0 ||
+    if (fprintf(header_evidence, "%llu %llu %u %u %s", (unsigned long long)file->st_dev,
+                (unsigned long long)file->st_ino, length, count, path) < 0 ||
         fputc(0, header_evidence) == EOF ||
         fwrite(workspace + length, 1, count, header_evidence) != count || fflush(header_evidence))
         fail(mark, "header evidence failed");
@@ -308,13 +305,20 @@ int main(int argc, char **argv) {
     if (signal(SIGPIPE, SIG_IGN) == SIG_ERR ||
         setvbuf(stdout, nullptr, _IONBF, 0) || setvbuf(stderr, nullptr, _IONBF, 0)) return 2;
     requested_log_room = argc >= 3 ? strtoul(argv[2], nullptr, 10) : 0;
-    if (argc < 4 || strcmp(argv[3], "--source"))
+    int option = 3;
+#ifdef CC_HOSTED
+    if (argc > option && !strcmp(argv[option], "--preprocess")) {
+        preprocessing_only = true;
+        option += 1;
+    }
+#endif
+    if (argc <= option || strcmp(argv[option], "--source"))
         return flush_diagnostics(counted_main(argc, argv));
-    if (argc < 5) return 2;
-    root_source = argv[4];
+    if (argc <= option + 1) return 2;
+    root_source = argv[option+1];
     const char *header_capture = nullptr;
-    include_roots = argv + 5;
-    for (int i = 5; i < argc; i += 2) {
+    include_roots = argv + option + 2;
+    for (int i = option + 2; i < argc; i += 2) {
         if (i + 1 == argc) return 2;
         if (!strcmp(argv[i], "-I")) include_roots[root_count++] = argv[i+1];
         else if (!strcmp(argv[i], "--snapshot")) root_snapshot = argv[i+1];
@@ -329,7 +333,7 @@ int main(int argc, char **argv) {
         header_evidence = create_evidence(header_capture, &capture_identity);
         if (!header_evidence) fail(0, "header evidence failed");
     }
-    if (!error && open_source(argv[4], 0, true) < 0) fail(0, "missing source");
+    if (!error && open_source(argv[option+1], 0, true) < 0) fail(0, "missing source");
     int status = (int)stream_main();
     if (header_evidence && fclose(header_evidence)) status = 2;
     status = flush_diagnostics(status);

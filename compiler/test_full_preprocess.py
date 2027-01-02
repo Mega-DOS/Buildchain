@@ -1,0 +1,243 @@
+"""Exercise production CC's optional whole-tree preprocessing mode.
+
+Mega-DOS contributors and OpenAI Codex. MIT, see ../LICENSE.
+"""
+import json
+import os
+from shutil import copytree
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+HERE = Path(__file__).resolve().parent
+
+
+class FullPreprocessChecks(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.work = Path(workspace.name)
+        self.output = self.work / "cc.i"
+
+    def preprocess(self, source=HERE / "cc.c", options=()):
+        return subprocess.run(
+            [sys.executable, "-B", HERE / "linux.py", "-E", "-o", self.output,
+             *options, source],
+            capture_output=True, timeout=120)
+
+    def test_real_entry_resolves_its_active_source_tree(self):
+        result = self.preprocess()
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        evidence = Path(result.stdout.decode().strip())
+        report = json.loads((evidence / "report.json").read_text())
+        self.assertEqual(report["mode"], "preprocess")
+        self.assertEqual(report["translations"][0]["compiler"], "CC")
+        translation = report["translations"][0]
+        expected = (
+            "parts/preamble.inc", "parts/limits.inc", "parts/state.inc",
+            "parts/streamhead.inc", "parts/put.inc", "parts/streams.inc",
+            "parts/tokens.inc", "parts/headerfixed.inc", "parts/headers.inc",
+            "parts/preprocessorfixed.inc", "parts/preprocessor.inc", "parts/names.inc",
+            "parts/integers.inc", "parts/nodes.inc", "parts/records.inc",
+            "parts/enumfixed.inc", "parts/enumcommon.inc", "parts/enumstore.inc",
+            "parts/enumtail.inc", "parts/locals.inc", "parts/storage.inc",
+            "parts/parameters.inc", "parts/statements.inc", "parts/parser.inc",
+            "parts/amd64.inc", "parts/functions.inc", "parts/translate.inc",
+        )
+        self.assertEqual(tuple(Path(row["path"]).relative_to(HERE).as_posix()
+                               for row in translation["headers"]), expected)
+        source_offsets = [row["source_offset"] for row in translation["headers"]]
+        expected_offsets = []
+        source_end = (HERE / "cc.c").stat().st_size
+        for relative in expected:
+            expected_offsets.append(source_end)
+            source_end += (HERE / relative).stat().st_size
+        self.assertEqual(source_offsets, expected_offsets)
+        self.assertTrue(any(offset < 65536 for offset in source_offsets))
+        self.assertTrue(any(offset > 65536 for offset in source_offsets))
+        source_bytes = (HERE / "cc.c").stat().st_size
+        source_bytes += sum(row["bytes"] for row in translation["headers"])
+        self.assertEqual(translation["preprocessing"], {
+            "file_rows": 1 + len(expected),
+            "source_bytes": source_bytes,
+            "output_bytes": self.output.stat().st_size,
+            "workspace_peak_bytes": source_bytes + self.output.stat().st_size,
+        })
+
+        output = self.output.read_bytes()
+        representatives = (
+            b"typedef unsigned char uint8_t",
+            b"SPACE = 40960",
+            b"static bool source_byte",
+            b"static void text",
+            b"static void raw_next",
+            b"static void directive",
+            b"static unsigned name",
+            b"static void lower",
+            b"long stream_main",
+        )
+        positions = [output.index(value) for value in representatives]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn(b"CC_HOST_SPACE", output)
+        self.assertNotIn(b"enum_names", output)
+        self.assertNotIn(b"#include", output)
+        self.assertNotIn(b"#ifdef", output)
+        checked = subprocess.run(
+            [os.environ.get("CLANG", "clang"), "--no-default-config", "-std=c23",
+             "-Wall", "-Wextra", "-Werror", "-fsyntax-only", self.output],
+            capture_output=True, timeout=30)
+        self.assertEqual(checked.returncode, 0, checked.stderr.decode())
+
+    def test_active_edit_changes_only_its_tokens_and_inactive_edit_is_inert(self):
+        original = self.preprocess()
+        self.assertEqual(original.returncode, 0, original.stderr.decode())
+        baseline = self.output.read_bytes()
+
+        target = self.work / "target"
+        copytree(HERE, target, ignore=lambda _path, names: {
+            name for name in names if name == "__pycache__"
+        })
+        limits = target / "parts" / "limits.inc"
+        fixed = limits.read_bytes()
+        limits.write_bytes(fixed.replace(b"SPACE = 40960", b"SPACE = 40961"))
+        changed = self.preprocess(target / "cc.c")
+        self.assertEqual(changed.returncode, 0, changed.stderr.decode())
+        self.assertIn(b"SPACE = 40961", self.output.read_bytes())
+        self.assertNotEqual(self.output.read_bytes(), baseline)
+
+        limits.write_bytes(fixed)
+        hosted = target / "host_limits.h"
+        hosted.write_bytes(hosted.read_bytes() + b"\n#define INACTIVE_SENTINEL 73\n")
+        inert = self.preprocess(target / "cc.c")
+        self.assertEqual(inert.returncode, 0, inert.stderr.decode())
+        self.assertEqual(self.output.read_bytes(), baseline)
+
+    def test_missing_nested_part_preserves_output_and_restore_retries_cleanly(self):
+        target = self.work / "target"
+        copytree(HERE, target, ignore=lambda _path, names: {
+            name for name in names if name == "__pycache__"
+        })
+        root = target / "cc.c"
+        built = self.preprocess(root)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        baseline = self.output.read_bytes()
+
+        part = target / "parts" / "preprocessor.inc"
+        retained = part.read_bytes()
+        part.unlink()
+        refused = self.preprocess(root)
+        self.assertNotEqual(refused.returncode, 0)
+        mark = root.read_bytes().index(b'#include "parts/preprocessor.inc"')
+        line = root.read_bytes()[:mark].count(b"\n") + 1
+        expected = f"{root}:{line} - missing header\r\n".encode()
+        self.assertIn(expected, refused.stderr)
+        self.assertEqual(self.output.read_bytes(), baseline)
+        evidence = Path(refused.stdout.decode().strip())
+        report = json.loads((evidence / "report.json").read_text())
+        trace = [Path(row["path"]).relative_to(target).as_posix()
+                 for row in report["translations"][0]["headers"]]
+        self.assertEqual(trace[-1], "parts/preprocessorfixed.inc")
+        self.assertNotIn("parts/preprocessor.inc", trace)
+
+        part.write_bytes(retained)
+        retried = self.preprocess(root)
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+        self.assertEqual(self.output.read_bytes(), baseline)
+
+    def test_preprocessed_destinations_refuse_one_short_and_retry(self):
+        built = self.preprocess()
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        baseline = self.output.read_bytes()
+        evidence = Path(built.stdout.decode().strip())
+        success_log = (evidence / "0.cc.log").read_bytes()
+
+        exact = self.preprocess(options=("--assembly-limit", str(len(baseline)),
+                                         "--diagnostic-limit", str(len(success_log))))
+        self.assertEqual(exact.returncode, 0, exact.stderr.decode())
+        self.assertEqual(self.output.read_bytes(), baseline)
+
+        short_output = self.preprocess(options=("--assembly-limit", str(len(baseline) - 1),))
+        self.assertNotEqual(short_output.returncode, 0)
+        self.assertIn(b"output full\r\n", short_output.stderr)
+        self.assertEqual(self.output.read_bytes(), baseline)
+
+        short_log = self.preprocess(options=("--diagnostic-limit", str(len(success_log) - 1),))
+        self.assertNotEqual(short_log.returncode, 0)
+        self.assertEqual(self.output.read_bytes(), baseline)
+
+        retried = self.preprocess()
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+        self.assertEqual(self.output.read_bytes(), baseline)
+
+    def test_wide_macro_offsets_expand_on_both_sides_of_65536(self):
+        for offset in (65535, 65536):
+            with self.subTest(offset=offset):
+                prefix = b"/*" + b"x" * (offset - 13) + b"*/\n"
+                source = self.work / f"wide-{offset}.c"
+                source.write_bytes(prefix + b"#define FAR_VALUE 42\n"
+                                   b"long selected = FAR_VALUE;\n")
+                self.assertEqual(source.read_bytes().index(b"FAR_VALUE"), offset)
+                built = self.preprocess(source)
+                self.assertEqual(built.returncode, 0, built.stderr.decode())
+                self.assertEqual(self.output.read_bytes(), b"long selected = 42 ;\n")
+
+    def test_hosted_file_table_accepts_31_headers_and_refuses_the_32nd(self):
+        tree = self.work / "files"
+        tree.mkdir()
+        for index in range(32):
+            (tree / f"h{index:02d}.h").write_bytes(
+                f"long header_{index:02d};\n".encode())
+        root = tree / "root.c"
+
+        def select(count):
+            root.write_bytes(b"".join(
+                f'#include "h{index:02d}.h"\n'.encode() for index in range(count)))
+
+        select(31)
+        exact = self.preprocess(root)
+        self.assertEqual(exact.returncode, 0, exact.stderr.decode())
+        baseline = self.output.read_bytes()
+        evidence = Path(exact.stdout.decode().strip())
+        report = json.loads((evidence / "report.json").read_text())
+        self.assertEqual(report["translations"][0]["preprocessing"]["file_rows"], 32)
+        self.assertIn(b"long header_30 ;", baseline)
+
+        select(32)
+        refused = self.preprocess(root)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(f"{root}:32 - header limit\r\n".encode(), refused.stderr)
+        self.assertEqual(self.output.read_bytes(), baseline)
+
+        select(31)
+        retried = self.preprocess(root)
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+        self.assertEqual(self.output.read_bytes(), baseline)
+
+    def test_ordinary_compile_does_not_save_or_reread_preprocessed_text(self):
+        source = self.work / "small.c"
+        source.write_bytes(b"long program_main(void) { return 42; }\n")
+        program = self.work / "program"
+        built = subprocess.run(
+            [sys.executable, "-B", HERE / "linux.py", "-o", program, source],
+            capture_output=True, timeout=120)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        evidence = Path(built.stdout.decode().strip())
+        report = json.loads((evidence / "report.json").read_text())
+        self.assertEqual(report["mode"], "compile")
+        self.assertNotIn("preprocessing", report["translations"][0])
+        translate = next(row for row in report["stages"] if row["stage"] == "translate 0")
+        self.assertNotIn("--preprocess", translate["argv"])
+        self.assertFalse(any(name.endswith(".i") for name in report["artifacts"]))
+        with tempfile.TemporaryFile() as result:
+            run = subprocess.run([program, str(result.fileno())], pass_fds=(result.fileno(),),
+                                 timeout=10)
+            result.seek(0)
+            self.assertEqual((run.returncode, result.read()),
+                             (0, b"000000000000002a\n"))
+
+
+if __name__ == "__main__":
+    unittest.main()

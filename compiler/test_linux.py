@@ -104,7 +104,9 @@ class LinuxChecks(unittest.TestCase):
         for header, original in zip(headers, originals):
             data = original.read_bytes()
             info = original.stat()
-            self.assertEqual(header, {"path": str(original), "input": "0.headers", "offset": header["offset"],
+            self.assertEqual(header, {"path": str(original), "input": "0.headers",
+                                      "offset": header["offset"],
+                                      "source_offset": header["source_offset"],
                                       "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
                                       "device": info.st_dev, "inode": info.st_ino})
             capture = (evidence / header["input"]).read_bytes()

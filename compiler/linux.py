@@ -51,13 +51,14 @@ def acquired_headers(capture):
         boundary = records.find(b"\0", at)
         if boundary < 0:
             break
-        device, inode, size, path = records[at:boundary].split(b" ", 3)
+        device, inode, source_offset, size, path = records[at:boundary].split(b" ", 4)
         start = boundary + 1
         end = start + int(size)
         if end > len(records):
             break
         headers.append({"path": os.fsdecode(path), "device": int(device), "inode": int(inode),
-                        "input": capture.name, "offset": start, **identity(records[start:end])})
+                        "source_offset": int(source_offset), "input": capture.name,
+                        "offset": start, **identity(records[start:end])})
         at = end
     return headers
 
@@ -118,7 +119,7 @@ class Evidence:
         }
         self.write_report()
 
-    def publish(self, image, destination):
+    def publish(self, image, destination, executable=True):
         stage = {"stage": "publish", "source": str(image), "destination": str(destination),
                  "returncode": None, "elapsed_ns": None}
         self.report["stages"].append(stage)
@@ -126,7 +127,10 @@ class Evidence:
         self.finish()
         started = perf_counter_ns()
         try:
-            publish_image(image, destination)
+            if executable:
+                publish_image(image, destination)
+            else:
+                publish_output(image, destination)
         except (OSError, ValueError) as exc:
             stage["returncode"] = 1
             self.report["error"] = str(exc)
@@ -227,6 +231,17 @@ def publish_image(image, destination):
     os.replace(image, destination)
 
 
+def publish_output(source, destination):
+    try:
+        mode = destination.lstat().st_mode
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(mode):
+            raise ValueError(f"output is not a regular file: {destination}")
+    os.replace(source, destination)
+
+
 def build(args, evidence):
     work = evidence.work
     environment = compiler_environment()
@@ -275,8 +290,9 @@ def build(args, evidence):
         translation = {"source": str(source), "input": snapshot, "compiler": compiler.name}
         evidence.report["translations"].append(translation)
         try:
+            mode = ["--preprocess"] if args.preprocess else []
             raw = evidence.command(f"translate {index}",
-                                   [compiler, str(args.assembly_limit), str(args.diagnostic_limit), "--source", source,
+                                   [compiler, str(args.assembly_limit), str(args.diagnostic_limit), *mode, "--source", source,
                                     "--snapshot", work / snapshot, "--header-evidence", capture,
                                     "--protect-output", args.output, *search], f"{index}.s", f"{index}.cc.log")
         finally:
@@ -285,8 +301,17 @@ def build(args, evidence):
         source_bytes = (work / snapshot).stat().st_size
         source_bytes += sum(header["bytes"] for header in translation["headers"])
         translation["requirements"] = translation_requirements(source_bytes, raw, diagnostics)
+        if args.preprocess:
+            translation["preprocessing"] = {
+                "file_rows": 1 + len(translation["headers"]),
+                "source_bytes": source_bytes,
+                "output_bytes": len(raw),
+                "workspace_peak_bytes": source_bytes + len(raw),
+            }
         entries.extend(line for line in diagnostics.splitlines()
                        if line.startswith(entry_prefix))
+        if args.preprocess:
+            continue
         adapted = work / f"{index}.elf.s"
         adapted.write_bytes(elf_assembly(raw))
         obj = work / f"{index}.o"
@@ -294,6 +319,8 @@ def build(args, evidence):
                          f"{index}.as.out", f"{index}.as.log")
         objects.append(obj)
 
+    if args.preprocess:
+        return work / "0.s"
     if len(entries) != 1 or b" result=INTEGER argument=none " not in entries[0]:
         raise ValueError(f"expected exactly one no-argument entry: {entry}")
 
@@ -322,16 +349,22 @@ def main():
     parser.add_argument("--clang", default=os.environ.get("CLANG", "clang"))
     parser.add_argument("--workspace-limit", type=int, default=HOST_WORKSPACE,
                         help="compiled capacity for source plus staged assembly")
-    parser.add_argument("--assembly-limit", type=int, default=DEFAULT_ASSEMBLY_LIMIT,
+    parser.add_argument("--assembly-limit", type=int,
                         help="capacity in bytes of each CC assembly output stream")
     parser.add_argument("--diagnostic-limit", type=int, default=DEFAULT_DIAGNOSTIC_LIMIT,
                         help="capacity in bytes of each CC diagnostic output stream")
     parser.add_argument("--stream", action="store_true",
                         help="use stream_main and map its counted streams to Linux stdio")
+    parser.add_argument("-E", "--preprocess", action="store_true",
+                        help="write normalized active preprocessing tokens without compiling")
     parser.add_argument("-I", dest="includes", action="append", default=[], type=Path,
                         help="append a directory to the header search path")
     parser.add_argument("sources", type=Path, nargs="+")
     args = parser.parse_args()
+    if args.preprocess and (args.stream or len(args.sources) != 1):
+        parser.error("-E requires exactly one source and cannot be combined with --stream")
+    if args.assembly_limit is None:
+        args.assembly_limit = HOST_ASSEMBLY_LIMIT if args.preprocess else DEFAULT_ASSEMBLY_LIMIT
     if not 1 <= args.workspace_limit <= HOST_WORKSPACE_LIMIT:
         parser.error(f"--workspace-limit must be between 1 and {HOST_WORKSPACE_LIMIT}")
     if not 0 <= args.assembly_limit <= HOST_ASSEMBLY_LIMIT:
@@ -355,12 +388,13 @@ def main():
         work = Path(tempfile.mkdtemp(prefix=f".{args.output.name}.", dir=args.output.parent))
         print(work, flush=True)
         evidence = Evidence(work, args.output)
+        evidence.report["mode"] = "preprocess" if args.preprocess else "compile"
         try:
             image = build(args, evidence)
         except (OSError, ValueError) as exc:
             evidence.finish(str(exc))
             raise
-        evidence.publish(image, args.output)
+        evidence.publish(image, args.output, executable=not args.preprocess)
     except (OSError, ValueError) as exc:
         print(f"linux.py: {exc}", file=sys.stderr)
         return 1

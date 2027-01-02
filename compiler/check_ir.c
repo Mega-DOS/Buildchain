@@ -215,14 +215,28 @@ int main(int argc, char **argv) {
     }
     // Run successive translations in one address space with no test reset.
     for (int i = 1; i < argc; i += 2) {
-        if (i + 1 >= argc || sscanf(argv[i], "%u,%u", &output_room, &log_room) != 2) return 2;
+        const char *capacities = argv[i];
+#ifdef CC_HOSTED
+        bool preprocess = capacities[0] == 'E';
+        if (preprocess) capacities += 1;
+#endif
+        if (i + 1 >= argc || sscanf(capacities, "%u,%u", &output_room, &log_room) != 2)
+            return 2;
         input = argv[i+1];
+#ifdef CC_HOSTED
+        preprocessing_only = preprocess;
+#endif
         long status = stream_main();
         fprintf(stderr, "exit %ld\n", status);
         empty_function();
         assert(!unit[0].signatures && !unit[0].exports && !unit[0].labels && !unit[0].peak);
         assert(!pos && !start && !token && !number && !number_type);
         assert(!file_row && !file_begin && !limit && !line_head && !headers && !visits && !aliases);
+        assert(!macros && !expansions && !conditions && !replacement_found);
+        assert(!replacement_macro && !replacement_index && !replacement_expanding);
+#ifdef CC_HOSTED
+        assert(!preprocessing_only);
+#endif
         assert(!tags && !fields && !constants);
         assert(!objects && !bss_bytes);
         assert(!length && !used && !logged && !bad && !error);

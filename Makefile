@@ -74,7 +74,7 @@ test-compiler: test-compiler-entry
 	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_stage0_source.py
 	$(PYTHON) -B compiler/test_compiler.py
 
-.PHONY: compiler-linux compiler-scale test-compiler-linux test-compiler-preprocessor test-compiler-scale
+.PHONY: compiler-linux compiler-scale test-compiler-linux test-compiler-preprocessor test-compiler-scale test-compiler-full-preprocess
 compiler-linux:
 	$(PYTHON) -B compiler/linux.py --clang "$(CLANG)" -o .build/compiler-linux/witness compiler/witness.c
 
@@ -85,11 +85,14 @@ compiler-scale:
 test-compiler-scale:
 	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_scale.py
 
-test-compiler-linux: test-compiler-preprocessor test-compiler-scale
+test-compiler-linux: test-compiler-preprocessor test-compiler-scale test-compiler-full-preprocess
 	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_linux.py
 
 test-compiler-preprocessor:
 	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_preprocessor.py
+
+test-compiler-full-preprocess:
+	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_full_preprocess.py
 
 CORE ?= ../Core
 STAGE0 ?= ../Buildchain-reviewed
