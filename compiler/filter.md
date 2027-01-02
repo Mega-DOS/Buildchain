@@ -105,7 +105,7 @@ assembly with real RIP-relative addresses.
 ## Inspect one guest boot
 
 Each boot first builds the reviewed COPY control and copies all 256
-byte values. Stage 0 builds the [joined production CC](README.md#assemble-the-compiler-source)
+byte values. Stage 0 builds the [host-preprocessed production CC](README.md#assemble-the-compiler-source)
 as NATIVE. Remove all three seed tools, check that CC can no longer run,
 then load the ordinary AS and LD. Keep the entry object in `S.O` for
 the C links and the separate ABI probe.

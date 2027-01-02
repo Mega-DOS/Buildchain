@@ -45,7 +45,7 @@ The conversions need no additional instructions.
 both signatures and all six rows, then overwrites just the source prefix
 before calling `generate`. The [test](test_compiler.py) compares the assembly
 and function evidence with a normal translation. Its separate Stage 0 stream
-build uses the pinned joined-source compatibility bridge described in the
+build uses the host-preprocessed compatibility source described in the
 [compiler source guide](README.md#assemble-the-compiler-source).
 It also assembles those bytes and compares the whole caller object
 against an independently constructed COFF record.

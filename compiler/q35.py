@@ -1,4 +1,4 @@
-"""Build production CC from the ordered parts on Q35, then run original C.
+"""Build production CC from the host-preprocessed source on Q35, then run original C.
 
 See compiler/README.md for the Core and Stage 0 revisions.
 Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
@@ -14,7 +14,7 @@ from q35_calls import external_calls, translate
 from q35_headers import header_checks
 from q35_stack import trace_options
 from q35_workspace import workspace_checks
-import source_parts
+import stage0_source
 from test.assembly_frames import check_frames
 from test.q35.execution.check_compiler import ERROR, get, put
 from test.q35.execution.check_native_copy import check_abi
@@ -36,7 +36,7 @@ ANSWER = 4294967297
 def sources(build, record):
     require(all(pin["buildchain"] == STAGE0 for pin in TOOLS.values()), "Wrong Core seed set")
     record["compiler_revision"], record["compiler_dirty"] = checkout(HERE.parent)
-    compiler = source_parts.source()
+    compiler = stage0_source.source()
     record["compiler_source"] = identity(compiler)
     return compiler, (HERE / "witness.c").read_bytes(), (HERE / "boundary.c").read_bytes()
 

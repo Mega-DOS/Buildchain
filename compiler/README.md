@@ -5,7 +5,7 @@
 [Buildchain #21](https://github.com/Mega-DOS/Buildchain/issues/21) starts the
 [production compiler](https://github.com/Mega-DOS/Buildchain/issues/20).
 The existing [Stage 0 compiler](../experiments/ccstream/README.md) can compile
-the [ordered compiler source](#assemble-the-compiler-source) in one pass. After that build we
+the [host-preprocessed compatibility source](#assemble-the-compiler-source) in one pass. After that build we
 remove Stage 0 CC. The new compiler translates 83 arithmetic programs and
 the existing AS and LD turn each one into a runnable image. The
 [workspace check](#compile-beyond-8-kib) runs additional file inventories
@@ -713,8 +713,9 @@ This direct link is separate from the reference link used by
 
 ## Assemble the compiler source
 
-Edit the parts in [manifest order](parts/order). They form one translation
-unit. Names, file-scope declarations and comments carry across boundaries.
+Edit the parts selected by the literal includes in [cc.c](cc.c). They form
+one translation unit. The include tree is the only selection and order plan;
+there is no parallel manifest of names or byte counts.
 The original [source split](https://github.com/Mega-DOS/Buildchain/issues/27)
 reproduced the earlier 21,763-byte compiler exactly. The
 [typed IR change](https://github.com/Mega-DOS/Buildchain/issues/28) has its
@@ -743,12 +744,9 @@ on its published compiler revision.
 The ordinary host entry [cc.c](cc.c) selects the parts with literal C
 includes. The [Linux adapter](linux_cc.c) binds named file acquisition to
 those parts when building the public host executable. The next build takes
-included part edits directly from the source tree. The duplicated list in `cc.c` and
-[parts/order](parts/order) is deliberate. The host compiler follows literal
-includes, while the Stage 0 bridge needs an ordered byte-copy plan with no
-preprocessing. Keep the lists in the same order and review both when adding
-or moving a part. The [public stream test](test_source_entry.py) verifies
-that an included part edit changes host compiler output.
+included part edits directly from the source tree. The
+[public stream test](test_source_entry.py) verifies that an included part
+edit changes host compiler output without changing a digest or length.
 
 Build and exercise the ordinary entry without joining source parts:
 
@@ -781,56 +779,46 @@ earlier function has emitted assembly. The [Linux tests](test_linux.py)
 compile from a different directory, change a late sibling header, and
 check that a missing header leaves the saved executable runnable. Named
 input currently shares the eight-header, 32-visit and workspace limits
-with counted input. Named diagnostics currently report byte offsets in
-the accumulated source workspace. Originating file and line reporting
-remains part of [Buildchain #32](https://github.com/Mega-DOS/Buildchain/issues/32).
+with counted input. Named diagnostics report the selected originating path
+and one-based physical line. CRLF counts as one line boundary. Counted Stage 0
+input retains its byte and supplied-header diagnostic format.
 
 Stage 0 and Q35 still need one self-contained source stream. The focused
 entry commands above are for routine host inspection and part-edit checks.
 Run `make test-compiler MD_CORE=../Core-cc65` for the full bridge and
-migration qualification, including the pinned Stage 0 build. Run
-`make compiler-source` to inspect `.build/compiler/cc.c`. The narrowly scoped
-[compatibility bridge](source_parts.py) checks the release inputs, writes a
-temporary file, reads it back and replaces the previous output only on
-success. [Fault tests](test_source_parts.py) cover omissions, duplicates,
-wrong order, changed bytes, failed writes and retry. The Stage 0 host tests
-and `make compiler-q35` reconstruct fresh bytes themselves.
-
-For the Stage 0 bridge, read the 272-byte ASCII manifest, bounded at 1 KiB.
-Each LF-terminated line contains a leaf name, one space and its decimal byte
-count. Require unique names and the stated lengths. Copy the parts in that
-order into one new destination. Check each end of input and append **no
-separator**. Blank lines belong to the parts. No preprocessor, directory
-sorting or newline conversion participates. Verify the total length and
-SHA-256 before giving the stream to Stage 0. Check the result independently
-against the identity below.
+migration qualification. Run `make compiler-stage0-source` to inspect
+`.build/compiler/stage0.c`. The narrowly scoped
+[compatibility preparation](stage0_source.py) invokes
+`CLANG -std=c23 -E -P -nostdinc` on `cc.c`; Python does not select, order or
+join compiler parts. It writes a temporary file, reads it back and replaces
+the previous output only on success. [Fault tests](test_stage0_source.py)
+cover a missing or rejected include, included edits, failed writes and retry.
+The Stage 0 host test independently feeds the retired byte-join input to the
+reviewed seed and requires byte-identical assembly. Ordinary Linux builds
+never save or reread this preprocessed text.
 
 ```sh
-make compiler-source
-wc -c .build/compiler/cc.c
-shasum -a 256 .build/compiler/cc.c
+make compiler-stage0-source
+wc -c .build/compiler/stage0.c
+shasum -a 256 .build/compiler/stage0.c
 ```
 
-The result is 63,384 bytes with SHA-256
-`83d4888133c65835746491e4f52fe91e3f42dda6f59ca0307ec6c10b29edd460`.
-The largest part is 7,170 bytes. The host holds the parts and joined
-bytes together during assembly, 126,768 payload bytes plus metadata and
-interpreter overhead. During file publication the new copy needs 63,384
-bytes beside any retained output. A streaming implementation can fill the
-destination directly with a bounded copy buffer. On Q35 the host uploads
-the checked stream once. The guest receives one 64 KiB page-rounded
-source buffer. This test does not run a guest file collector.
+The Clang 23.1.8 reference result is 54,734 bytes with SHA-256
+`093d544222a9e4076213b7029854976180dc9ab6d2f3221927329cdcfb877ec3`.
+Whitespace can identify another host preprocessor without changing the
+compiler product; the report records the exact source identity. On Q35 the
+host uploads the completed stream once. The guest receives one 64 KiB
+page-rounded source buffer. This test does not run a guest preprocessor.
 
-Stage 0 uses 417,805 of 507,904 arena bytes for the source and 354,421
+Stage 0 uses 409,155 of 507,904 arena bytes for the reference source and 354,421
 assembly bytes. AS produces 84,991 bytes and LD produces a 69,120-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
 exact instruction stream. The static bound is 4,032 bytes.
 
 ### Qualify a deliberate source change
 
-Review the edited parts and update their counts in `parts/order`. Inspect
-the complete byte diff against the previous release before updating the
-size and digest in `source_parts.py`. Keep the old release for comparison.
+Review the edited part and its literal include in `cc.c`. Inspect the
+host-preprocessed compatibility input and keep the old release for comparison.
 Rebuild with the reviewed seeds, measure workspace and examine the new
 assembly and program. Recheck the recursion guards, frames and trace
 addresses before changing any instruction identities. Repeat the host
@@ -1170,7 +1158,8 @@ bitwise operations, logical conjunction and disjunction,
 general statements and declarations, more arguments, general preprocessing,
 general aggregate values, floating point and definitions after an emitted import
 remain open.
-Diagnostics currently identify the first error by zero-based physical byte
-offset. Broader diagnostic coverage and the later self-build milestones remain
-open. The stack checks cover this Stage 0 build and the named inputs.
+Diagnostics identify the first error. Counted input uses zero-based physical
+byte offsets (and supplied-header names); named Linux input uses the selected
+path and one-based physical line. Broader C23 diagnostics and the later
+self-build milestones remain open. The stack checks cover this Stage 0 build and the named inputs.
 Future compiler builds need their own accounting.

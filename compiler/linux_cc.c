@@ -32,6 +32,9 @@ static unsigned root_count;
 static const char *protected_output;
 static const char *root_snapshot;
 static FILE *header_evidence;
+static char *failed_source;
+static unsigned failed_first;
+static unsigned failed_count;
 
 struct evidence_identity {
     dev_t device;
@@ -107,6 +110,9 @@ static bool append_source(int fd, const char *path, const struct stat *file, uns
     for (unsigned i = 0; i < count; ++i) {
         unsigned byte = workspace[length + i];
         if (!source_byte(byte) || byte == 30) {
+            failed_source = strdup(path);
+            failed_first = length;
+            failed_count = count;
             fail(length + i, "invalid byte");
             return false;
         }
@@ -209,6 +215,44 @@ static unsigned source_header(unsigned at, unsigned size, unsigned mark) {
     return error ? 0 : (unsigned)row;
 }
 
+static unsigned physical_line(unsigned first, unsigned end, unsigned at) {
+    unsigned line = 1;
+    unsigned i = first;
+    if (at > end) at = end;
+    while (i < at) {
+        unsigned c = workspace[i];
+        i += 1;
+        if (c == 13) {
+            if (i < at && workspace[i] == 10) i += 1;
+            line += 1;
+        } else if (c == 10) line += 1;
+    }
+    return line;
+}
+
+static void report_path(const char *path) {
+    for (size_t i = 0; path[i]; ++i) put((unsigned char)path[i], true);
+}
+
+static void named_location(unsigned at) {
+    if (failed_source && at >= failed_first && at <= failed_first + failed_count) {
+        report_path(failed_source);
+        report(":");
+        decimal(physical_line(failed_first, failed_first + failed_count, at), true);
+        return;
+    }
+    unsigned row = file_row;
+    unsigned index = row / FILE_WORDS;
+    if (index < FILE_ROWS && opened[index].path) {
+        report_path(opened[index].path);
+        report(":");
+        decimal(physical_line((unsigned)files[row+FILE_FIRST],
+                              (unsigned)files[row+FILE_END], at), true);
+    } else {
+        framed_location();
+    }
+}
+
 int main(int argc, char **argv) {
     // The compiler checks each write before reporting success. Let that
     // check see a full destination or closed pipe as soon as it writes.
@@ -237,5 +281,6 @@ int main(int argc, char **argv) {
     int status = (int)stream_main();
     if (header_evidence && fclose(header_evidence)) status = 2;
     for (unsigned i = 0; i < FILE_ROWS; ++i) free(opened[i].path);
+    free(failed_source);
     return status;
 }

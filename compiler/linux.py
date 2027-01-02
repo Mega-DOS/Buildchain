@@ -147,7 +147,7 @@ def build(args, evidence):
     linker = evidence.tool("ld", "ld", b"GNU ld")
     objcopy = evidence.tool("objcopy", "objcopy", b"GNU objcopy")
     runtime_source = HERE / "linux_runtime.c"
-    # The ordinary entry selects these files directly, without the joined-source manifest.
+    # The ordinary entry selects these files directly, without a saved preprocessed source.
     support = [*host.SUPPORT, runtime_source, *sorted((HERE / "parts").glob("*.inc"))]
     evidence.report["support_sources"] = {str(path): identity(path.read_bytes()) for path in support}
 

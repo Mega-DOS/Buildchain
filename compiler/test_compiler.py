@@ -18,7 +18,7 @@ from header_host import HeaderChecks
 from cases import pairs
 import charmap_proof as charmap
 import ordinary
-import source_parts
+import stage0_source
 from external import CALLS, inspect_call, limits, reference_image, refusals
 from compiler_stack import (DEPTH, ENTRY, EXPRESSION, IMAGE, TEXT_BYTES, compiler_bound,
                             fixed_bound, fixed_pair, nested_call, read_trace)
@@ -31,7 +31,7 @@ class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
     @classmethod
     def build_tools(cls, flags):
         cls.source = cls.work / "cc.c"
-        source_parts.write_source(cls.source)
+        stage0_source.write_source(cls.source)
         super().build_tools(flags)
         subprocess.run([*flags, HERE / "check_ir.c",
                         "-o", cls.work / "check-ir"], check=True)
@@ -52,6 +52,13 @@ class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
         source = self.source.read_bytes()
         assembly, log = self.invoke("cc", source, 448 * 1024)
         check_arena(source, assembly, log, "seed")
+        # The retired compatibility join concatenated the same literal include
+        # tree. Keep it only as a migration oracle, never as a build input.
+        entry = (HERE / "cc.c").read_bytes()
+        names = re.findall(rb'(?m)^#include "parts/([a-z][a-z0-9]*\.inc)"$', entry)
+        legacy = b"".join((HERE / "parts" / name.decode()).read_bytes() for name in names)
+        previous, _ = self.invoke("cc", legacy, 448 * 1024)
+        self.assertEqual(assembly, previous)
         self.assertEqual(sha256(self.image(assembly)).hexdigest(), IMAGE)
         source = b"long program_main(void) { return 29; }\n"
         assembly, _ = self.invoke("bootstrap", source, 4096)

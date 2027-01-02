@@ -60,9 +60,9 @@ tinycc-trial:
 test-tinycc-trial:
 	TINYCC="$(TINYCC)" $(PYTHON) -B experiments/ld-trial/test_tinycc.py
 
-.PHONY: compiler-source compiler-host test-compiler-entry test-compiler
-compiler-source:
-	$(PYTHON) -B compiler/source_parts.py
+.PHONY: compiler-stage0-source compiler-host test-compiler-entry test-compiler
+compiler-stage0-source:
+	CLANG="$(CLANG)" $(PYTHON) -B compiler/stage0_source.py
 
 compiler-host:
 	$(PYTHON) -B compiler/host.py --clang "$(CLANG)" -o .build/compiler-host/CC
@@ -71,7 +71,7 @@ test-compiler-entry: compiler-host
 	$(PYTHON) -B compiler/test_source_entry.py
 
 test-compiler: test-compiler-entry
-	$(PYTHON) -B compiler/test_source_parts.py
+	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_stage0_source.py
 	$(PYTHON) -B compiler/test_compiler.py
 
 .PHONY: compiler-linux test-compiler-linux

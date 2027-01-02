@@ -6,15 +6,15 @@ and replacements for all three tools from self-contained C sources.
 
 Stage 0 also builds the [new compiler](compiler/README.md) on Q35. Routine
 host inspection compiles its ordinary `compiler/cc.c` entry, which includes
-the parts directly. `make compiler-source` checks and joins the
-[ordered parts](compiler/README.md#assemble-the-compiler-source) for the
-pinned Stage 0 and Q35 compatibility path.
+the parts directly. `make compiler-stage0-source` asks the host C
+preprocessor to follow that same include tree for the Stage 0 and Q35
+compatibility path; there is no separate order or size manifest.
 Once we remove CC, the new compiler works with the same AS and LD.
 It handles a small part of C23. It cannot yet compile its own source.
 
 | Start here | What you can check |
 | --- | --- |
-| [Inspect the new C23 compiler and build it on Q35](compiler/README.md) | Compile its ordinary host entry, then remove Stage 0 CC and run 83 programs with the new compiler, AS and LD. |
+| [Inspect the new C23 compiler and build it on Q35](compiler/README.md) | Compile its ordinary entry and host-preprocessed compatibility seed, then remove Stage 0 CC and run 83 programs with the new compiler, AS and LD. |
 | [Rebuild the Stage 0 tools on three fresh boots](https://github.com/Mega-DOS/Core/blob/eb324e30039bfddfb7d7194b389435084feb5703/docs/test/toolchain.md) | Compare two generations of replacements and check their answers independently. |
 | [Print TinyCC assembly on the host](experiments/ld-trial/README.md#reproduce-on-arm64-macos) | Inspect the call to a function from LD without booting a guest. |
 | [Compare both compilers on Q35](https://github.com/Mega-DOS/Core/blob/main/docs/test/ld-trial.md#run-the-trial) | Run both programs and compare their 64-bit results with Clang. |

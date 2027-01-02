@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import compiler_stack
 import filter_proof as proof
-import source_parts
+import stage0_source
 from monitor.tools.artifacts import frame, upload
 from test.compiler import COPY_SOURCE, artifact
 from test.native_objects import TOOLS as ORDINARY
@@ -31,7 +31,7 @@ LINKER = dict(ORDINARY["LD"],
 
 def sources(build, record):
     record["compiler_revision"], record["compiler_dirty"] = checkout(ROOT)
-    cc = source_parts.source()
+    cc = stage0_source.source()
     copy = (build / "experiments/ccstream/copy.c").read_bytes()
     require(identity(copy)["sha256"] == COPY_SOURCE, "Unexpected COPY")
     record.update(compiler_source=identity(cc), copy_source=identity(copy))

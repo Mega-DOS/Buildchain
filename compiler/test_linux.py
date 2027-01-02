@@ -127,8 +127,8 @@ class LinuxChecks(unittest.TestCase):
         invalid = self.build(root)
         self.assertNotEqual(invalid.returncode, 0)
         evidence = Path(invalid.stdout.decode().strip())
-        at = sum(file.stat().st_size for file in (root, outer, early)) + rejected.index(b"\0")
-        self.assertEqual((evidence / "0.cc.log").read_bytes(), b"byte %d - invalid byte\r\n" % at)
+        self.assertEqual((evidence / "0.cc.log").read_bytes(),
+                         f"{last}:1 - invalid byte\r\n".encode())
         self.assertEqual((evidence / "0.s").read_bytes(), b"")
         self.check_acquired_headers(invalid, [outer, early, last])
         self.assertEqual(self.exe.read_bytes(), saved)
@@ -149,14 +149,16 @@ class LinuxChecks(unittest.TestCase):
                 refused = subprocess.run([compiler, "32768", "4096", *options], input=data,
                                          stdout=full, stderr=subprocess.PIPE, timeout=10)
                 self.assertEqual(refused.returncode, 1)
-                self.assertEqual(refused.stderr, b"byte %d - output full\r\n" % len(text))
+                expected = (b"byte %d - output full\r\n" % len(text) if not options else
+                            f"{root}:2 - output full\r\n".encode())
+                self.assertEqual(refused.stderr, expected)
         reader, writer = os.pipe()
         os.close(reader)
         with os.fdopen(writer, "wb") as closed_pipe:
             refused = subprocess.run([compiler, "32768", "4096", "--source", root],
                                      stdout=closed_pipe, stderr=subprocess.PIPE, timeout=10)
         self.assertEqual(refused.returncode, 1)
-        self.assertEqual(refused.stderr, b"byte %d - output full\r\n" % len(text))
+        self.assertEqual(refused.stderr, f"{root}:2 - output full\r\n".encode())
 
     def test_direct_cc_refuses_its_own_evidence_as_source(self):
         compiler = self.compile_cc()
@@ -175,7 +177,8 @@ class LinuxChecks(unittest.TestCase):
                                          capture_output=True, timeout=10)
                 alias.unlink()
                 self.assertEqual(refused.returncode, 1)
-                self.assertEqual(refused.stderr, b"byte 0 - source aliases evidence\r\n")
+                self.assertEqual(refused.stderr,
+                                 f"{source}:1 - source aliases evidence\r\n".encode())
                 self.assertEqual(refused.stdout, b"")
                 self.assertEqual(artifact.read_bytes(), source.read_bytes() if option == "--snapshot" else b"")
 
@@ -191,7 +194,8 @@ class LinuxChecks(unittest.TestCase):
         refused = self.build(root)
         self.assertNotEqual(refused.returncode, 0)
         evidence = Path(refused.stdout.decode().strip())
-        self.assertEqual((evidence / "0.cc.log").read_bytes(), b"byte 0 - source aliases evidence\r\n")
+        self.assertEqual((evidence / "0.cc.log").read_bytes(),
+                         f"{root}:1 - source aliases evidence\r\n".encode())
         self.assertEqual((evidence / "0.headers").read_bytes(), b"")
         self.assertEqual((evidence / "0.s").read_bytes(), b"")
         self.assertEqual(self.exe.read_bytes(), saved)
@@ -221,7 +225,7 @@ class LinuxChecks(unittest.TestCase):
                                               *command, *options], capture_output=True, timeout=10)
                     self.assertEqual(refused.returncode, stream)
                     self.assertEqual(refused.stdout, b"" if stream == 1 else normal.stdout)
-                    self.assertEqual(refused.stderr, b"byte %d - output full\r\n" % len(body)
+                    self.assertEqual(refused.stderr, f"{root}:2 - output full\r\n".encode()
                                      if stream == 1 else b"")
                     for kind, path in paths.items():
                         self.assertEqual(path.read_bytes(), b"" if kind == "capture" else body)
@@ -266,7 +270,8 @@ class LinuxChecks(unittest.TestCase):
         refused = self.build(root, cwd=self.work)
         self.assertNotEqual(refused.returncode, 0)
         refused_evidence = Path(refused.stdout.decode().strip())
-        self.assertEqual((refused_evidence / "0.cc.log").read_bytes(), b"byte 32 - missing header\r\n")
+        self.assertEqual((refused_evidence / "0.cc.log").read_bytes(),
+                         f"{root}:2 - missing header\r\n".encode())
         self.assertEqual((refused_evidence / "0.s").read_bytes(), b"")
         self.assertEqual(self.exe.read_bytes(), saved_image)
         self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
@@ -310,14 +315,83 @@ class LinuxChecks(unittest.TestCase):
         # The second source would fit before early's assembly occupies space.
         assembly_before_header = assembly.index(b" retq\n") + len(b" retq\n")
         overflow_during_read = len(assembly) - assembly_before_header + 1
-        for extra, at in ((1, 40960 - len(assembly) + 1), (overflow_during_read, 32)):
+        for extra, line in ((1, 4), (overflow_during_read, 2)):
             with self.subTest(extra=extra):
                 tail.write_bytes(header + b" " * (remaining + extra))
                 refused = subprocess.run(command, cwd=self.work, stdin=subprocess.DEVNULL,
                                          capture_output=True, timeout=10)
                 self.assertEqual(refused.returncode, 1)
-                self.assertEqual(refused.stderr, b"byte %d - workspace full\r\n" % at)
+                self.assertEqual(refused.stderr,
+                                 f"{root}:{line} - workspace full\r\n".encode())
                 self.assertEqual(refused.stdout, b"")
+
+    def test_named_failures_report_originating_file_and_physical_line(self):
+        compiler = self.compile_cc()
+
+        root = self.source("root.c", b"/* physical line one */\r\n\r\n"
+                           b'#include "outer.h"\r\n'
+                           b"long program_main(void) { return 42; }\r\n")
+        outer = self.source("outer.h", b"/* an include in a comment is inert:\n"
+                            b'#include "ignored.h" */\n'
+                            b'#include "missing.h"\n')
+        command = [compiler, "32768", "4096", "--source", root]
+        missing = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual(missing.returncode, 1)
+        self.assertEqual(missing.stdout, b"")
+        self.assertEqual(missing.stderr, f"{outer}:3 - missing header\r\n".encode())
+
+        outer.write_bytes(b'#include "cycle.h"\n')
+        cycle = self.source("cycle.h", b"\r\n/* line two */\r\n#include \"outer.h\"\r\n")
+        recursive = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual(recursive.returncode, 1)
+        self.assertEqual(recursive.stderr, f"{cycle}:3 - recursive include\r\n".encode())
+
+        outer.write_bytes(b'#include "depth-0.h"\n')
+        depth = []
+        for index in range(9):
+            contents = (f'#include "depth-{index + 1}.h"\n'.encode() if index < 8
+                        else b"/* not reached */\n")
+            depth.append(self.source(f"depth-{index}.h", contents))
+        excessive = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual(excessive.returncode, 1)
+        self.assertEqual(excessive.stderr, f"{depth[6]}:1 - header limit\r\n".encode())
+
+        repeated = self.source("repeated.h", b"/* empty declaration stream */\n")
+        root.write_bytes((b'#include "repeated.h"\n' * 33) +
+                         b"long program_main(void) { return 42; }\n")
+        bounded = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual(bounded.returncode, 1)
+        self.assertEqual(bounded.stderr, f"{root}:33 - include limit\r\n".encode())
+
+        root.write_bytes(b'#include "boundary.h"\n'
+                         b'#include "after.h"\n'
+                         b"long program_main(void) { return 42; }\n")
+        boundary = self.source("boundary.h", b"/* comment cannot cross the physical EOF")
+        self.source("after.h", b" */\n")
+        unterminated = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual(unterminated.returncode, 1)
+        self.assertEqual(unterminated.stderr, f"{boundary}:1 - unterminated comment\r\n".encode())
+
+    def test_named_location_failure_keeps_program_and_correction_retries(self):
+        root = self.source("root.c", b'#include "answer.h"\n'
+                           b"long program_main(void) { return answer(); }\n")
+        answer = self.source("answer.h", b"long answer(void) { return 41; }\n")
+        built = self.build(root)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
+        saved = self.exe.read_bytes()
+
+        answer.write_bytes(b"\nlong answer(void) { return ; }\n")
+        refused = self.build(root)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(f"{answer}:2 - expected identifier\r\n".encode(), refused.stderr)
+        self.assertEqual(self.exe.read_bytes(), saved)
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
+
+        answer.write_bytes(b"\nlong answer(void) { return 42; }\n")
+        retried = self.build(root)
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"000000000000002a\n"))
 
     def test_link_separately_translated_caller_and_edited_helper(self):
         role = b"#pragma megados role program\n"
@@ -472,7 +546,7 @@ class LinuxChecks(unittest.TestCase):
         edited = self.source("corrected.c", b"long program_main(void) { return 7; }\n")
 
         for src, options, diagnostic, size in (
-            (malformed, (), b"byte 33 - expected identifier\r\n", 0),
+            (malformed, (), f"{malformed}:1 - expected identifier\r\n".encode(), 0),
             (unresolved, (), b"undefined reference to", None),
             (edited, ("--assembly-limit", "8"), b"output full\r\n", 8),
         ):
