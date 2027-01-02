@@ -4,6 +4,7 @@
 #ifdef CC_NAMED_SOURCE
 #define source_header framed_header
 #define location framed_location
+#define write_log_byte host_write_log_byte
 #endif
 #include "parts/streams.inc"
 #ifdef CC_NAMED_SOURCE
@@ -30,3 +31,6 @@ static void location(void) { named_location(bad); }
 #include "parts/amd64.inc"
 #include "parts/functions.inc"
 #include "parts/translate.inc"
+#ifdef CC_NAMED_SOURCE
+#undef write_log_byte
+#endif

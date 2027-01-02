@@ -31,10 +31,46 @@ static char **include_roots;
 static unsigned root_count;
 static const char *protected_output;
 static const char *root_snapshot;
+static const char *root_source;
 static FILE *header_evidence;
 static char *failed_source;
 static unsigned failed_first;
 static unsigned failed_count;
+static const char *diagnostic_path;
+static unsigned diagnostic_line;
+static uint8_t host_diagnostics[4096];
+static unsigned host_logged;
+static size_t requested_log_room;
+
+long host_write_log_byte(long byte) {
+    if (byte < 0 || byte > 255 || !log_room || host_logged == sizeof host_diagnostics) return 1;
+    log_room -= 1;
+    host_diagnostics[host_logged] = (uint8_t)byte;
+    host_logged += 1;
+    return 0;
+}
+
+static bool write_diagnostic_part(const void *data, size_t count, size_t *room) {
+    size_t writing = count < *room ? count : *room;
+    bool complete = fwrite(data, 1, writing, stderr) == writing && writing == count;
+    *room -= writing;
+    return complete;
+}
+
+static int flush_diagnostics(int status) {
+    size_t room = requested_log_room;
+    bool complete = true;
+    if (diagnostic_path) {
+        char suffix[32];
+        int count = snprintf(suffix, sizeof suffix, ":%u", diagnostic_line);
+        if (count < 0 || (size_t)count >= sizeof suffix) return 2;
+        complete = write_diagnostic_part(diagnostic_path, strlen(diagnostic_path), &room) && complete;
+        complete = write_diagnostic_part(suffix, (size_t)count, &room) && complete;
+    }
+    complete = write_diagnostic_part(host_diagnostics, host_logged, &room) && complete;
+    if (fflush(stderr)) complete = false;
+    return complete ? status : 2;
+}
 
 struct evidence_identity {
     dev_t device;
@@ -91,6 +127,13 @@ static void snapshot_root(unsigned count) {
     if (fclose(copy) || !complete) fail(0, "source snapshot failed");
 }
 
+static void remember_failed_source(const char *path, unsigned first, unsigned count) {
+    free(failed_source);
+    failed_source = strdup(path);
+    failed_first = first;
+    failed_count = count;
+}
+
 static bool append_source(int fd, const char *path, const struct stat *file, unsigned row, unsigned mark) {
     FILE *input = fdopen(fd, "rb");
     if (!input) {
@@ -103,16 +146,19 @@ static bool append_source(int fd, const char *path, const struct stat *file, uns
     bool extra = count == room && fgetc(input) != EOF;
     bool failed = ferror(input);
     if (fclose(input) || failed) fail(mark, "read failed");
-    else if (extra) fail(mark, "workspace full");
+    else if (extra) {
+        if (!row) {
+            remember_failed_source(path, length, count);
+            fail(length + count, "workspace full");
+        } else fail(mark, "workspace full");
+    }
     else if (row) record_header(path, file, count, mark);
     else if (root_snapshot) snapshot_root(count);
     if (error) return false;
     for (unsigned i = 0; i < count; ++i) {
         unsigned byte = workspace[length + i];
         if (!source_byte(byte) || byte == 30) {
-            failed_source = strdup(path);
-            failed_first = length;
-            failed_count = count;
+            remember_failed_source(path, length, count);
             fail(length + i, "invalid byte");
             return false;
         }
@@ -230,27 +276,26 @@ static unsigned physical_line(unsigned first, unsigned end, unsigned at) {
     return line;
 }
 
-static void report_path(const char *path) {
-    for (size_t i = 0; path[i]; ++i) put((unsigned char)path[i], true);
-}
-
 static void named_location(unsigned at) {
+    const char *path = nullptr;
+    unsigned first = 0;
+    unsigned end = length;
     if (failed_source && at >= failed_first && at <= failed_first + failed_count) {
-        report_path(failed_source);
-        report(":");
-        decimal(physical_line(failed_first, failed_first + failed_count, at), true);
-        return;
-    }
-    unsigned row = file_row;
-    unsigned index = row / FILE_WORDS;
-    if (index < FILE_ROWS && opened[index].path) {
-        report_path(opened[index].path);
-        report(":");
-        decimal(physical_line((unsigned)files[row+FILE_FIRST],
-                              (unsigned)files[row+FILE_END], at), true);
+        path = failed_source;
+        first = failed_first;
+        end = failed_first + failed_count;
     } else {
-        framed_location();
+        unsigned row = file_row;
+        unsigned index = row / FILE_WORDS;
+        if (index < FILE_ROWS && opened[index].path) {
+            path = opened[index].path;
+            first = (unsigned)files[row+FILE_FIRST];
+            end = (unsigned)files[row+FILE_END];
+        } else path = root_source;
     }
+    if (!path) { framed_location(); return; }
+    diagnostic_path = path;
+    diagnostic_line = physical_line(first, end, at);
 }
 
 int main(int argc, char **argv) {
@@ -258,8 +303,11 @@ int main(int argc, char **argv) {
     // check see a full destination or closed pipe as soon as it writes.
     if (signal(SIGPIPE, SIG_IGN) == SIG_ERR ||
         setvbuf(stdout, nullptr, _IONBF, 0) || setvbuf(stderr, nullptr, _IONBF, 0)) return 2;
-    if (argc < 4 || strcmp(argv[3], "--source")) return counted_main(argc, argv);
+    requested_log_room = argc >= 3 ? strtoul(argv[2], nullptr, 10) : 0;
+    if (argc < 4 || strcmp(argv[3], "--source"))
+        return flush_diagnostics(counted_main(argc, argv));
     if (argc < 5) return 2;
+    root_source = argv[4];
     const char *header_capture = nullptr;
     include_roots = argv + 5;
     for (int i = 5; i < argc; i += 2) {
@@ -280,6 +328,7 @@ int main(int argc, char **argv) {
     if (!error && open_source(argv[4], 0, true) < 0) fail(0, "missing source");
     int status = (int)stream_main();
     if (header_evidence && fclose(header_evidence)) status = 2;
+    status = flush_diagnostics(status);
     for (unsigned i = 0; i < FILE_ROWS; ++i) free(opened[i].path);
     free(failed_source);
     return status;

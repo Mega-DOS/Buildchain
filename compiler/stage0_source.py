@@ -18,13 +18,17 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 ENTRY = HERE / "cc.c"
 OUTPUT = HERE.parent / ".build/compiler/stage0.c"
+INCLUDE_ENVIRONMENT = ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH")
 
 
 def source(entry=ENTRY, clang=None):
     """Return the host-preprocessed bytes selected by the ordinary entry."""
     compiler = clang or os.environ.get("CLANG", "clang")
     command = [compiler, "-std=c23", "-E", "-P", "-nostdinc", entry, "-o", "-"]
-    result = subprocess.run(command, capture_output=True)
+    environment = os.environ.copy()
+    for name in INCLUDE_ENVIRONMENT:
+        environment.pop(name, None)
+    result = subprocess.run(command, capture_output=True, env=environment)
     if result.returncode:
         message = result.stderr.decode(errors="replace").strip()
         raise ValueError(f"Cannot preprocess compiler entry: {message}")

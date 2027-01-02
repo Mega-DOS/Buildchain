@@ -770,7 +770,7 @@ and inode. Repeat `-I DIR` to add search roots in argument order. Angle includes
 with those roots. The Linux driver forwards its own `-I` options to CC.
 
 ```sh
-.build/compiler-host/CC 32768 4096 --source compiler/witness.c
+.build/compiler-host/CC 32768 8192 --source compiler/witness.c
 python3 -B compiler/linux.py -I path/to/headers -o .build/compiler-linux/program path/to/root.c
 ```
 
@@ -781,7 +781,9 @@ check that a missing header leaves the saved executable runnable. Named
 input currently shares the eight-header, 32-visit and workspace limits
 with counted input. Named diagnostics report the selected originating path
 and one-based physical line. CRLF counts as one line boundary. Counted Stage 0
-input retains its byte and supplied-header diagnostic format.
+input retains its 4,096-byte staged log, byte and supplied-header diagnostic
+format. Named host invocations grant 8,192 log bytes so one legal `PATH_MAX`
+path plus the line and reason remains complete.
 
 Stage 0 and Q35 still need one self-contained source stream. The focused
 entry commands above are for routine host inspection and part-edit checks.
@@ -790,9 +792,12 @@ migration qualification. Run `make compiler-stage0-source` to inspect
 `.build/compiler/stage0.c`. The narrowly scoped
 [compatibility preparation](stage0_source.py) invokes
 `CLANG -std=c23 -E -P -nostdinc` on `cc.c`; Python does not select, order or
-join compiler parts. It writes a temporary file, reads it back and replaces
-the previous output only on success. [Fault tests](test_stage0_source.py)
-cover a missing or rejected include, included edits, failed writes and retry.
+join compiler parts. It retains the explicit `CLANG` selection but removes
+ambient C-family include-search variables, so only the checked-out literal
+include tree can satisfy a part. It writes a temporary file, reads it back and
+replaces the previous output only on success. [Fault tests](test_stage0_source.py)
+cover a missing or rejected include, hostile ambient include paths, included
+edits, failed writes and retry.
 The Stage 0 host test independently feeds the retired byte-join input to the
 reviewed seed and requires byte-identical assembly. Ordinary Linux builds
 never save or reread this preprocessed text.

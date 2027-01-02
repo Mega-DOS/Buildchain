@@ -7,6 +7,7 @@ Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 from pathlib import Path
 from shutil import copytree
 from tempfile import TemporaryDirectory
+import os
 import unittest
 from unittest.mock import patch
 
@@ -65,6 +66,19 @@ class Stage0Source(unittest.TestCase):
         part.write_bytes(b"#error rejected private input\n" + original)
         self.refused("Cannot preprocess compiler entry")
         part.write_bytes(original)
+        self.retry()
+
+    def test_ambient_include_paths_cannot_supply_a_missing_part(self):
+        part = self.compiler / "parts" / "tokens.inc"
+        missing = part.with_suffix(".missing")
+        fallback = self.output.parent / "outside" / "parts"
+        fallback.mkdir(parents=True)
+        (fallback / part.name).write_bytes(part.read_bytes())
+        part.rename(missing)
+        for variable in ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH"):
+            with self.subTest(variable=variable), patch.dict(os.environ, {variable: str(fallback.parent)}):
+                self.refused("Cannot preprocess compiler entry")
+        missing.rename(part)
         self.retry()
 
     def test_failed_publication_keeps_the_previous_source(self):

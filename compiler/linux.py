@@ -20,6 +20,7 @@ import host
 
 HERE = Path(__file__).resolve().parent
 ASSEMBLY_LIMIT = 32768
+NAMED_LOG_LIMIT = 8192
 
 
 def identity(data):
@@ -167,7 +168,7 @@ def build(args, evidence):
         evidence.report["translations"].append(translation)
         try:
             raw = evidence.command(f"translate {index}",
-                                   [compiler, str(args.assembly_limit), "4096", "--source", source,
+                                   [compiler, str(args.assembly_limit), str(NAMED_LOG_LIMIT), "--source", source,
                                     "--snapshot", work / snapshot, "--header-evidence", capture,
                                     "--protect-output", args.output, *search], f"{index}.s", f"{index}.cc.log")
         finally:
