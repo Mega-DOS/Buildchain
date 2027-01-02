@@ -568,7 +568,11 @@ on its published compiler revision.
 The ordinary host entry is [cc.c](cc.c). It selects the parts with literal
 C includes in the same order. Compile it directly for routine host
 inspection; changing an included part is picked up by the next build without
-editing a size or digest manifest. The public stream test
+editing a size or digest manifest. The duplicated list in `cc.c` and
+[parts/order](parts/order) is deliberate. The host compiler follows literal
+includes, while the Stage 0 bridge needs an ordered byte-copy plan with no
+preprocessing. Keep the lists in the same order and review both when adding
+or moving a part. The public stream test
 ([test_source_entry.py](test_source_entry.py)) checks this with a private
 copy of the compiler tree.
 
@@ -580,14 +584,14 @@ success. [Fault tests](test_source_parts.py) cover omissions, duplicates,
 wrong order, changed bytes, failed writes and retry. The Stage 0 host tests
 and `make compiler-q35` reconstruct fresh bytes themselves.
 
-A native builder can use the same procedure. Read the 272-byte ASCII
-manifest, bounded at 1 KiB. Each LF-terminated line contains a leaf name,
-one space and its decimal byte count. Require unique names and the stated
-lengths. Copy the parts in that order into one new destination. Check each
-end of input and append **no separator**. Blank lines belong to the parts.
-No preprocessor, directory sorting or newline conversion participates.
-Verify the total length and SHA-256 before giving the stream to Stage 0.
-Check the result independently against the identity below.
+For the Stage 0 bridge, read the 272-byte ASCII manifest, bounded at 1 KiB.
+Each LF-terminated line contains a leaf name, one space and its decimal byte
+count. Require unique names and the stated lengths. Copy the parts in that
+order into one new destination. Check each end of input and append **no
+separator**. Blank lines belong to the parts. No preprocessor, directory
+sorting or newline conversion participates. Verify the total length and
+SHA-256 before giving the stream to Stage 0. Check the result independently
+against the identity below.
 
 ```sh
 make compiler-source

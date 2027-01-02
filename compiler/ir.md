@@ -39,10 +39,12 @@ Both positive constants already have the right high bits for `long`.
 The conversions need no additional instructions.
 
 Run `make test-compiler MD_CORE=../Core-cc65`. The host-only
-[inspection program](check_ir.c) includes the freshly joined source,
-checks both signatures and all six rows, then overwrites just the
-source prefix before calling `generate`. The [test](test_compiler.py)
-compares the assembly and function evidence with a normal translation.
+[inspection program](check_ir.c) includes the ordinary `cc.c` entry,
+checks both signatures and all six rows, then overwrites just the source
+prefix before calling `generate`. The [test](test_compiler.py) compares the
+assembly and function evidence with a normal translation. Its separate
+Stage 0 stream build still uses the pinned joined-source compatibility
+bridge described in the [compiler source guide](README.md#assemble-the-compiler-source).
 It also assembles those bytes and compares the whole caller object
 against an independently constructed COFF record.
 

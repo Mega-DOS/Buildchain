@@ -1,4 +1,4 @@
-// Host-only observation of the joined source. See compiler/README.md.
+// Host-only observation of the ordinary compiler entry. See compiler/README.md.
 // Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 #include <assert.h>
 #include <limits.h>
