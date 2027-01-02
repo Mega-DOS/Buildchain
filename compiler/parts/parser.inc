@@ -110,13 +110,15 @@ static unsigned expression(unsigned min) {
                 a = convert(a, promote(type[a]));
                 b = convert(b, promote(type[b]));
                 t = type[a];
+                if (kind == TOKEN_SHIFT_RIGHT && t != U32 && t != U64)
+                    fail(at, "unsigned right shift required");
             } else {
                 t = common(type[a], type[b]);
                 a = convert(a, t);
                 b = convert(b, t);
             }
-            if ((kind == '/' || kind == '%') && t != U32 && t != U64)
-                fail(at, "unsigned division required");
+            if ((kind == '/' || kind == '%') && t != U32)
+                fail(at, "unsigned int division required");
             unsigned id = node(kind == '>' ? OP_GREATER
                                : kind == TOKEN_SHIFT_LEFT ? OP_SHIFT_LEFT
                                : kind == TOKEN_SHIFT_RIGHT ? OP_SHIFT_RIGHT

@@ -72,6 +72,10 @@ class LinuxChecks(unittest.TestCase):
             b"unsigned compiler_padded(unsigned, unsigned);\n"
             b"unsigned long widen(unsigned x) { return x; }\n"
             b"long program_main(void) {\n"
+            b"if (compiler_padded(4294967288u, 8) - 4294967288u) return 0;\n"
+            b"if (compiler_padded(4294967289u, 8)) return 0;\n"
+            # At a multiple of ten, unchecked wrap would give four, not zero.
+            b"if (compiler_padded(4294967295u, 10)) return 0;\n"
             b"return widen(compiler_padded(0x80000000u, 8))\n"
             b"+ compiler_padded(0, 8) + compiler_padded(1, 8)\n"
             b"+ compiler_padded(7, 8) + compiler_padded(8, 8)\n"
@@ -83,7 +87,7 @@ class LinuxChecks(unittest.TestCase):
         evidence = Path(built.stdout.decode().strip())
         assembly = (evidence / "1.s").read_bytes()
         log = (evidence / "1.cc.log").read_bytes()
-        self.assertIn(b" xorq %rdx, %rdx\n divq %rcx\n movq %rdx, %rax\n", assembly)
+        self.assertIn(b" movq $0, %rdx\n divl %ecx\n movl %edx, %eax\n", assembly)
         self.assertNotIn(b"__udiv", assembly)
         self.assertIn(b"function compiler_padded expression=unsigned", log)
         self.assertIn(b"argument=INTEGER,INTEGER helpers=0", log)
@@ -93,7 +97,8 @@ class LinuxChecks(unittest.TestCase):
             "maximum.c",
             b"unsigned compiler_literal_overflow(unsigned, unsigned);\n"
             b"long program_main(void) {\n"
-            b"return compiler_literal_overflow(429496729u, 5) ? 0 : 4294967295u;\n}\n",
+            b"if (compiler_literal_overflow(429496729u, 5)) return 0;\n"
+            b"return compiler_literal_overflow(429496729u, 6) ? 4294967295u : 0;\n}\n",
         )
         built = self.build(maximum, HERE / "arithmetic.c")
         self.assertEqual(built.returncode, 0, built.stderr.decode())
@@ -101,7 +106,7 @@ class LinuxChecks(unittest.TestCase):
         evidence = Path(built.stdout.decode().strip())
         assembly = (evidence / "1.s").read_bytes()
         log = (evidence / "1.cc.log").read_bytes()
-        self.assertIn(b" xorq %rdx, %rdx\n divq %rcx\n", assembly)
+        self.assertIn(b" movq $0, %rdx\n divl %ecx\n", assembly)
         self.assertIn(b" seta %al\n", assembly)
         self.assertNotIn(b"__udiv", assembly)
         self.assertIn(b"function compiler_literal_overflow expression=int", log)
@@ -128,6 +133,17 @@ class LinuxChecks(unittest.TestCase):
         retried = self.build(maximum, HERE / "arithmetic.c")
         self.assertEqual(retried.returncode, 0, retried.stderr.decode())
         self.assertEqual(self.run_program(), (0, b"", b"", b"00000000ffffffff\n"))
+
+    def test_unsigned_right_shift_keeps_the_left_operand_width(self):
+        caller = self.source(
+            "shift.c",
+            b"unsigned long high(unsigned long x) { return x << 63; }\n"
+            b"long program_main(void) {\n"
+            b"return (0x80000000u >> 31) + 10 * (high(1) >> 63);\n}\n",
+        )
+        built = self.build(caller)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"000000000000000b\n"))
 
     def test_compiler_packed_parameter_type_expressions(self):
         # Signature bytes are 1, 2, 5, 8 and 10 from low to high. Four

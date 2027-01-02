@@ -129,27 +129,43 @@ and run the resulting AMD64 programs through the same production CC path.
 python3 -B compiler/test_linux.py \
   LinuxChecks.test_compiler_record_offset_alignment_expressions \
   LinuxChecks.test_compiler_decimal_limit_diagnostics_and_retry \
+  LinuxChecks.test_unsigned_right_shift_keeps_the_left_operand_width \
   LinuxChecks.test_compiler_packed_parameter_type_expressions
 ```
 
 The alignment caller covers 0, 1, 7, 8 and 9 at an eight-byte boundary and
-keeps `0x80000000u` intact; it returns `0000000080000028`. The literal caller
-accepts `4294967295u`, rejects the first larger decimal magnitude at its source
-byte, keeps the saved program after a separate malformed division, and succeeds
-on retry. The packed caller constructs byte types 1, 2, 5, 8 and 10 and reads
-the first, third and fifth positions; it returns `0000000000018895`.
+keeps `0x80000000u` intact. It checks that 4,294,967,288 stays aligned and
+that rounding 4,294,967,289 returns the fixture's overflow sentinel of zero.
+The fixture copies the production guard and omits the diagnostic call. A
+separate check rounds 4,294,967,295 to a multiple of ten so unchecked wrap
+would give four. The caller returns `0000000080000028`.
 
-Unsigned `/` and `%` clear RDX, use `divq %rcx` and leave the quotient in RAX
-or move the remainder from RDX. Variable `<<` and `>>` use CL, bitwise `&` uses
-`andq`, and unsigned `>` uses `cmpq` with `seta`. These are inline instructions:
-there is no runtime division helper or new external symbol. The existing SysV
-AMD64 interface is unchanged: integer arguments arrive in RDI then RSI, results
-leave in RAX, and RCX and RDX are caller-saved temporaries. Native `.role`,
-export and INTEGER evidence also remain unchanged for the [#21 compiler](https://github.com/Mega-DOS/Buildchain/issues/21).
+The generated decimal check accepts a final digit of 5 after 429496729 and
+rejects 6. The compiler also accepts `4294967295u`, rejects `4294967296u` at
+its first source byte, preserves the saved program after both that error and
+a malformed division, and succeeds on retry. The shift caller moves the high
+bit of each unsigned width to bit zero. The packed caller constructs byte
+types 1, 2, 5, 8 and 10 and reads the first, third and fifth positions.
+It returns `0000000000018895`.
 
-On the reference Linux host, the 703-byte calculation source produces 2,321
-bytes of raw assembly. Its five fixed frames are 64, 48, 16, 16 and 16 bytes,
-and every function reports `helpers=0`.
+For `/` and `%`, the usual arithmetic conversions must give `unsigned int`.
+Use nonzero divisors. The nine-byte sequence `movq $0, %rdx` and `divl %ecx`
+leaves the quotient in EAX. Remainder adds two bytes for `movl %edx, %eax`.
+For `>>`, the promoted left operand must be unsigned. Both shifts promote
+their operands separately. Use counts from zero through one less than the
+promoted left operand's width. Variable shifts use CL, bitwise `&` uses
+`andq`, and unsigned `>` uses `cmpq` with `seta`. The existing SysV AMD64
+interface passes these arguments in RDI then RSI and results in RAX.
+RCX and RDX are caller-saved temporaries. The instructions are inline and
+introduce no external symbol.
+
+On the reference Linux host, the 749-byte calculation source produces 2,689
+bytes of raw assembly. Its five fixed frames are 80, 48, 16, 16 and 16 bytes,
+and every function reports `helpers=0`. The [native assembly check](test_compiler.py)
+in `make test-compiler` passes this assembly directly to Mega-DOS AS, which
+produces a 787-byte COFF object with 468 bytes of code. The existing role,
+export and INTEGER conventions remain in place for
+[Buildchain #21](https://github.com/Mega-DOS/Buildchain/issues/21).
 
 ### Run Stage 0 on the same host
 
@@ -813,18 +829,18 @@ wc -c .build/compiler/cc.c
 shasum -a 256 .build/compiler/cc.c
 ```
 
-The result is 64,778 bytes with SHA-256
-`511afb6b5d63fd092dc2dcfbba1160fa0d1c146d0438a8ee228e3d9534208b25`.
-The largest part is 7,765 bytes. The host holds the parts and joined
-bytes together during assembly, 129,556 payload bytes plus metadata and
-interpreter overhead. During file publication the new copy needs 64,778
+The result is 64,886 bytes with SHA-256
+`e659436d973da91401b30108e417520cf3707bdb2136bb37ed80736ea0a32d6b`.
+The largest part is 7,747 bytes. The host holds the parts and joined
+bytes together during assembly, 129,772 payload bytes plus metadata and
+interpreter overhead. During file publication the new copy needs 64,886
 bytes beside any retained output. A streaming implementation can fill the
 destination directly with a bounded copy buffer. On Q35 the host uploads
 the checked stream once. The guest receives one 64 KiB page-rounded
 source buffer. This test does not run a guest file collector.
 
-Stage 0 uses 431,006 of 507,904 arena bytes for the source and 366,228
-assembly bytes. AS produces 87,970 bytes and LD produces a 71,680-byte
+Stage 0 uses 432,079 of 507,904 arena bytes for the source and 367,193
+assembly bytes. AS produces 88,193 bytes and LD produces a 71,680-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
 exact instruction stream. The static bound is 4,032 bytes.
 
@@ -1047,7 +1063,7 @@ saved frame pointer and the fixed allocation in each prologue. The stream
 entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
-The 64,560-byte code section starts at 0x40001000. The first sampled instruction
+The 64,741-byte code section starts at 0x40001000. The first sampled instruction
 of `expression` is at 0x4000BE9B. The splice check uses a 32-byte frame
 and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
 including its return slot and saved RBP. Its calls from `put` and
@@ -1138,8 +1154,8 @@ figures in `compiler_stack.pressure` for compiler costs.
 This is the first working path toward [C23](https://github.com/Mega-DOS/Design/blob/main/docs/adr/0002-restricted-c.md).
 It handles ASCII input, decimal and hexadecimal integers with optional unsigned suffix,
 `true`, `false`, parentheses, unary minus, logical negation, addition, subtraction,
-multiplication, unsigned division (`/`) and remainder (`%`), left and right shifts
-(`<<` and `>>`), bitwise AND (`&`), less-than (`<`) and greater-than (`>`)
+multiplication, `unsigned int` division (`/`) and remainder (`%`), left shifts
+(`<<`), unsigned right shifts (`>>`), bitwise AND (`&`), less-than (`<`) and greater-than (`>`)
 comparisons, conditional expressions and calls to earlier helpers.
 An external prototype accepts `void` or up to five optionally named
 parameters. Each can be an integer including a named enum, a complete
@@ -1167,7 +1183,8 @@ exported from a separate translation.
 
 Everything outside those forms remains implementation work. In particular,
 general address-taking and dereference, pointer arithmetic, more integer ranks
-and literal forms, signed division and remainder, comparisons other than `<` and `>`,
+and literal forms, signed and 64-bit division and remainder, signed right
+shifts, comparisons other than `<` and `>`,
 bitwise operations other than `&`, logical conjunction and disjunction,
 general statements and declarations, more arguments, general preprocessing,
 general aggregate values, floating point and definitions after an emitted import

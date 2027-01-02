@@ -10,7 +10,7 @@ locals.inc 2311
 storage.inc 4858
 parameters.inc 4444
 statements.inc 3176
-parser.inc 7059
-amd64.inc 7765
+parser.inc 7185
+amd64.inc 7747
 functions.inc 3661
 translate.inc 3611

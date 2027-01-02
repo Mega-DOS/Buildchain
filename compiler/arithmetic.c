@@ -5,6 +5,7 @@ unsigned compiler_padded(unsigned size, unsigned alignment) {
     unsigned rem = size % alignment;
     if (!rem) return size;
     unsigned extra = alignment - rem;
+    if (size > 4294967295u - extra) return 0;
     return size + extra;
 }
 
