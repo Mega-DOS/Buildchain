@@ -494,6 +494,42 @@ class LinuxChecks(unittest.TestCase):
             (source.replace(b"{{0,0}}", b"{0,0}"), b"0};", b"expected braced record"),
         ))
 
+    def test_nested_zero_requires_a_boundary_before_the_next_member(self):
+        source = (b"struct I{unsigned first;char inner[2];};"
+                  b"struct R{struct I sub;char outer[2];};"
+                  b'static struct R rows[]={{.sub=0,.outer="x"}};'
+                  b"long program_main(void){return rows[0].outer[0];}")
+        ambiguous = source.replace(b".outer=", b"")
+        self.check_full_program(source, 120, (
+            (ambiguous.replace(b".sub=", b""), b'"x"', b"expected braced member"),
+            (ambiguous, b'"x"', b"expected braced member"),
+            (ambiguous.replace(b"struct I sub", b"unsigned sub[2]"),
+             b'"x"', b"expected braced member"),
+            (ambiguous.replace(b"struct I sub", b"struct I sub[2]"),
+             b'"x"', b"expected braced member"),
+        ))
+
+    def test_static_enum_size_alignment_and_access_use_unsigned_int(self):
+        source = (b"enum E{Z,X=10};static enum E e;static enum E a[2];"
+                  b"long program_main(void){e=X;a[1]=e+10;"
+                  b"return sizeof e+sizeof a+e+a[0]+a[1];}")
+        self.check_full_program(source, 42, (
+            (source.replace(b"a[1]=e", b"a[2]=e"), b"2]=e", b"invalid array index"),
+            (source.replace(b"static enum E a", b"enum F{Y};static enum F e;static enum E a"),
+             b"e;static enum E a", b"incompatible object"),
+        ))
+
+    def test_octal_escapes_in_static_and_ordinary_strings(self):
+        source = (br'static unsigned char s[]="\012\08\12\1\3771";'
+                  br'static unsigned first(const char *p){return p[0];}'
+                  br'long program_main(void){return sizeof s+s[0]+s[1]+s[2]+s[3]+'
+                  br's[4]+s[5]+s[6]+s[7]+first("\012")+first("\10")+first("\7");}')
+        self.check_full_program(source, 8 + 10 + 56 + 10 + 1 + 255 + 49 + 10 + 8 + 7, (
+            (source.replace(br"\377", br"\400"), b"400", b"string escape overflow"),
+            (source.replace(br"\7", br"\777"), b"777", b"string escape overflow"),
+            (source.replace(br"\7", br"\8"), b'8");', b"unsupported string escape"),
+        ))
+
     def test_fifth_argument_must_be_an_integer_literal(self):
         source = (b"static long sum(long a,long b,long c,long d,long e){return a+b+c+d+e;}"
                   b"long program_main(void){return sum(1,2,3,4,32);}")
@@ -543,8 +579,8 @@ class LinuxChecks(unittest.TestCase):
         accepted = self.counted(full_source + b"\x1eH\n", 1048576, 65536)
         self.assertEqual(accepted.returncode, 0, accepted.stderr.decode())
         self.assertEqual(accepted.stdout.count(b"\nstream_main:\n"), 1)
-        self.assertEqual(len(accepted.stdout), 733913)
-        self.assertIn(b"source=115759 assembly=733913 peak_nodes=803\r\ncompiled\r\n",
+        self.assertEqual(len(accepted.stdout), 741133)
+        self.assertIn(b"source=116896 assembly=741133 peak_nodes=824\r\ncompiled\r\n",
                       accepted.stderr)
 
     def test_full_profile_forward_definitions_and_local_recursion(self):
@@ -640,12 +676,12 @@ class LinuxChecks(unittest.TestCase):
 
     def test_production_expression_parser_typed_ir_failures_bounds_and_retry(self):
         component_hashes = {
-            "tokens": "ff3b7a8f6ae80bd37e5b210c22156feffc1dd3608bac6ebacb9a665209122106",
+            "tokens": "9b1f03a8a870a6fcb76cf8043e9e920a510f67752c3d7d0bc12e59f36acfc047",
             "integers": "7a6460559fb51b76f6d7262ef434904d71617b9e65fbf126a2c9a2b3d211f1af",
             "nodes": "9b4108414bc89e32a28029ccbacecb5955ab281c2be22aee7758207915b7a52a",
             "records": "01e87442cea4501e2c6c832a25c27f3cbc268d29dcd8c3dbc6d0b98f671bee2c",
             "locals": "f6a1246bfa72e79adef08937ce6e0c7ab71772414e0c3b542337b14ed78d892b",
-            "storage": "a8a851fa88150c6693c207778d81bdffc9048c020354e021979e9450a881f329",
+            "storage": "b2c76012086288711814fa45144f9e07ccbfb0d58a5f23e89b565ea69b218c82",
             "enums": "b85f1206c55bddcc4878a58328a40f58b2198b03672e33ff1e1bc689bd2c1503",
             "parameters": "42e06f4b4f7f2954597680d625e7a8f8d0f7cdc8cb8e1cc6dd296314538fe24f",
             "parser": "b5aa3da7bc217e53e15df04a0d20f51513c00820de79d585cd01076e522c04f2",
@@ -665,7 +701,7 @@ class LinuxChecks(unittest.TestCase):
                 self.assertEqual(EXPRESSION_SOURCE.count(exact_bytes), 1)
         source = self.source("expression.c", EXPRESSION_SOURCE)
 
-        def hosted(workspace=1048576, nodes=1024, objects=64, functions=72,
+        def hosted(workspace=1048576, nodes=1024, objects=64, functions=73,
                    assembly=524288, diagnostic=65536):
             return ("--stream", "--workspace-limit", str(workspace),
                     "--assembly-limit", str(assembly),
@@ -752,7 +788,7 @@ class LinuxChecks(unittest.TestCase):
         exact_log = (evidence / "0.cc.log").stat().st_size
         self.assertEqual((requirements["source_bytes"], exact_workspace, exact_nodes,
                           exact_objects, requirements["functions"]),
-                         (len(EXPRESSION_SOURCE), 313838, 804, 64, 68))
+                         (len(EXPRESSION_SOURCE), 316681, 825, 64, 69))
         self.assertIn(b"function expression expression=unsigned frame=496 ",
                       (evidence / "0.cc.log").read_bytes())
         assembly = (evidence / "0.s").read_bytes()
@@ -765,7 +801,7 @@ class LinuxChecks(unittest.TestCase):
         parser_stack = (frame(b"stream_main") + frame(b"parse_one") +
                         24 * (frame(b"expression") + frame(b"atom")) +
                         frame(b"next") + frame(b"raw_next") + frame(b"trivia"))
-        self.assertEqual(parser_stack, 30784)
+        self.assertEqual(parser_stack, 30800)
 
         exact = hosted(exact_workspace, exact_nodes, exact_objects, exact_functions,
                        exact_assembly, exact_log)

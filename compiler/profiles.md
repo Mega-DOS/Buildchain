@@ -81,7 +81,7 @@ explicit paired variants, guarded by the deterministic manifests and
 differential corpus. Byte-identical modules are never copied into `full/`.
 
 Hosted full defaults remain 32 signature and 32 object rows. The expression
-fixture selects its exact minimum of 72 signature and 64 object rows.
+fixture selects its exact minimum of 73 signature and 64 object rows.
 Buildchain #41 raises the full local-slot bound to 16 for the directive
 parser and keeps the base at eight. Block-scope static arrays consume
 object rows. Leaving a scope retires their names and preserves their

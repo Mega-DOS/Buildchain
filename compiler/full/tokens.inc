@@ -48,6 +48,7 @@ static bool letter(unsigned c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
 }
 static bool digit(unsigned c) { return c >= '0' && c <= '9'; }
+static bool octal_digit(unsigned c) { return c >= '0' && c <= '7'; }
 
 static unsigned preprocessing_peek(unsigned ahead) {
     return pos + ahead < limit ? workspace[pos+ahead] : 0;
@@ -190,8 +191,11 @@ static void raw_next(void) {
                 if (pos == limit) fail(start, "unterminated string literal");
                 else {
                     c = workspace[pos];
-                    if (c != 34 && c != 92 && c != 'n' && c != 'r' &&
-                        c != 't' && c != '0') fail(pos, "unsupported string escape");
+                    if (octal_digit(c)) {
+                        if (c > '3' && octal_digit(preprocessing_peek(1)) &&
+                            octal_digit(preprocessing_peek(2))) fail(pos, "string escape overflow");
+                    } else if (c != 34 && c != 92 && c != 'n' && c != 'r' && c != 't')
+                        fail(pos, "unsupported string escape");
                 }
             }
             pos += 1;

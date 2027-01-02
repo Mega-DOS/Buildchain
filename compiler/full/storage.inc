@@ -15,7 +15,12 @@ static unsigned object_slot(unsigned at) {
     return 0;
 }
 
-static unsigned object_value(unsigned slot, unsigned column) { return records[slot+column]; }
+// Keep enum tags for declaration checks. Loads, stores and addresses
+// use the same unsigned int representation as enum function arguments.
+static unsigned object_value(unsigned slot, unsigned column) {
+    if (column == 1) return value_type(records[slot+1]);
+    return records[slot+column];
+}
 
 // Only the ordinal reaches emission. No user identifier can spell it.
 static void object_label(unsigned slot) {
@@ -65,7 +70,13 @@ static unsigned string_bytes(unsigned i) {
             if (c == 'n') c = 10;
             else if (c == 'r') c = 13;
             else if (c == 't') c = 9;
-            else if (c == '0') c = 0;
+            else if (octal_digit(c)) {
+                c = c - '0';
+                for (unsigned n = 1; n < 3 && octal_digit(workspace[i]); ++n) {
+                    c = 8 * c + workspace[i] - '0';
+                    i += 1;
+                }
+            }
         }
         emit(" .byte ");
         decimal(c, false);
@@ -109,13 +120,21 @@ static void record_initializer(unsigned row) {
         if (field == records[row+2]) fail(start, "too many initializers");
         if (error) return;
         unsigned extent = records[field+2] >> 8;
-        if (extent && byte_type(records[field+2] & 63)) {
+        unsigned t = records[field+2] & 63;
+        bool string = extent && byte_type(t);
+        if (string) {
             unsigned offset = records[field+1];
             if (offset > written) zeros(offset - written);
             written = offset + string_initializer(extent);
         } else zero_initializer();
         field += 3;
         more = take(',');
+        // An unbraced zero may have initialized just the first scalar
+        // of a nested aggregate. Only a designator or } ends it safely.
+        if (more && token != '.' && token != '}' && !string) {
+            if (extent || (t > U64 && t < 32 && records[(t-U64-1)*5+1] >= 80))
+                fail(start, "expected braced member");
+        }
     }
     need('}');
     if (written < records[row+3]) zeros(records[row+3] - written);
@@ -137,6 +156,7 @@ static unsigned record_list(unsigned row, unsigned extent) {
 }
 
 static unsigned object_size(unsigned base) {
+    base = value_type(base);
     if (base > U64 && base < 32) return records[(base-U64-1)*5+3];
     if (base > U64) return 8;
     return base <= U8 ? 1 : base <= U16 ? 2 : base <= U32 ? 4 : 8;
@@ -194,7 +214,7 @@ static void initialized_data(unsigned base, unsigned at, unsigned extent, bool a
 static void zero_storage(unsigned base, unsigned at, unsigned extent, bool initialized) {
     unsigned slot = object_slot(at);
     if (slot) {
-        if (object_value(slot, 1) != base || object_value(slot, 2) != extent)
+        if (records[slot+1] != base || object_value(slot, 2) != extent)
             fail(at, "incompatible object");
         if (initialized && records[slot+3]) fail(at, "duplicate object");
         if (initialized) records[slot+3] = 1;

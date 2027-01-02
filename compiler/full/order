@@ -4,7 +4,7 @@ full state.inc 3228
 full streamhead.inc 1026
 full put.inc 462
 full streams.inc 519
-full tokens.inc 10388
+full tokens.inc 10672
 full headerfixed.inc 204
 full headers.inc 5454
 full preprocessorfixed.inc 1307
@@ -18,7 +18,7 @@ full enumfixed.inc 553
 full enumstore.inc 262
 full enums.inc 2124
 full locals.inc 3017
-full storage.inc 15626
+full storage.inc 16479
 full parameters.inc 4670
 full statements.inc 10828
 full parser.inc 9552

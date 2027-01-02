@@ -49,7 +49,7 @@ def function(name):
 
 STATE = TOKENS[:TOKENS.index(b"static unsigned peek")]
 SCANNER = STATE + b"".join(function(name) for name in (
-    b"peek", b"trivia", b"letter", b"digit", b"preprocessing_peek",
+    b"peek", b"trivia", b"letter", b"digit", b"octal_digit", b"preprocessing_peek",
     b"preprocessing_number", b"preprocessing_literal", b"preprocessing_pair",
     b"preprocessing_punctuator", b"decimal_digits", b"hexadecimal", b"raw_next",
 )) + b"static void next(void) { raw_next(); }\n" + function(b"word")

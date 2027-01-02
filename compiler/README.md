@@ -112,11 +112,11 @@ read with GNU ar. Avoid tabs, line breaks and backslashes in paths to
 Clang inputs because dependency files can lose that information.
 GNU size measures sections in both the generated object and the executable.
 
-One reference build took 3.38 seconds, including 0.23 seconds for candidate
-checks. It translated 118,935 source bytes into 733,921 assembly bytes
-and wrote 58,407 diagnostic bytes. It used 852,856 shared bytes, 803 peak
-IR rows, 92 static objects and 166 emitted functions. The 196,560-byte
-object had 4,522,748 bytes of BSS. The linked CC occupied 161,712 bytes
+One reference build took 3.45 seconds, including 0.24 seconds for candidate
+checks. It translated 120,072 source bytes into 741,141 assembly bytes
+and wrote 58,853 diagnostic bytes. It used 861,213 shared bytes, 824 peak
+IR rows, 92 static objects and 167 emitted functions. The 198,256-byte
+object had 4,522,748 bytes of BSS. The linked CC occupied 161,744 bytes
 on disk and had 4,522,832 bytes of BSS.
 
 Before publishing CC, the driver gives that exact candidate a counted
@@ -209,13 +209,14 @@ accepts and runs matching supplied-header inputs. Separate frames reject
 overflow and an unterminated comment at the first byte, then scan a valid name
 with the same running scanner state.
 
-One reference translation measures 12,443 source bytes, 106,415 assembly
-bytes, 118,858 shared bytes, 21 functions, 803 peak IR rows, 22 static
-objects and 6,875 diagnostic bytes.
+One reference translation measures 12,727 source bytes, 108,053 assembly
+bytes, 120,780 shared bytes, 22 functions, 824 peak IR rows, 22 static
+objects and 7,174 diagnostic bytes. The scanner and native test support
+together have a fixed stack bound of 1,952 bytes.
 
 The hosted full profile defaults to 1 MiB shared, 512 KiB assembly, 64 KiB
 diagnostics, 1,024 node rows and 32 object rows. The focused test repeats at
-the exact measured bounds (804 allocated node rows), refuses one fewer shared,
+the exact measured bounds (825 allocated node rows), refuses one fewer shared,
 node, object, output and log unit, retains the fitted executable, then retries
 byte-identically. The base profile remains exactly 72,519 source plus 413,938
 assembly bytes, with 486,457 live, 21,447 free and a 4,032-byte stack bound.
@@ -240,7 +241,11 @@ A `for` loop declares one initialized integer and increments a local with
 A chain of `else if` branches shares one exit. Nested controls still have
 a limit of 16. A record array can use `{0}` or separately braced records.
 The compiler rejects multi-value brace elision and top-level `const` record
-objects, including arrays of those records.
+objects, including arrays of those records. A zero for a nested aggregate
+must be followed by a designator or the end of its enclosing initializer.
+Static enum objects and their array elements use four-byte unsigned integers.
+Ordinary and static strings accept one to three octal escape digits up to
+`\377`. The escape in `"\08"` ends before the digit eight.
 
 ```sh
 python3 -B -m unittest \
@@ -251,8 +256,8 @@ This test sends the exact [full source](full_parts.py) through the counted
 entry with 2 MiB shared space, 1 MiB output, 256 signature rows and 128 object
 rows. The raw stream stops at byte 3,468 on `#ifndef CC_HOSTED`. Appending
 the empty header inventory (RS, H, LF) enables directives, including
-conditionals inside functions. This separate test translates all 115,759
-framed bytes and emits 733,913 assembly bytes with 803 peak IR rows.
+conditionals inside functions. This separate test translates all 116,896
+framed bytes and emits 741,133 assembly bytes with 824 peak IR rows.
 
 ### Run the production expression parser on Linux
 
@@ -290,17 +295,17 @@ right-hand calls, neighboring records and the last-valid/first-invalid bounds
 are exercised. Values and addresses are spilled before a nested call, so no
 result depends on volatile RCX.
 
-One reference fixture measures 38,033 source bytes, 275,805 assembly bytes,
-313,838 shared bytes, 803 peak IR rows, 64 static objects, 68 emitted functions
-and 19,034 diagnostic bytes. It needs exactly 804 node rows, 64 object rows and
-72 signature rows. The tests refuse 803, 63 and 71 respectively. The exact
+One reference fixture measures 38,550 source bytes, 278,131 assembly bytes,
+316,681 shared bytes, 824 peak IR rows, 64 static objects, 69 emitted functions
+and 19,406 diagnostic bytes. It needs exactly 825 node rows, 64 object rows and
+73 signature rows. The tests refuse 824, 63 and 72 respectively. The exact
 output, log and shared bounds are also checked one unit below, with the
 fitted image retained and a byte-identical retry. At the nesting limit the
 CC-generated fixed frames from `stream_main` through scanner trivia account
-for 30,784 bytes.
+for 30,800 bytes.
 
-The deterministic full composition is now 115,756 bytes with SHA-256
-`eeaa856c24e62a915cb2e016d551ae00bfb59ecd4ea3044b18d1cedf58a826e1`.
+The deterministic full composition is now 116,893 bytes with SHA-256
+`7cd654cc882ab213f788edd778773e316c6883a1a2559749417e94c3389894e3`.
 The base composition and its source, assembly, arena and stack identities are
 unchanged. See the [profile decision and merge danger](profiles.md) before
 changing either composition.
