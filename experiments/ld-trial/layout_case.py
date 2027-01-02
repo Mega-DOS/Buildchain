@@ -6,6 +6,8 @@ than maintaining similar handwritten extracts.
 """
 from pathlib import Path
 
+from ld_source import default_profile
+
 
 HERE = Path(__file__).resolve().parent
 LD = (HERE.parent / "ld/ld.c").read_bytes()
@@ -17,7 +19,7 @@ def _through(start, marker):
     return LD[at:end] + b"\n"
 
 
-LIMITS = _through(b"enum { LIMIT", b"TABLE = OPT + 240 };")
+LIMITS = default_profile(_through(b"enum { LIMIT", b"TABLE = OPT + 240 };"))
 SECTIONS = LD[LD.index(b"enum kind"):LD.index(b"struct symbol")]
 ALIGN = _through(b"static unsigned align(", b" }")
 WRITE_LE = LD[LD.index(b"static void write_le("):LD.index(b"static const char *read_sections")]

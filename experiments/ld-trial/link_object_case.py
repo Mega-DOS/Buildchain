@@ -9,6 +9,8 @@ Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 from pathlib import Path
 from struct import pack
 
+from ld_source import default_profile
+
 
 HERE = Path(__file__).resolve().parent
 LD = (HERE.parent / "ld/ld.c").read_bytes()
@@ -71,7 +73,7 @@ def _bytes(name, data):
     return b"static const uint8_t " + name + b"[] = {" + values + b"};\n"
 
 
-LIMITS = LD[LD.index(b"enum { LIMIT"):LD.index(b"static uint8_t obj")]
+LIMITS = default_profile(LD[LD.index(b"enum { LIMIT"):LD.index(b"static uint8_t obj")])
 RECORDS = LD[LD.index(b"enum kind"):LD.index(b"static unsigned align(")]
 CORE = LD[LD.index(b"static unsigned align("):LD.index(b"static bool send(")]
 
