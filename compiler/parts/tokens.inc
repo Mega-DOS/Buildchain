@@ -127,6 +127,8 @@ static void next(void) {
         else if (c == '=' && peek() == '=') { token = TOKEN_EQUAL; pos += 1; }
         else if (c == '&' && peek() == '&') { token = TOKEN_LOGICAL_AND; pos += 1; }
         else if (c == '|' && peek() == '|') { token = TOKEN_LOGICAL_OR; pos += 1; }
+        else if (c == '<' && peek() == '<') { token = TOKEN_SHIFT_LEFT; pos += 1; }
+        else if (c == '>' && peek() == '>') { token = TOKEN_SHIFT_RIGHT; pos += 1; }
         else if ((c == '-' || c == '+') && c == peek()) fail(start, "unsupported operator");
     } else fail(start, "invalid byte");
 }

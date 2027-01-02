@@ -58,6 +58,28 @@ class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
         self.image(assembly)
         self.assertIn(b"movq $29, %rax", assembly)
 
+    def test_native_assembler_accepts_compiler_calculations(self):
+        source = (HERE / "arithmetic.c").read_bytes()
+        assembly, _ = self.invoke("bootstrap", source, 32768)
+        self.invoke("as", assembly, 128 * 1024)
+
+    def test_division_requires_unsigned_int_after_conversions(self):
+        for t in (b"int", b"unsigned short", b"long", b"unsigned long"):
+            for operator in (b"/", b"%"):
+                with self.subTest(t=t, operator=operator):
+                    source = b"long f(" + t + b" x) { return x " + operator + b" 2; }"
+                    result = self.invoke("bootstrap", source, 32768, 4096, 1)
+                    self.assertEqual(result, (b"", b"byte %d - unsigned int division required\r\n"
+                                              % source.index(operator)))
+
+    def test_right_shift_requires_unsigned_promoted_left_operand(self):
+        for t in (b"int", b"long", b"unsigned short"):
+            with self.subTest(t=t):
+                source = b"long f(" + t + b" x) { return x >> 1u; }"
+                result = self.invoke("bootstrap", source, 32768, 4096, 1)
+                self.assertEqual(result, (b"", b"byte %d - unsigned right shift required\r\n"
+                                          % source.index(b">>")))
+
     def test_fixed_frame_stack_limit(self):
         fit, over = fixed_pair(16352), fixed_pair(16368)
         self.assertEqual(fixed_bound(fit, 16384), 16384)

@@ -111,12 +111,61 @@ One Linux reference run used `/usr/bin/clang` (Clang 23.1.8) and
 `/usr/bin/as`, `/usr/bin/ld` and `/usr/bin/objcopy` (GNU binutils
 2.47.20260726). The 284-byte witness produced 757 bytes of raw assembly,
 a 1,040-byte assembler object, a 1,192-byte localized object and a
-13,016-byte ELF executable. Clang bootstrapped the 90,328-byte CC
+13,016-byte ELF executable. Clang bootstrapped the 90,592-byte CC
 in 1.10 s. Translation took 1.3 ms, assembly 2.1 ms, the relocatable link
 2.1 ms, localization 1.5 ms, entry compilation 638 ms, final linking
 32 ms, publication under 1 ms and execution about 1 ms. The complete
 build took 2.00 s. The same host built the 13,392-byte FILTER executable
 in 1.36 s and ran it in about 1 ms.
+
+### Run the compiler calculations
+
+[The calculation source](arithmetic.c) copies the expressions that bound a
+decimal digit, align a record offset and advance or inspect a packed parameter
+signature. [The Linux checks](test_linux.py) supply small independent callers
+and run the resulting AMD64 programs through the same production CC path.
+
+```sh
+python3 -B compiler/test_linux.py \
+  LinuxChecks.test_compiler_record_offset_alignment_expressions \
+  LinuxChecks.test_compiler_decimal_limit_diagnostics_and_retry \
+  LinuxChecks.test_unsigned_right_shift_keeps_the_left_operand_width \
+  LinuxChecks.test_compiler_packed_parameter_type_expressions
+```
+
+The alignment caller covers 0, 1, 7, 8 and 9 at an eight-byte boundary and
+keeps `0x80000000u` intact. It checks that 4,294,967,288 stays aligned and
+that rounding 4,294,967,289 returns the fixture's overflow sentinel of zero.
+The fixture copies the production guard and omits the diagnostic call. A
+separate check rounds 4,294,967,295 to a multiple of ten so unchecked wrap
+would give four. The caller returns `0000000080000028`.
+
+The generated decimal check accepts a final digit of 5 after 429496729 and
+rejects 6. The compiler also accepts `4294967295u`, rejects `4294967296u` at
+its first source byte, preserves the saved program after both that error and
+a malformed division, and succeeds on retry. The shift caller moves the high
+bit of each unsigned width to bit zero. The packed caller constructs byte
+types 1, 2, 5, 8 and 10 and reads the first, third and fifth positions.
+It returns `0000000000018895`.
+
+For `/` and `%`, the usual arithmetic conversions must give `unsigned int`.
+Use nonzero divisors. The nine-byte sequence `movq $0, %rdx` and `divl %ecx`
+leaves the quotient in EAX. Remainder adds two bytes for `movl %edx, %eax`.
+For `>>`, the promoted left operand must be unsigned. Both shifts promote
+their operands separately. Use counts from zero through one less than the
+promoted left operand's width. Variable shifts use CL, bitwise `&` uses
+`andq`, and unsigned `>` uses `cmpq` with `seta`. The existing SysV AMD64
+interface passes these arguments in RDI then RSI and results in RAX.
+RCX and RDX are caller-saved temporaries. The instructions are inline and
+introduce no external symbol.
+
+On the reference Linux host, the 749-byte calculation source produces 2,689
+bytes of raw assembly. Its five fixed frames are 80, 48, 16, 16 and 16 bytes,
+and every function reports `helpers=0`. The [native assembly check](test_compiler.py)
+in `make test-compiler` passes this assembly directly to Mega-DOS AS, which
+produces a 787-byte COFF object with 468 bytes of code. The existing role,
+export and INTEGER conventions remain in place for
+[Buildchain #21](https://github.com/Mega-DOS/Buildchain/issues/21).
 
 ### Run Stage 0 on the same host
 
@@ -780,18 +829,18 @@ wc -c .build/compiler/cc.c
 shasum -a 256 .build/compiler/cc.c
 ```
 
-The result is 66,374 bytes with SHA-256
-`47fda4d42784a072659b7d7ea24548398fc24325279a2980ec9bf4b9c1a322ca`.
-The largest part is 8,070 bytes. The host holds the parts and joined
-bytes together during assembly, 132,748 payload bytes plus metadata and
-interpreter overhead. During file publication the new copy needs 66,374
+The result is 68,157 bytes with SHA-256
+`d3133efc12fc5384dea7a500b15602fd66665e2d450f3b122359f53ff6ef3e9d`.
+The largest part is 8,434 bytes. The host holds the parts and joined
+bytes together during assembly, 136,314 payload bytes plus metadata and
+interpreter overhead. During file publication the new copy needs 68,157
 bytes beside any retained output. A streaming implementation can fill the
 destination directly with a bounded copy buffer. On Q35 the host uploads
 the checked stream once. The guest receives seventeen 4 KiB pages for the
 source buffer. This test does not run a guest file collector.
 
-Stage 0 uses 439,278 of 507,904 arena bytes for the source and 372,904
-assembly bytes. AS produces 89,989 bytes and LD produces a 72,704-byte
+Stage 0 uses 454,132 of 507,904 arena bytes for the source and 385,975
+assembly bytes. AS produces 93,129 bytes and LD produces a 74,752-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
 exact instruction stream. The static bound remains 4,032 bytes.
 
@@ -1014,8 +1063,8 @@ saved frame pointer and the fixed allocation in each prologue. The stream
 entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
-The 65,742-byte code section starts at 0x40001000. The first instruction
-of `expression` is at 0x4000C6B8. The splice check uses a 32-byte frame
+The 68,096-byte code section starts at 0x40001000. The first instruction
+of `expression` is at 0x4000D034. The splice check uses a 32-byte frame
 and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
 including its return slot and saved RBP. Its calls from `put` and
 `compile_stream` leave the deepest path unchanged.
@@ -1084,7 +1133,7 @@ second exit or a change in the required call depths fails the check.
 
 ### Refuse one page short
 
-Two temporary copies of the same 72,704-byte compiler differ from the
+Two temporary copies of the same 74,752-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
 64 bytes beyond the static bound. This compiler needs 37 frames
 including the image, launch record, stack and leaf table. An 8 KiB request
@@ -1106,7 +1155,9 @@ This is the first working path toward [C23](https://github.com/Mega-DOS/Design/b
 It handles ASCII input, simple unescaped printable character literals,
 decimal and hexadecimal integers with optional unsigned suffix, `true`, `false`,
 parentheses, unary minus, logical negation, addition, subtraction, multiplication,
-`<`, `<=`, `>`, `>=`, `==`, short-circuit `&&` and `||`, conditional expressions
+multiplication, `unsigned int` division (`/`) and remainder (`%`), left shifts
+(`<<`), unsigned right shifts (`>>`), bitwise AND (`&`), less-than (`<`) and greater-than (`>`)
+comparisons, `<=`, `>=`, `==`, short-circuit `&&` and `||`, conditional expressions
 and calls to earlier helpers.
 An external prototype accepts `void` or up to five optionally named
 parameters. Each can be an integer including a named enum, a complete
@@ -1134,8 +1185,8 @@ exported from a separate translation.
 
 Everything outside those forms remains implementation work. In particular,
 general address-taking and dereference, pointer arithmetic, more integer ranks,
-escaped and wide character literals, shifts, division, remainder, `!=`,
-bitwise operations,
+escaped and wide character literals, signed and 64-bit division and remainder,
+signed right shifts, `!=`, and bitwise operations other than `&`,
 general statements and declarations, more arguments, general preprocessing,
 general aggregate values, floating point and definitions after an emitted import
 remain open.

@@ -149,6 +149,120 @@ class LinuxChecks(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr.decode())
                 self.assertEqual(self.run_program(), (0, b"", b"", answer))
 
+    def test_compiler_record_offset_alignment_expressions(self):
+        caller = self.source(
+            "alignment.c",
+            b"unsigned compiler_padded(unsigned, unsigned);\n"
+            b"unsigned long widen(unsigned x) { return x; }\n"
+            b"long program_main(void) {\n"
+            b"if (compiler_padded(4294967288u, 8) - 4294967288u) return 0;\n"
+            b"if (compiler_padded(4294967289u, 8)) return 0;\n"
+            # At a multiple of ten, unchecked wrap would give four, not zero.
+            b"if (compiler_padded(4294967295u, 10)) return 0;\n"
+            b"return widen(compiler_padded(0x80000000u, 8))\n"
+            b"+ compiler_padded(0, 8) + compiler_padded(1, 8)\n"
+            b"+ compiler_padded(7, 8) + compiler_padded(8, 8)\n"
+            b"+ compiler_padded(9, 8);\n}\n",
+        )
+        built = self.build(caller, HERE / "arithmetic.c")
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000080000028\n"))
+        evidence = Path(built.stdout.decode().strip())
+        assembly = (evidence / "1.s").read_bytes()
+        log = (evidence / "1.cc.log").read_bytes()
+        self.assertIn(b" movq $0, %rdx\n divl %ecx\n movl %edx, %eax\n", assembly)
+        self.assertNotIn(b"__udiv", assembly)
+        self.assertIn(b"function compiler_padded expression=unsigned", log)
+        self.assertIn(b"argument=INTEGER,INTEGER helpers=0", log)
+
+    def test_compiler_decimal_limit_diagnostics_and_retry(self):
+        maximum = self.source(
+            "maximum.c",
+            b"unsigned compiler_literal_overflow(unsigned, unsigned);\n"
+            b"long program_main(void) {\n"
+            b"if (compiler_literal_overflow(429496729u, 5)) return 0;\n"
+            b"return compiler_literal_overflow(429496729u, 6) ? 4294967295u : 0;\n}\n",
+        )
+        built = self.build(maximum, HERE / "arithmetic.c")
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"00000000ffffffff\n"))
+        evidence = Path(built.stdout.decode().strip())
+        assembly = (evidence / "1.s").read_bytes()
+        log = (evidence / "1.cc.log").read_bytes()
+        self.assertIn(b" movq $0, %rdx\n divl %ecx\n", assembly)
+        self.assertIn(b" seta %al\n", assembly)
+        self.assertNotIn(b"__udiv", assembly)
+        self.assertIn(b"function compiler_literal_overflow expression=int", log)
+        self.assertIn(b"argument=INTEGER,INTEGER helpers=0", log)
+        saved = self.exe.read_bytes()
+
+        malformed_data = b"long program_main(void) { return 4294967295u / ; }\n"
+        malformed = self.source("malformed-arithmetic.c", malformed_data)
+        refused = self.build(malformed)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"byte %d - expected identifier\r\n" % malformed_data.index(b";"),
+                      refused.stderr)
+        self.assertEqual(self.exe.read_bytes(), saved)
+        self.assertEqual(self.run_program(), (0, b"", b"", b"00000000ffffffff\n"))
+
+        overflow_data = b"long program_main(void) { return 4294967296u; }\n"
+        overflow = self.source("overflow.c", overflow_data)
+        refused = self.build(overflow)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"byte %d - literal overflow\r\n" % overflow_data.index(b"4294967296"),
+                      refused.stderr)
+        self.assertEqual(self.exe.read_bytes(), saved)
+
+        retried = self.build(maximum, HERE / "arithmetic.c")
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"00000000ffffffff\n"))
+
+    def test_unsigned_right_shift_keeps_the_left_operand_width(self):
+        caller = self.source(
+            "shift.c",
+            b"unsigned long high(unsigned long x) { return x << 63; }\n"
+            b"long program_main(void) {\n"
+            b"return (0x80000000u >> 31) + 10 * (high(1) >> 63);\n}\n",
+        )
+        built = self.build(caller)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"000000000000000b\n"))
+
+    def test_compiler_packed_parameter_type_expressions(self):
+        # Signature bytes are 1, 2, 5, 8 and 10 from low to high. Four
+        # eight-bit place advances put the independently known fifth type
+        # above the decimal low word 0x08050201 (134545921).
+        caller = self.source(
+            "packed-types.c",
+            b"unsigned long compiler_advance_type_place(unsigned long);\n"
+            b"unsigned long compiler_drop_type(unsigned long);\n"
+            b"unsigned compiler_first_type(unsigned long);\n"
+            b"static unsigned long packed(void) {\n"
+            b"unsigned long place = 1;\n"
+            b"place = compiler_advance_type_place(place);\n"
+            b"place = compiler_advance_type_place(place);\n"
+            b"place = compiler_advance_type_place(place);\n"
+            b"place = compiler_advance_type_place(place);\n"
+            b"return 10 * place + 134545921u;\n}\n"
+            b"long program_main(void) {\n"
+            b"unsigned long types = packed();\n"
+            b"unsigned long third = compiler_drop_type(compiler_drop_type(types));\n"
+            b"unsigned long fifth = compiler_drop_type(compiler_drop_type(third));\n"
+            b"return compiler_first_type(types) + 100 * compiler_first_type(third)\n"
+            b"+ 10000 * compiler_first_type(fifth);\n}\n",
+        )
+        built = self.build(caller, HERE / "arithmetic.c")
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000018895\n"))
+        evidence = Path(built.stdout.decode().strip())
+        assembly = (evidence / "1.s").read_bytes()
+        log = (evidence / "1.cc.log").read_bytes()
+        self.assertIn(b" shlq %cl, %rax\n", assembly)
+        self.assertIn(b" shrq %cl, %rax\n", assembly)
+        self.assertIn(b" andq %rcx, %rax\n", assembly)
+        self.assertNotIn(b".extern", assembly)
+        self.assertIn(b"argument=INTEGER helpers=0", log)
+
     def test_program_definitions_cannot_interpose_on_the_runtime(self):
         entry = self.source("entry.c", b"long dprintf(void) { return 17; }\n"
                             b"long program_main(void) { return dprintf(); }\n")

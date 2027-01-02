@@ -194,6 +194,13 @@ static void lower(unsigned id, unsigned live) {
         if (kind == '+') emit(" addq %rcx, %rax\n");
         else if (kind == '-') emit(" subq %rcx, %rax\n");
         else if (kind == '*') emit(" imulq %rcx, %rax\n");
+        else if (kind == '/' || kind == '%') {
+            emit(" movq $0, %rdx\n divl %ecx\n");
+            if (kind == '%') emit(" movl %edx, %eax\n");
+        }
+        else if (kind == OP_SHIFT_LEFT) emit(" shlq %cl, %rax\n");
+        else if (kind == OP_SHIFT_RIGHT) emit(" shrq %cl, %rax\n");
+        else if (kind == OP_BIT_AND) emit(" andq %rcx, %rax\n");
         else if (comparison_operation(kind)) {
             emit(" cmpq %rcx, %rax\n");
             bool u = type[a] == U32 || type[a] == U64;
