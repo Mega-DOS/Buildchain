@@ -132,6 +132,43 @@ class LinuxChecks(unittest.TestCase):
         self.assertEqual(built.returncode, 0, built.stderr.decode())
         self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000001\n"))
 
+    def test_publish_rejections_record_the_candidate_and_keep_the_saved_image(self):
+        built = self.build(HERE / "witness.c")
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        original = self.exe.read_bytes()
+        edited = self.source("corrected.c", b"long program_main(void) { return 7; }\n")
+        destination_dir = self.work / "directory"
+        destination_dir.mkdir()
+        destination_link = self.work / "symlink"
+        destination_link.symlink_to(self.exe)
+
+        candidates = []
+        for destination in (destination_dir, destination_link):
+            with self.subTest(destination=destination.name):
+                refused = self.build(edited, output=destination)
+                self.assertNotEqual(refused.returncode, 0)
+                evidence = Path(refused.stdout.decode().strip())
+                report = json.loads((evidence / "report.json").read_text())
+                self.assertIn("output is not a regular file", report["error"] or "")
+                stage = report["stages"][-1]
+                self.assertEqual((stage["stage"], stage["returncode"]), ("publish", 1))
+                self.assertEqual(stage["destination"], str(destination))
+                self.assertGreater(stage["elapsed_ns"], 0)
+                candidate = (evidence / "image").read_bytes()
+                candidates.append(candidate)
+                self.assertEqual(report["artifacts"]["image"],
+                                 {"bytes": len(candidate), "sha256": hashlib.sha256(candidate).hexdigest()})
+                self.assertNotIn("report.json", report["artifacts"])
+                self.assertEqual(self.exe.read_bytes(), original)
+                self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000001\n"))
+
+        self.assertTrue(destination_dir.is_dir())
+        self.assertTrue(destination_link.is_symlink())
+        rebuilt = self.build(edited)
+        self.assertEqual(rebuilt.returncode, 0, rebuilt.stderr.decode())
+        self.assertEqual(candidates, [self.exe.read_bytes()] * 2)
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000007\n"))
+
     def test_failed_builds_keep_the_prior_image_and_mode_until_retry(self):
         built = self.build(HERE / "witness.c")
         self.assertEqual(built.returncode, 0, built.stderr.decode())
@@ -217,6 +254,8 @@ class LinuxChecks(unittest.TestCase):
         self.assertEqual(stages["combine"]["argv"][1], "-r")
         self.assertEqual(stages["localize"]["argv"][1], "--keep-global-symbol=program_main")
         self.assertGreater(stages["translate 0"]["elapsed_ns"], 0)
+        self.assertEqual(stages["publish"]["returncode"], 0)
+        self.assertNotIn("report.json", report["artifacts"])
 
 
 if __name__ == "__main__":

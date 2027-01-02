@@ -59,12 +59,41 @@ class Evidence:
             raise ValueError(f"{stage}: {Path(args[0]).name} exited with status {result.returncode}")
         return result.stdout
 
+    def write_report(self):
+        pending = self.work / "report.json.tmp"
+        pending.write_text(json.dumps(self.report, indent=2) + "\n", encoding="utf-8")
+        pending.replace(self.work / "report.json")
+
     def finish(self, error=None):
         self.report["error"] = error
-        self.report["artifacts"] = {file.name: identity(file.read_bytes())
-                                    for file in sorted(self.work.iterdir()) if file.is_file()}
-        (self.work / "report.json").write_text(json.dumps(self.report, indent=2) + "\n",
-                                               encoding="utf-8")
+        self.report["artifacts"] = {
+            file.name: identity(file.read_bytes()) for file in sorted(self.work.iterdir())
+            if file.is_file() and file.name not in ("report.json", "report.json.tmp")
+        }
+        self.write_report()
+
+    def publish(self, image, destination):
+        stage = {"stage": "publish", "source": str(image), "destination": str(destination),
+                 "returncode": None, "elapsed_ns": None}
+        self.report["stages"].append(stage)
+        # Record the linked candidate before moving it out of the evidence directory.
+        self.finish()
+        started = perf_counter_ns()
+        try:
+            publish_image(image, destination)
+        except (OSError, ValueError) as exc:
+            stage["returncode"] = 1
+            self.report["error"] = str(exc)
+            raise
+        else:
+            stage["returncode"] = 0
+        finally:
+            stage["elapsed_ns"] = perf_counter_ns() - started
+            try:
+                self.write_report()
+            except OSError as exc:
+                # The first report still records the candidate and the pending publication.
+                print(f"linux.py: could not update publication evidence: {exc}", file=sys.stderr)
 
 
 def elf_assembly(raw):
@@ -74,7 +103,7 @@ def elf_assembly(raw):
     return raw + b'.section .note.GNU-stack,"",@progbits\n'
 
 
-def publish(image, destination):
+def publish_image(image, destination):
     try:
         mode = destination.lstat().st_mode
     except FileNotFoundError:
@@ -177,9 +206,7 @@ def main():
         except (OSError, ValueError) as exc:
             evidence.finish(str(exc))
             raise
-        # Finish evidence before replacing the last good destination.
-        evidence.finish()
-        publish(image, args.output)
+        evidence.publish(image, args.output)
     except (OSError, ValueError) as exc:
         print(f"linux.py: {exc}", file=sys.stderr)
         return 1
