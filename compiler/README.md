@@ -1138,8 +1138,9 @@ figures in `compiler_stack.pressure` for compiler costs.
 This is the first working path toward [C23](https://github.com/Mega-DOS/Design/blob/main/docs/adr/0002-restricted-c.md).
 It handles ASCII input, decimal and hexadecimal integers with optional unsigned suffix,
 `true`, `false`, parentheses, unary minus, logical negation, addition, subtraction,
-multiplication, less-than comparisons, conditional expressions and calls
-to earlier helpers.
+multiplication, unsigned division (`/`) and remainder (`%`), left and right shifts
+(`<<` and `>>`), bitwise AND (`&`), less-than (`<`) and greater-than (`>`)
+comparisons, conditional expressions and calls to earlier helpers.
 An external prototype accepts `void` or up to five optionally named
 parameters. Each can be an integer including a named enum, a complete
 named record or a single pointer to plain `char` or such a record.
@@ -1166,8 +1167,8 @@ exported from a separate translation.
 
 Everything outside those forms remains implementation work. In particular,
 general address-taking and dereference, pointer arithmetic, more integer ranks
-and literal forms, shifts, division, remainder, comparisons other than `<`,
-bitwise operations, logical conjunction and disjunction,
+and literal forms, signed division and remainder, comparisons other than `<` and `>`,
+bitwise operations other than `&`, logical conjunction and disjunction,
 general statements and declarations, more arguments, general preprocessing,
 general aggregate values, floating point and definitions after an emitted import
 remain open.

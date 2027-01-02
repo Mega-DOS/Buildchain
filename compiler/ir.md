@@ -218,7 +218,8 @@ The [seed assembly check](workspace_host.py) accounts for every zero-filled
 object. Static object support adds 512 bytes for 16 rows and eight bytes
 for the count and BSS cursor, increasing the total from 55,318 to 55,838
 bytes. The generated program owns the declared BSS. CC keeps only the
-table entries and the emitted directives.
+table entries and the emitted directives. Seven named lexical and IR opcode
+words add 28 bytes, for 55,866 bytes of zero-filled compiler storage.
 The initialized translation
 record occupies another 48 bytes, including the role request and padding.
 The following measurements use the unpadded 144-file
@@ -228,6 +229,7 @@ The following measurements use the unpadded 144-file
 | --- | ---: | --- |
 | Source and staged assembly together | 40,960 | 11,089 + 22,882 = 33,971 bytes at completion |
 | Diagnostics | 4,096 | 1,664 bytes at delivery |
+| Compound-token and typed-operation codes | 28 | Seven 32-bit words set at translation entry |
 | Decimal scratch, length, used, logged, error and bad offset | 34 | Ten digit slots, four counters and one pointer |
 | Lexer | 20 | One token, two offsets, magnitude and type. Spelling borrows the input |
 | File bounds, line position, row, header and visit counts | 24 | Six 32-bit words |
@@ -239,6 +241,7 @@ The following measurements use the unpadded 144-file
 | Function record and recursion depth | 32 | One 28-byte record and one counter |
 | Local names, base slots, widths, types and readiness | 360 | One local and one value slot, 40 bytes |
 | Typed IR | 4,352 | 64 of 127 usable rows, 2,176 bytes at peak |
+| **Total zero-filled storage** | **55,866** | Exact `.bss` size in the reviewed Stage 0 object |
 
 The [direct host probe](check_ir.c) checks all twelve directory functions
 before release and the final sum separately. The latter uses 23 rows and
