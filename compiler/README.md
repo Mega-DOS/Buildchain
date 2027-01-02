@@ -804,7 +804,9 @@ or diagnoses an otherwise unsupported directive. Conditional groups must
 close in the physical file that opened them.
 
 Names use token boundaries. Comments are trivia, and quoted or angle header
-names remain literal. Replacement lists are original source slices and are
+names remain literal. An active replacement list is tokenized when it is
+defined, so an invalid token or unterminated comment is rejected even if that
+macro is never expanded. Replacement lists are original source slices and are
 rescanned, so one object-like macro can name another. An expanding macro is
 disabled during its own rescan; at most 16 replacement lists may be active.
 Each translation can retain 64 distinct macro names and nest 16 conditional
@@ -822,7 +824,8 @@ remain unsupported. Identical active macro redefinitions are also refused;
 use `#undef` before a new definition. String and character literals remain a
 parser gap even though literal header spellings and skipped quoted text are
 kept out of macro replacement. Directives within a declaration or function
-definition are another remaining preprocessing gap.
+definition are another remaining preprocessing gap. A block comment used as
+directive trivia or replacement text must close on the same physical line.
 
 Stage 0 and Q35 still need one self-contained source stream. The focused
 entry commands above are for routine host inspection and part-edit checks.
@@ -848,15 +851,15 @@ wc -c .build/compiler/stage0.c
 shasum -a 256 .build/compiler/stage0.c
 ```
 
-The Clang 23.1.8 reference result is 63,654 bytes with SHA-256
-`27fcd90887a601b611417f897ba6e24ca46b2dc55eb8b9cb599918786b18f658`.
+The Clang 23.1.8 reference result is 64,688 bytes with SHA-256
+`8211a2dcce4b9acb7be44160f6091c9728cc168f9df31a29125fb4a7d13acbe7`.
 Whitespace can identify another host preprocessor without changing the
 compiler product; the report records the exact source identity. On Q35 the
 host uploads the completed stream once. The guest receives one 64 KiB
 page-rounded source buffer. This test does not run a guest preprocessor.
 
-Stage 0 uses 472,016 of 507,904 arena bytes for the reference source and 408,362
-assembly bytes. AS produces 98,049 bytes and LD produces a 79,872-byte
+Stage 0 uses 478,205 of 507,904 arena bytes for the reference source and 413,517
+assembly bytes. AS produces 99,452 bytes and LD produces an 80,896-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
 exact instruction stream. The static bound is 4,080 bytes.
 
@@ -1079,8 +1082,8 @@ saved frame pointer and the fixed allocation in each prologue. The stream
 entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
-The 72,791-byte code section starts at 0x40001000. The first instruction
-of `expression` is at 0x4000E5AE. The splice check uses a 32-byte frame
+The 73,887-byte code section starts at 0x40001000. The first instruction
+of `expression` is at 0x4000E9EA. The splice check uses a 32-byte frame
 and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
 including its return slot and saved RBP. The counted reader and emitter
 check capacity before claiming a workspace byte.
@@ -1112,7 +1115,7 @@ Its `find_tag` and `find_field` calls each cost 48 bytes, like `lookup`
 and `enumerator`. The address and field parsers each cost 64 bytes and
 run separately from `atom`. Looking up an object costs 48 bytes.
 These paths reach the same bound. The host accepts this byte budget
-and refuses 4,031. A separate synthetic
+and refuses 4,079. A separate synthetic
 caller and leaf fit exactly 16,384 bytes and exceed the budget at 16,400.
 Both cases run in `make test-compiler`. On Q35, Core's independent fixed-frame
 checker also rejects a slot one byte below the allocation. The stack check
@@ -1129,8 +1132,9 @@ the compiler's code. Starting with `long f(void);`, the entry returns
 control 392 bytes below the initial stack top. Each nested call arrives
 another 144 bytes lower. The 24th reaches the identifier comparison.
 One more pair of parentheses produces `byte 68 - nesting limit` and no
-usable assembly. Expect 3,984 bytes on that run. It reaches `take`, `next`,
-`trivia` and `peek` (144 bytes) before refusing the next expression.
+usable assembly. Expect 4,032 bytes on that run. It reaches `take`, `next`,
+`raw_next`, `trivia` and `peek` (192 bytes) before refusing the next
+expression.
 
 Read `compiler.trace` at the offsets and lengths recorded under
 `compiler_stack.fit` and `compiler_stack.over`. The observer checks the
@@ -1150,7 +1154,7 @@ second exit or a change in the required call depths fails the check.
 
 ### Refuse one page short
 
-Two temporary copies of the same 79,872-byte compiler differ from the
+Two temporary copies of the same 80,896-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
 16 bytes beyond the static bound. This compiler needs 38 frames
 including the image, launch record, stack and leaf table. An 8 KiB request

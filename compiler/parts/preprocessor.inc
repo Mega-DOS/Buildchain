@@ -44,8 +44,29 @@ static unsigned find_macro(unsigned at, unsigned end) {
     return 0;
 }
 
+static void directive_space(void) {
+    bool more = true;
+    while (more && !error) {
+        while (peek() == ' ' || peek() == 9) { pos += 1; }
+        more = false;
+        if (peek() == '/' && pos + 1 < limit && workspace[pos+1] == '*') {
+            unsigned at = pos;
+            pos += 2;
+            while (pos + 1 < limit &&
+                   !(peek() == '*' && workspace[pos+1] == '/') &&
+                   peek() != 10 && peek() != 13) { pos += 1; }
+            if (pos + 1 >= limit || peek() == 10 || peek() == 13)
+                fail(at, "unterminated directive comment");
+            else {
+                pos += 2;
+                more = true;
+            }
+        }
+    }
+}
+
 static void directive_name(void) {
-    while (peek() == ' ' || peek() == 9) { pos += 1; }
+    directive_space();
     unsigned at = pos;
     if (letter(peek())) {
         pos += 1;
@@ -57,7 +78,8 @@ static void directive_name(void) {
 }
 
 static void directive_end(void) {
-    while (peek() == ' ' || peek() == 9) { pos += 1; }
+    directive_space();
+    if (error) return;
     if (peek() == '/' && pos + 1 < limit && workspace[pos+1] == '/') {
         while (pos < limit && peek() != 10 && peek() != 13) { pos += 1; }
     }
@@ -142,6 +164,17 @@ static void directive(void) {
         while (peek() == ' ' || peek() == 9) { pos += 1; }
         unsigned replacement = pos;
         while (pos < limit && peek() != 10 && peek() != 13) { pos += 1; }
+        unsigned replacement_end = pos;
+        unsigned source_end = limit;
+        unsigned source_head = line_head;
+        pos = replacement;
+        limit = replacement_end;
+        raw_next();
+        while (token != END && !error) { raw_next(); }
+        pos = replacement_end;
+        limit = source_end;
+        line_head = source_head;
+        if (error) return;
         unsigned found = find_macro(at, end);
         unsigned index = 0;
         if (found) {
@@ -158,13 +191,14 @@ static void directive(void) {
         preprocessor_set(index, at);
         preprocessor_set(64+index, end);
         preprocessor_set(128+index, replacement);
-        preprocessor_set(192+index, pos);
+        preprocessor_set(192+index, replacement_end);
         preprocessor_set(256+index, true);
         return;
     }
 
     if (word("include")) {
-        while (peek() == ' ' || peek() == 9) { pos += 1; }
+        directive_space();
+        if (error) return;
         unsigned close = peek() == '<' ? '>' : '"';
         if (peek() != '<' && peek() != '"') {
             fail(pos, "expected header name");

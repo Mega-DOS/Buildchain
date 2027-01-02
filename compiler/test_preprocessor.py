@@ -165,6 +165,49 @@ class PreprocessorChecks(unittest.TestCase):
                 self.assertEqual(result.stdout, b"")
                 self.assertEqual(result.stderr, str(path).encode() + b":1 - " + reason + b"\r\n")
 
+    def test_unused_invalid_replacement_rejects_counted_source_and_retry(self):
+        compiler = self.compile_cc()
+        framing = b"\x1eH\nunused.h\n\x1e"
+        invalid = (
+            (b"#define VALUE /* unterminated\n", b"byte 14 - unterminated comment\r\n"),
+            (b"#define VALUE 1++2\n", b"byte 15 - unsupported operator\r\n"),
+        )
+        for definition, diagnostic in invalid:
+            with self.subTest(definition=definition):
+                source = (definition +
+                          b"long program_main(void) { return 41; }\n" + framing)
+                refused = subprocess.run(
+                    [compiler, "32768", "4096"], input=source,
+                    capture_output=True, timeout=10)
+                self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
+                                 (1, b"", diagnostic))
+
+        corrected = (b"#define VALUE 42 /* closed */\n"
+                     b"long program_main(void) { return VALUE; }\n" + framing)
+        retried = subprocess.run(
+            [compiler, "32768", "4096"], input=corrected,
+            capture_output=True, timeout=10)
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+        self.assertIn(b" movq $42, %rax\n", retried.stdout)
+
+    def test_directive_block_comments_are_trivia(self):
+        source = self.source(
+            "comments.c",
+            b"# /* comment */ define FLAG 1\n"
+            b"#ifdef FLAG /* comment */\n"
+            b"#undef FLAG /* comment */\n"
+            b"#ifndef FLAG /* comment */\n"
+            b"# /* comment */ define VALUE 42 /* comment */\n"
+            b"#else /* comment */\n"
+            b"#define VALUE 99\n"
+            b"#endif /* comment */\n"
+            b"#endif /* comment */\n"
+            b"long program_main(void) { return VALUE; }\n")
+        output = self.work / "comments"
+        built = self.build(source, output)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.answer(output), b"000000000000002a\n")
+
 
 if __name__ == "__main__":
     unittest.main()

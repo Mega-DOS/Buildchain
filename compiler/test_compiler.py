@@ -65,6 +65,21 @@ class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
         self.image(assembly)
         self.assertIn(b"movq $29, %rax", assembly)
 
+    def test_preprocessor_counted_failure_and_same_process_retry(self):
+        framing = b"\x1eH\nunused.h\n\x1e"
+        good = (b"# /* comment */ define VALUE 42 /* closed */\n"
+                b"long program_main(void) { return VALUE; }\n" + framing)
+        bad = (b"#define VALUE /* unterminated\n"
+               b"long program_main(void) { return 41; }\n" + framing)
+        assembly, log = self.invoke("bootstrap", good, 32768)
+        result = subprocess.run(
+            [self.work / "check-ir", "32768,4096", bad,
+             "32768,4096", good], capture_output=True, timeout=10, check=True)
+        self.assertEqual(result.stdout, assembly)
+        self.assertEqual(
+            result.stderr,
+            b"byte 14 - unterminated comment\r\nexit 1\n" + log + b"exit 0\n")
+
     def test_fixed_frame_stack_limit(self):
         fit, over = fixed_pair(16352), fixed_pair(16368)
         self.assertEqual(fixed_bound(fit, 16384), 16384)
