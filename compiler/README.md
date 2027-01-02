@@ -243,8 +243,94 @@ diagnostic.
 This qualification covers the AMD64 Linux hosted subset. General declarators,
 wide and floating-point types, and wider preprocessing support remain open
 along with the [other implementation gaps](#implementation-gaps).
-[Buildchain #43](https://github.com/Mega-DOS/Buildchain/issues/43) tracks
-the next self-build on Mega-DOS.
+[Buildchain #43](https://github.com/Mega-DOS/Buildchain/issues/43) provides
+the cross-built Mega-DOS compiler seed described next.
+
+### Cross-build the full compiler for Mega-DOS
+
+The guest seed is a separate PE program; it never relabels or imports the
+Linux ELF image. `guest_seed.py` first admits a published generation-3 Linux
+`rebuild.py` report. The report must prove that its input and output CC hashes
+are the same, its guarded-header qualification and retry passed, and its
+31-file `rebuild-sources.txt` closure is byte-identical to the current clean
+checkout. The guest closure keeps those common compiler modules in the same
+order and replaces only `selfhost.c` with `guest.c` and `host_limits.h` with
+`guest_limits.h`.
+
+The `CC_FULL_GUEST` adapter reserves 1 MiB of workspace, 768 KiB of assembly,
+64 KiB of diagnostics, 256 function rows, 1,024 node rows, depth 24, 128
+object rows and 8 MiB of static storage. `guest_stream.s` is a distinct target
+adapter: it supplies the six counted-stream bindings (`have_input`,
+`have_output`, `have_log`, `read_byte`, `write_byte`, `write_log_byte`) and a
+256 KiB stack without changing FILTER's shared 16 KiB `stream.s`. The off-box
+link contains exactly Core's checked `start.S`, generated `compiler.obj` and
+`guest_stream.s`; it uses no CRT or default library. `start` calls
+`program_main`, which enters `stream_main`.
+
+Use clean checkouts at these exact revisions:
+
+- Core `72b5b7b2ce191a27493be4907e4fa178615af94f` supplies the image writer,
+  checked start stub, monitor and Q35 observer.
+- A separate Buildchain `9ab82c03c4db6270562156b416c1a30329f31939`
+  supplies the reviewed AS and LD archives. Historical CC is deliberately not
+  uploaded.
+- The Linux generation-3 CC and report come from the same clean Buildchain
+  revision as `guest_seed.py`. Run the two-generation repeat above after the
+  final checkout is clean.
+
+With `linux_cc=$work/generation-3/CC` and `linux_report=$third/report.json`
+from the repeat above, build the PE seed. The command prints the private audit
+directory; keep its `report.json` with the published image.
+
+```sh
+seed=$(make -s compiler-guest CORE=../Core \
+  GUEST_LINUX_CC="$linux_cc" GUEST_LINUX_REPORT="$linux_report" \
+  GUEST_CC=.build/compiler-guest/CC.EXE)
+make test-compiler-guest
+```
+
+The report records the Linux fixed-point report identity, exact source frame,
+Clang/LLD paths, versions, hashes and arguments, Core module identities,
+pre/post adapter hashes, three admitted COFF objects, PE entry/sections/BSS,
+and the 256 KiB reserve and commit. A reference build produced a 119,877-byte
+source frame, 737,171-byte raw assembly, 166,515-byte compiler object and
+142,336-byte PE. Its `.data` section has a 1,180,960-byte virtual extent.
+
+Run the guest observer once per engine. `STAGE0` must name the clean reviewed
+seed checkout; `GUEST_CC_REPORT` is `$seed/report.json`. Each fresh boot starts
+with exactly `GUESTCC`, `AS` and `LD`.
+
+```sh
+make compiler-guest-q35 CORE=../Core STAGE0=../Buildchain-seed \
+  GUEST_CC=.build/compiler-guest/CC.EXE GUEST_CC_REPORT="$seed/report.json" \
+  GUEST_EVIDENCE=../evidence/qemu10 \
+  COMPILER_GUEST_ARGS='--engine-profile qemu10'
+make compiler-guest-q35 CORE=../Core STAGE0=../Buildchain-seed \
+  GUEST_CC=.build/compiler-guest/CC.EXE GUEST_CC_REPORT="$seed/report.json" \
+  GUEST_EVIDENCE=../evidence/qemu11 \
+  COMPILER_GUEST_ARGS='--engine-profile qemu11'
+make compare-compiler-guest \
+  GUEST_QEMU10_REPORT=../evidence/qemu10/compiler-guest-DIR/report.json \
+  GUEST_QEMU11_REPORT=../evidence/qemu11/compiler-guest-DIR/report.json
+```
+
+On box, the new CC compiles the exact `root.c`/`answer.h` include witness from
+the Linux checks. Guest AS and LD assemble and link that untouched legacy
+assembly; changing only `answer.h` changes exit 41 to 42 while the 41 program
+remains runnable. The observer then proves an exact missing-header diagnostic,
+a one-byte-short exact assembly prefix, preservation of both programs and all
+three tools, and a retry whose frame, log, assembly, object and image match the
+first build. Reports split immutable `seed` inputs from `guest_results`, record
+per-command time, peak buffer bytes, compiler reservation frames and final
+frame ownership. One QEMU 10 reference used 290,816 peak buffer bytes, 390
+compiler reservation frames and 14,748 ms.
+
+This updates the native-tools route: the Linux fixed point cross-builds one
+full guest CC; that CC plus pinned guest AS/LD proves an original named-source
+program on Q35. It does not claim on-box compiler reproduction. The full
+compiler's 737 KiB assembly, large object/image buffers and role-aware tool
+path require the capacity work owned by Buildchain #44. Rebuilding AS and LD,
+and removing those two imported seeds, remain separate later steps.
 
 ### Print through the compiler's text helpers
 
@@ -1103,8 +1189,9 @@ modules with byte-identical shared base modules. `full_parts.py` checks the
 116,893-byte identity recorded above. [`cc.c`](cc.c) has one selection seam:
 its ordinary
 build includes `profile_base.h`, while `CC_HOSTED` includes `profile_full.h`
-and the bounded host adapters. `CC_FULL_GUEST` is named but deliberately
-unimplemented for Buildchain #43/#44. The profiles share headers, names,
+and the bounded host adapters. `CC_FULL_GUEST` includes the same full modules
+with the separately bounded Mega-DOS adapter described above. The profiles
+share headers, names,
 integer rules, enumerations, parameter rules and translation ownership; their
 paired IR, storage, control and AMD64 modules obey the contract in
 [`profiles.md`](profiles.md).
@@ -1133,9 +1220,8 @@ The ordinary host entry is [cc.c](cc.c). Its one conditional selects
 manifest order. Compile it directly for routine base inspection. Linux defines
 `CC_HOSTED` and selects the full profile plus explicit capacities. The public
 stream test ([test_source_entry.py](test_source_entry.py)) checks both manifests,
-proves an included edit changes each build, rejects the unimplemented full
-guest seam, and requires byte-identical assembly and diagnostics for a shared
-language corpus.
+proves an included edit changes each build, admits the full guest profile, and
+requires byte-identical assembly and diagnostics for a shared language corpus.
 
 Build and exercise the ordinary entry without joining source parts:
 

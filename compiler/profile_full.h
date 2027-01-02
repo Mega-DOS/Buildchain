@@ -1,5 +1,4 @@
-/* Full compiler composition. Linux supplies the first capacity adapter;
- * CC_FULL_GUEST deliberately remains a named future seam for #43/#44.
+/* Full compiler composition. Linux and Mega-DOS select bounded adapters.
  * Mega-DOS contributors and OpenAI Codex. MIT, see ../LICENSE.
  */
 #ifdef CC_NAMED_SOURCE
@@ -9,17 +8,23 @@
 #endif
 #include "full/preamble.inc"
 #ifdef CC_HOSTED
+#define CC_BOUNDED_PROFILE
 #include "host_limits.h"
 #include "host_state.h"
 #else
 #ifdef CC_FULL_GUEST
-#error full guest capacity adapter is not implemented; see Buildchain #43 and #44
+#define CC_BOUNDED_PROFILE
+#include "guest_limits.h"
+/* Reuse the large state owner without enabling hosted-only entry modes. */
+#define CC_HOSTED
+#include "host_state.h"
+#undef CC_HOSTED
 #else
 #error full profile requires an explicit hosted or guest capacity adapter
 #endif
 #endif
 #include "full/streamhead.inc"
-#ifdef CC_HOSTED
+#ifdef CC_BOUNDED_PROFILE
 #include "host_put.h"
 #endif
 #include "full/streams.inc"
@@ -40,7 +45,7 @@ static void location(void) { named_location(bad); }
 #include "full/names.inc"
 #include "parts/integers.inc"
 #include "full/nodes.inc"
-#ifdef CC_HOSTED
+#ifdef CC_BOUNDED_PROFILE
 #include "host_recordstate.h"
 #endif
 #include "full/records.inc"
@@ -58,3 +63,4 @@ static void location(void) { named_location(bad); }
 #ifdef CC_NAMED_SOURCE
 #undef write_log_byte
 #endif
+#undef CC_BOUNDED_PROFILE

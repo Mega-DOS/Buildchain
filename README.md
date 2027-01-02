@@ -18,6 +18,7 @@ from the original sources and run independently checked programs.
 | Start here | What you can check |
 | --- | --- |
 | [Inspect the new C23 compiler and build it on Q35](compiler/README.md) | Compile its ordinary host entry, then remove Stage 0 CC and run 83 programs with the new compiler, AS and LD. |
+| [Cross-build the full compiler for Mega-DOS](compiler/README.md#cross-build-the-full-compiler-for-mega-dos) | Bind a clean Linux fixed point to a separate PE seed, then use it with pinned guest AS/LD on QEMU 10 and 11. |
 | [Rebuild the Stage 0 tools on three fresh boots](https://github.com/Mega-DOS/Core/blob/eb324e30039bfddfb7d7194b389435084feb5703/docs/test/toolchain.md) | Compare two generations of replacements and check their answers independently. |
 | [Print TinyCC assembly on the host](experiments/ld-trial/README.md#reproduce-on-arm64-macos) | Inspect the call to a function from LD without booting a guest. |
 | [Compare both compilers on Q35](https://github.com/Mega-DOS/Core/blob/main/docs/test/ld-trial.md#run-the-trial) | Run both programs and compare their 64-bit results with Clang. |

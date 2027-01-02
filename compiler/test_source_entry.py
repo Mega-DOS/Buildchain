@@ -62,14 +62,13 @@ class SourceEntry(unittest.TestCase):
                     self.assertIn(b".role changed", changed)
                     part.write_bytes(saved)
 
-    def test_base_and_full_manifests_and_future_guest_seam(self):
+    def test_base_and_full_manifests_and_guest_profile(self):
         self.assertEqual(len(source_parts.source()), source_parts.SIZE)
         self.assertEqual(len(full_parts.source()), full_parts.SIZE)
-        refused = subprocess.run([
+        guest = subprocess.run([
             os.environ.get("CLANG", "clang"), "-std=c23", "-DCC_FULL_GUEST",
             "-fsyntax-only", HERE / "cc.c"], capture_output=True)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn(b"full guest capacity adapter is not implemented", refused.stderr)
+        self.assertEqual(guest.returncode, 0, guest.stderr)
 
     def test_base_and_full_profiles_match_on_the_shared_language_corpus(self):
         compiler = os.environ.get("CLANG", "clang")

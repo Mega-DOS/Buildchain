@@ -2,7 +2,7 @@
 
 *Co-authored by Mega-DOS contributors and OpenAI Codex.*
 
-Status: accepted for Buildchain #38.
+Status: accepted for Buildchain #38 and extended for Buildchain #43.
 
 Buildchain #39 extends only the full profile with the production expression
 fixture, typed address IR and translation-final static-linkage check. It does
@@ -17,7 +17,7 @@ storage and lowerings to that same composition measured 541,085 live bytes.
 The native predecessor already reserves the rest of its 768 KiB bound for its
 stack, so raising the arena is not a valid implementation of #38.
 
-Linux needs the full language now; a full guest compiler is later work. A
+Linux and the cross-built Mega-DOS compiler need the same full language. A
 scanner-only fork would make the evidence unrepresentative of production CC.
 
 ## Decision
@@ -30,9 +30,13 @@ Keep two explicit ordered compositions behind one selection in [`cc.c`](cc.c):
   says `shared` or `full`; `full_parts.py` verifies its bytes and digest.
 - `profile_base.h` selects the base modules. `profile_full.h` selects the full
   modules and a capacity adapter. Linux defines `CC_HOSTED`.
-- `CC_FULL_GUEST` is a named, rejected seam until Buildchain #43/#44 supply a
-  separately reviewed capacity adapter. Buildchain #41 builds the
-  [hosted compiler from its full source](README.md#build-the-compiler-on-amd64-linux).
+- `CC_FULL_GUEST` selects the separately reviewed `guest_limits.h` adapter:
+  1 MiB workspace, 768 KiB assembly, 64 KiB diagnostics, 256 functions,
+  1,024 nodes, depth 24, 128 objects and 8 MiB static storage. It reuses the
+  full modules and bounded state/output owners; it does not select hosted entry
+  behavior. Buildchain #43 cross-builds that profile from the exact Linux
+  fixed-point closure. Buildchain #44 owns the larger on-box AS/LD and buffer
+  capacities needed to reproduce the compiler itself in the guest.
 
 The profiles share the byte-identical integer rules. The full profile owns
 the file and header model, preprocessing, name and signature tables,
@@ -101,6 +105,6 @@ Its integration must port the full profile's physical LF, CRLF and lone-CR
 `line_head` update and both scanner/preprocessor regressions; the byte-pinned
 base profile intentionally does not carry that change.
 
-The future full guest work must implement the named adapter seam; it must not
-replace `parts/order`, silently select full behavior for Stage 0, or create a
-third scanner/parser/emitter fork.
+Future guest work must retain this adapter boundary; it must not replace
+`parts/order`, silently select full behavior for Stage 0, or create a third
+scanner/parser/emitter fork.
