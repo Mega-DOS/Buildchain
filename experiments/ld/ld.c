@@ -142,8 +142,8 @@ static const char *layout(unsigned count, uint64_t stack) {
 
     output = align(TABLE + count*40, 512);
     write_le(OPT+60, output, 4);
-    // Even with the prefix, page rounding and a full .bss, the header and
-    // four bounded payloads occupy at most 227 pages at this fixed base.
+    // LIMIT, BSS_LIMIT and the four-section bound cap this fixed-base image;
+    // each checked addition below keeps the selected profile in 32-bit RVAs.
     unsigned rva = TEXT, data_bytes = 0;
     for (unsigned i = 1; i <= count; ++i) {
         struct section *s = by_index[i];

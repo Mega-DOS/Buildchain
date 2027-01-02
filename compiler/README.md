@@ -359,6 +359,73 @@ raw compiler and `guest_stream.s` separately, frames them as `MDL0`, links the
 result and validates the PE. A PE produced for the Mega-DOS launch ABI is not
 executed as a Linux host program; the Q35 generation observer owns execution.
 
+### Rebuild the compiler after removing the imported guest seed
+
+[Buildchain #44](https://github.com/Mega-DOS/Buildchain/issues/44) performs
+both compiler generations inside one fresh Mega-DOS boot. The only imported
+programs are the published #43 compiler (`ICC`) and the separately named
+compiler-capacity `AS` and `LD` support images above. The host constructs the
+counted stream from the 31 original regular files, transports it and
+`guest_stream.s`, and exports products for comparison. It does not
+preprocess, translate, assemble or link either generation.
+
+Generation 1 runs `ICC` over the 119,877-byte counted source, runs guest AS
+over the compiler assembly and the stream adapter separately, asks Core to
+collect those two guest objects into one `MDL0` buffer, and runs guest LD to
+produce `CC1`. The observer then drops `ICC` and every intermediate and proves
+that `run ICC` is refused. Generation 2 re-uploads only the original source
+frame and verbatim adapter, runs the exact `CC1` image as the translator, and
+produces `CC2` through the same on-box AS/collection/LD path. Its upload ledger
+rejects any generated assembly, object, collection or image. The source,
+diagnostics, assembly, both objects, AS logs, collection, LD log and `CC1`/
+`CC2` images must match byte for byte.
+
+Use clean Buildchain and Core checkouts. Core
+`14da20c41bb1b47956a0c1d4fa9ae3805dbd0f9b` supplies the 256 KiB collector;
+the imported compiler/report remain bound to Buildchain `438165f` and Core
+`72b5b7b`. Rebuild the support manifests after the Buildchain checkout is
+clean, because each manifest records that exact revision. `MD_CORE` selects
+the separate archived image writer at
+`ac82d547e7a8ab3bd1ab0c38ef29e6761cb0c3ab`; `CORE` selects the current
+`14da20c` monitor and observer checkout. They are deliberately not the same.
+
+```sh
+make compiler-tools MD_CORE=../Core-cc65
+make test-compiler-guest-repeat CORE=../Core
+
+make compiler-guest-repeat-q35 CORE=../Core \
+  GUEST_REPEAT_CC=path/to/43/CC.EXE \
+  GUEST_REPEAT_CC_REPORT=path/to/43/report.json \
+  GUEST_REPEAT_EVIDENCE=../evidence/qemu10 \
+  COMPILER_GUEST_REPEAT_ARGS='--engine-profile qemu10'
+make compiler-guest-repeat-q35 CORE=../Core \
+  GUEST_REPEAT_CC=path/to/43/CC.EXE \
+  GUEST_REPEAT_CC_REPORT=path/to/43/report.json \
+  GUEST_REPEAT_EVIDENCE=../evidence/qemu11 \
+  COMPILER_GUEST_REPEAT_ARGS='--engine-profile qemu11'
+make compare-compiler-guest-repeat \
+  GUEST_REPEAT_QEMU10_REPORT=../evidence/qemu10/compiler-repeat-DIR/report.json \
+  GUEST_REPEAT_QEMU11_REPORT=../evidence/qemu11/compiler-repeat-DIR/report.json
+```
+
+After the fixed point, `CC2`, AS and LD build an independent guarded-header
+program returning 37. Changing only the included header makes a retained
+second program return 38 while the first still returns 37. A one-byte-short
+compiler destination preserves the exact assembly prefix, reports `output
+full`, leaves all tools and programs unchanged, and a clean retry reproduces
+the complete 38 frame, log, assembly, object and image. The final inventory is
+empty and frame ownership returns to its initial state.
+
+Each report distinguishes the CC self-compile from its support: AS and LD are
+identified Stage-0/Clang/LLD cross-builds and are not reproduced here. It
+records exact tool origins, source offsets and hashes, upload allowlist,
+per-stage products/times, peak buffer bytes and slots, reservation frames,
+PE sections and 256 KiB compiler stack. The static stack check recognizes
+only the three source-bounded recursive components and conservatively charges
+all member frames for 24 expression/lowering levels and independent 16-level
+scope/control guards. This is not an all-Stage-0 rebuild, Stage 1 acceptance,
+or complete C23 coverage.
+
 ### Print through the compiler's text helpers
 
 The Linux test extracts `text`, `emit` and `report` unchanged from

@@ -73,7 +73,7 @@ compiler-host:
 test-compiler-entry: compiler-host
 	$(PYTHON) -B compiler/test_source_entry.py
 
-test-compiler: test-compiler-entry test-compiler-guest test-compiler-tools
+test-compiler: test-compiler-entry test-compiler-guest test-compiler-tools test-compiler-guest-repeat
 	$(PYTHON) -B compiler/test_source_parts.py
 	$(PYTHON) -B compiler/test_compiler.py
 
@@ -126,6 +126,29 @@ compiler-guest-q35:
 
 compare-compiler-guest:
 	$(PYTHON) -B compiler/compare_guest.py "$(GUEST_QEMU10_REPORT)" "$(GUEST_QEMU11_REPORT)"
+
+GUEST_REPEAT_CC ?= $(GUEST_CC)
+GUEST_REPEAT_CC_REPORT ?= $(GUEST_CC_REPORT)
+COMPILER_AS ?= .build/compiler-as/COMPILER-AS.EXE
+COMPILER_AS_MANIFEST ?= .build/compiler-as/manifest.json
+COMPILER_LD ?= .build/compiler-ld/COMPILER-LD.EXE
+COMPILER_LD_MANIFEST ?= .build/compiler-ld/manifest.json
+GUEST_REPEAT_EVIDENCE ?= .build/compiler-repeat-evidence
+
+.PHONY: test-compiler-guest-repeat compiler-guest-repeat-q35 compare-compiler-guest-repeat
+test-compiler-guest-repeat:
+	PYTHONPATH="$(abspath $(CORE))" $(PYTHON) -B compiler/test_guest_repeat.py
+
+compiler-guest-repeat-q35: compiler-tools
+	PYTHONPATH="$(abspath $(CORE))" $(PYTHON) -Bu compiler/guest_repeat.py \
+		--compiler "$(GUEST_REPEAT_CC)" --compiler-report "$(GUEST_REPEAT_CC_REPORT)" \
+		--assembler "$(COMPILER_AS)" --assembler-manifest "$(COMPILER_AS_MANIFEST)" \
+		--linker "$(COMPILER_LD)" --linker-manifest "$(COMPILER_LD_MANIFEST)" \
+		--evidence-root "$(GUEST_REPEAT_EVIDENCE)" $(COMPILER_GUEST_REPEAT_ARGS)
+
+compare-compiler-guest-repeat:
+	$(PYTHON) -B compiler/compare_guest_repeat.py \
+		"$(GUEST_REPEAT_QEMU10_REPORT)" "$(GUEST_REPEAT_QEMU11_REPORT)"
 
 .PHONY: compiler-tools compiler-assembler compiler-linker test-compiler-tools
 compiler-tools: compiler-assembler compiler-linker
