@@ -28,9 +28,9 @@ HOST_NODES = 128
 HOST_DEPTH = 24
 HOST_WORKSPACE = 1048576
 HOST_WORKSPACE_LIMIT = 16777216
-CFLAGS = ("-std=c23", "-Wall", "-Wextra", "-Werror", "-O2")
-INCLUDE_PATH_VARIABLES = ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
-                          "OBJC_INCLUDE_PATH")
+CFLAGS = ("--no-default-config", "-std=c23", "-Wall", "-Wextra", "-Werror", "-O2")
+COMPILER_ENVIRONMENT_VARIABLES = ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
+                                  "OBJC_INCLUDE_PATH", "CCC_OVERRIDE_OPTIONS")
 
 
 def identity(data):
@@ -142,7 +142,7 @@ def compiler_sources(evidence, clang, flags, source, environment):
     except ValueError as exc:
         raise ValueError("compiler source is outside its directory") from exc
     dependencies = evidence.command("identify compiler sources",
-                                    [clang, *flags, "-MM", entry],
+                                    [clang, *flags, "-M", entry],
                                     "compiler.sources", "compiler.sources.log",
                                     cwd=directory, environment=environment)
     rule = dependencies.replace(b"\\\n", b" ")
@@ -176,7 +176,7 @@ def compiler_sources(evidence, clang, flags, source, environment):
 def compiler_environment():
     """Keep repository includes independent of ambient compiler search paths."""
     environment = os.environ.copy()
-    for variable in INCLUDE_PATH_VARIABLES:
+    for variable in COMPILER_ENVIRONMENT_VARIABLES:
         environment.pop(variable, None)
     return environment
 
@@ -205,7 +205,7 @@ def build(args, evidence):
     cc_source = HERE / "cc.c"
     runtime_source = HERE / "linux_runtime.c"
     environment = compiler_environment()
-    evidence.report["compiler_environment"] = {"unset": list(INCLUDE_PATH_VARIABLES)}
+    evidence.report["compiler_environment"] = {"unset": list(COMPILER_ENVIRONMENT_VARIABLES)}
     evidence.report["compiler_limits"] = {
         "workspace_bytes": args.workspace_limit,
         "assembly_bytes": HOST_ASSEMBLY_LIMIT,
@@ -272,8 +272,9 @@ def build(args, evidence):
     evidence.command("runtime", [clang, *CFLAGS, *runtime_flags, "-c", runtime_source, "-o", runtime],
                      "runtime.out", "runtime.log", environment=environment)
     image = work / "image"
-    evidence.command("link", [clang, f"--ld-path={linker}", "-v", "-no-pie", "-Wl,-z,noexecstack",
-                              "-o", image, program, runtime], "link.out", "link.log")
+    evidence.command("link", [clang, "--no-default-config", f"--ld-path={linker}", "-v",
+                              "-no-pie", "-Wl,-z,noexecstack", "-o", image, program, runtime],
+                     "link.out", "link.log", environment=environment)
     return image
 
 

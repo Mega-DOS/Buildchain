@@ -116,6 +116,7 @@ class LinuxChecks(unittest.TestCase):
         hostile = os.environ.copy()
         for variable in ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH"):
             hostile[variable] = str(fallback.parent.parent)
+        hostile["CCC_OVERRIDE_OPTIONS"] = f"+-isystem +{fallback.parent.parent}"
 
         refused = build(hostile)
         self.assertNotEqual(refused.returncode, 0)
@@ -133,12 +134,22 @@ class LinuxChecks(unittest.TestCase):
         report = json.loads((evidence / "report.json").read_text())
         self.assertEqual(report["compiler_environment"]["unset"],
                          ["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
-                          "OBJC_INCLUDE_PATH"])
+                          "OBJC_INCLUDE_PATH", "CCC_OVERRIDE_OPTIONS"])
         support = {Path(path) for path in report["support_sources"]}
         self.assertIn((compiler / "cc.c").resolve(), support)
+        self.assertEqual(len(support), 28)
         dependencies = (evidence / "compiler.sources").read_bytes()
         self.assertIn(b"cc.o: cc.c", dependencies)
         self.assertNotIn(str(checkout).encode(), dependencies)
+        names = dependencies.replace(b"\\\n", b" ").partition(b":")[2].split()
+        self.assertEqual(len(names), 26)
+        discovery = next(stage for stage in report["stages"]
+                         if stage["stage"] == "identify compiler sources")
+        self.assertIn("-M", discovery["argv"])
+        self.assertNotIn("-MM", discovery["argv"])
+        for stage_name in ("identify compiler sources", "bootstrap", "runtime"):
+            stage = next(row for row in report["stages"] if row["stage"] == stage_name)
+            self.assertIn("--no-default-config", stage["argv"])
 
     def test_link_separately_translated_caller_and_edited_helper(self):
         role = b"#pragma megados role program\n"
