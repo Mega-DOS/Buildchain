@@ -758,9 +758,13 @@ CLANG=/path/to/clang make compiler-host test-compiler-entry
 ```
 
 `compiler-host` uses `CLANG` (default `clang`) with C23, warnings as errors
-and optimization enabled. Each part edit is included by the next direct
-build. The focused test builds from a private copy and confirms the changed
-output.
+and optimization enabled. It disables default Clang configuration and removes
+`CCC_OVERRIDE_OPTIONS` plus the C-family include-search variables from the
+child environment. The Stage 0 preparation and Linux bootstrap/runtime use
+the same isolation while retaining the explicitly selected `CLANG`. Each part
+edit is included by the next direct build. The focused test builds from a
+private copy and confirms the changed output and rejects an ambient replacement
+for a missing checked-out part.
 
 Pass `--source` after the two stream capacities to have CC open a named
 file. A quoted header searches the directory of the path selected for
@@ -791,13 +795,14 @@ Run `make test-compiler MD_CORE=../Core-cc65` for the full bridge and
 migration qualification. Run `make compiler-stage0-source` to inspect
 `.build/compiler/stage0.c`. The narrowly scoped
 [compatibility preparation](stage0_source.py) invokes
-`CLANG -std=c23 -E -P -nostdinc` on `cc.c`; Python does not select, order or
-join compiler parts. It retains the explicit `CLANG` selection but removes
-ambient C-family include-search variables, so only the checked-out literal
-include tree can satisfy a part. It writes a temporary file, reads it back and
-replaces the previous output only on success. [Fault tests](test_stage0_source.py)
-cover a missing or rejected include, hostile ambient include paths, included
-edits, failed writes and retry.
+`CLANG --no-default-config -std=c23 -E -P -nostdinc` on `cc.c`; Python does not
+select, order or join compiler parts. It retains the explicit `CLANG` selection
+but removes the Clang argument override and ambient C-family include-search
+variables, so only the checked-out literal include tree can satisfy a part. It
+writes a temporary file, reads it back and replaces the previous output only
+on success. [Fault tests](test_stage0_source.py) cover a missing or rejected
+include, hostile ambient include paths and overrides, included edits, failed
+writes and retry.
 The Stage 0 host test independently feeds the retired byte-join input to the
 reviewed seed and requires byte-identical assembly. Ordinary Linux builds
 never save or reread this preprocessed text.

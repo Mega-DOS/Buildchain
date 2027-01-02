@@ -75,8 +75,15 @@ class Stage0Source(unittest.TestCase):
         fallback.mkdir(parents=True)
         (fallback / part.name).write_bytes(part.read_bytes())
         part.rename(missing)
-        for variable in ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH"):
-            with self.subTest(variable=variable), patch.dict(os.environ, {variable: str(fallback.parent)}):
+        hostile = {
+            "CPATH": str(fallback.parent),
+            "C_INCLUDE_PATH": str(fallback.parent),
+            "CPLUS_INCLUDE_PATH": str(fallback.parent),
+            "OBJC_INCLUDE_PATH": str(fallback.parent),
+            "CCC_OVERRIDE_OPTIONS": f"+-I{fallback.parent}",
+        }
+        for variable, value in hostile.items():
+            with self.subTest(variable=variable), patch.dict(os.environ, {variable: value}):
                 self.refused("Cannot preprocess compiler entry")
         missing.rename(part)
         self.retry()

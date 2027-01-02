@@ -5,6 +5,7 @@ Mega-DOS contributors and OpenAI Codex. MIT, see ../LICENSE.
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -25,9 +26,10 @@ class LinuxChecks(unittest.TestCase):
         self.work = Path(workspace.name)
         self.exe = self.work / "program"
 
-    def build(self, *sources, options=(), output=None, cwd=None):
+    def build(self, *sources, options=(), output=None, cwd=None, environment=None):
         return subprocess.run([sys.executable, "-B", HERE / "linux.py", "-o", output or self.exe,
-                               *options, *sources], capture_output=True, timeout=60, cwd=cwd)
+                               *options, *sources], capture_output=True, timeout=60, cwd=cwd,
+                              env=environment)
 
     def run_program(self, data=b"", output=subprocess.PIPE, input_stream=None,
                     diagnostics=subprocess.PIPE):
@@ -46,7 +48,8 @@ class LinuxChecks(unittest.TestCase):
 
     def compile_cc(self):
         compiler = self.work / "CC"
-        subprocess.run(host.command(os.environ.get("CLANG", "clang"), compiler), check=True)
+        subprocess.run(host.command(os.environ.get("CLANG", "clang"), compiler), check=True,
+                       env=host.clang_environment())
         return compiler
 
     def test_cached_header_uses_each_include_spelling_for_quoted_children(self):
@@ -452,6 +455,65 @@ class LinuxChecks(unittest.TestCase):
                 self.assertEqual(refused.stderr, expected)
         self.assertEqual(snapshot.read_bytes(), b"keep")
 
+    def test_driver_reports_unresolved_sources_after_preserving_saved_output(self):
+        saved_source = self.source("saved.c", b"long program_main(void) { return 41; }\n")
+        built = self.build(saved_source)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        saved = self.exe.read_bytes()
+
+        missing = self.work / "missing.c"
+        dangling = self.work / "dangling.c"
+        dangling.symlink_to(self.work / "absent-target.c")
+        ordinary = self.source("ordinary", b"not a directory")
+        enotdir = ordinary / "child.c"
+        for source in (missing, dangling, enotdir):
+            with self.subTest(source=source):
+                refused = self.build(source)
+                self.assertNotEqual(refused.returncode, 0)
+                evidence = Path(refused.stdout.decode().strip())
+                expected = f"{source}:1 - missing source\r\n".encode()
+                self.assertEqual((evidence / "0.cc.log").read_bytes(), expected)
+                self.assertIn(expected, refused.stderr)
+                self.assertEqual(self.exe.read_bytes(), saved)
+                self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
+
+        missing.write_bytes(b"long program_main(void) { return 42; }\n")
+        retried = self.build(missing)
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"000000000000002a\n"))
+
+    def test_linux_bootstrap_cannot_take_a_missing_part_from_the_environment(self):
+        private_root = self.work / "private"
+        compiler_root = shutil.copytree(HERE, private_root / "compiler", ignore=lambda _path, names: {
+            name for name in names if name in {"__pycache__", ".build"}
+        })
+        support = private_root / "experiments" / "ld"
+        support.mkdir(parents=True)
+        shutil.copy2(HERE.parent / "experiments" / "ld" / "bootstrap_host.c", support)
+        part = compiler_root / "parts" / "tokens.inc"
+        missing = part.with_suffix(".missing")
+        fallback = private_root / "outside" / "parts"
+        fallback.mkdir(parents=True)
+        (fallback / part.name).write_bytes(part.read_bytes())
+        part.rename(missing)
+        source = self.source("root.c", b"long program_main(void) { return 42; }\n")
+        output = self.work / "private-program"
+        environment = os.environ.copy()
+        environment["CPATH"] = str(fallback.parent)
+        refused = subprocess.run(
+            [sys.executable, "-B", compiler_root / "linux.py", "-o", output, source],
+            capture_output=True, timeout=60, env=environment)
+        self.assertNotEqual(refused.returncode, 0)
+        evidence = Path(refused.stdout.decode().strip())
+        self.assertIn(b"tokens.inc", (evidence / "bootstrap.log").read_bytes())
+        self.assertFalse(output.exists())
+
+        missing.rename(part)
+        retried = subprocess.run(
+            [sys.executable, "-B", compiler_root / "linux.py", "-o", output, source],
+            capture_output=True, timeout=60)
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+
     def test_link_separately_translated_caller_and_edited_helper(self):
         role = b"#pragma megados role program\n"
         caller = self.source("caller.c", role + b"long helper(long);\n"
@@ -699,6 +761,8 @@ class LinuxChecks(unittest.TestCase):
                              {"bytes": len(contents), "sha256": hashlib.sha256(contents).hexdigest()})
         self.assertEqual(set(report["tools"]), {"clang", "as", "ld", "objcopy"})
         stages = {stage["stage"]: stage for stage in report["stages"]}
+        for stage in ("bootstrap", "runtime", "link"):
+            self.assertEqual(stages[stage]["argv"][1], host.NO_DEFAULT_CONFIG)
         self.assertEqual(stages["translate 0"]["argv"],
                          [str(compiler), "32768", "8192", "--source", str(source),
                           "--snapshot", str(evidence / "0.source"), "--header-evidence",

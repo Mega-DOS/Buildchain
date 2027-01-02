@@ -55,22 +55,23 @@ class Evidence:
         self.report = {"output": str(output), "tools": {}, "support_sources": {},
                        "translations": [], "stages": []}
 
-    def tool(self, key, name, version_prefix):
+    def tool(self, key, name, version_prefix, environment=None):
         path = shutil.which(name)
         if path is None:
             raise ValueError(f"tool not found: {name}")
         path = Path(path).absolute()
         version = self.command(f"identify {key}", [path, "--version"],
-                               f"{key}.version", f"{key}.version.log")
+                               f"{key}.version", f"{key}.version.log", environment)
         if version_prefix not in version.partition(b"\n")[0]:
             raise ValueError(f"expected {version_prefix.decode()} from {path}")
         self.report["tools"][key] = {"path": str(path), "realpath": str(path.resolve()),
                                      "version": version.decode(errors="replace").strip()}
         return path
 
-    def command(self, stage, args, output, diagnostics):
+    def command(self, stage, args, output, diagnostics, environment=None):
         started = perf_counter_ns()
-        result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True)
+        result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True,
+                                env=environment)
         self.report["stages"].append(
             {"stage": stage, "argv": list(map(str, args)), "elapsed_ns": perf_counter_ns() - started,
              "returncode": result.returncode, "stdout": output, "stderr": diagnostics}
@@ -143,7 +144,8 @@ def publish_image(image, destination):
 
 def build(args, evidence):
     work = evidence.work
-    clang = evidence.tool("clang", args.clang, b"clang version")
+    clang_environment = host.clang_environment()
+    clang = evidence.tool("clang", args.clang, b"clang version", clang_environment)
     assembler = evidence.tool("as", "as", b"GNU assembler")
     linker = evidence.tool("ld", "ld", b"GNU ld")
     objcopy = evidence.tool("objcopy", "objcopy", b"GNU objcopy")
@@ -154,7 +156,7 @@ def build(args, evidence):
 
     compiler = work / "CC"
     evidence.command("bootstrap", host.command(clang, compiler),
-                     "bootstrap.out", "bootstrap.log")
+                     "bootstrap.out", "bootstrap.log", clang_environment)
     entry = "stream_main" if args.stream else "program_main"
     entry_prefix = f"function {entry} ".encode()
     entries = []
@@ -195,11 +197,13 @@ def build(args, evidence):
 
     runtime = work / "runtime.o"
     runtime_flags = ("-DCOUNTED_STREAMS",) if args.stream else ()
-    evidence.command("runtime", [clang, *host.CFLAGS, *runtime_flags, "-c", runtime_source, "-o", runtime],
-                     "runtime.out", "runtime.log")
+    evidence.command("runtime", [clang, host.NO_DEFAULT_CONFIG, *host.CFLAGS, *runtime_flags,
+                                  "-c", runtime_source, "-o", runtime],
+                     "runtime.out", "runtime.log", clang_environment)
     image = work / "image"
-    evidence.command("link", [clang, f"--ld-path={linker}", "-v", "-no-pie", "-Wl,-z,noexecstack",
-                              "-o", image, program, runtime], "link.out", "link.log")
+    evidence.command("link", [clang, host.NO_DEFAULT_CONFIG, f"--ld-path={linker}", "-v", "-no-pie",
+                              "-Wl,-z,noexecstack", "-o", image, program, runtime],
+                     "link.out", "link.log", clang_environment)
     return image
 
 
@@ -225,10 +229,12 @@ def main():
         args.output.parent.mkdir(parents=True, exist_ok=True)
         # Resolve symlinks before ".." and keep the final name for publication checks.
         args.output = args.output.parent.resolve(strict=True) / args.output.name
-        if args.output.exists():
-            for source in args.sources:
+        for source in args.sources:
+            try:
                 if args.output.samefile(source):
                     raise ValueError(f"output aliases input source: {source}")
+            except (FileNotFoundError, NotADirectoryError):
+                pass
         work = Path(tempfile.mkdtemp(prefix=f".{args.output.name}.", dir=args.output.parent))
         print(work, flush=True)
         evidence = Evidence(work, args.output)
