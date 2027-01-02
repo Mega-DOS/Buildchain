@@ -9,7 +9,7 @@ import re
 
 DEPTH = 24
 ENTRY = 0x40001000
-EXPRESSION = 0x4000E9EA
+EXPRESSION = 0x4000E9F6
 TEXT_BYTES = 73887
 # The two recursion guards, direct transfers and handwritten stream runtime
 # below are assumptions about these exact CC instructions. Review changes.

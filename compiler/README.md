@@ -1083,7 +1083,7 @@ entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
 The 73,887-byte code section starts at 0x40001000. The first instruction
-of `expression` is at 0x4000E9EA. The splice check uses a 32-byte frame
+of `expression` is at 0x4000E9F6. The splice check uses a 32-byte frame
 and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
 including its return slot and saved RBP. The counted reader and emitter
 check capacity before claiming a workspace byte.

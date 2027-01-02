@@ -5,6 +5,7 @@ See compiler/README.md. Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE
 from hashlib import sha256
 from pathlib import Path
 import re
+from struct import unpack_from
 import subprocess
 import sys
 import unittest
@@ -25,6 +26,44 @@ from compiler_stack import (DEPTH, ENTRY, EXPRESSION, IMAGE, TEXT_BYTES, compile
 import model
 import workspace
 from workspace_host import WorkspaceChecks
+
+
+def coff_symbol(obj, wanted):
+    symbols, count = unpack_from("<II", obj, 8)
+    strings = symbols + count * 18
+    size, = unpack_from("<I", obj, strings)
+    table = obj[strings:strings+size]
+    index = 0
+    while index < count:
+        at = symbols + index * 18
+        name = obj[at:at+8]
+        if name[:4] == b"\0\0\0\0":
+            offset, = unpack_from("<I", name, 4)
+            end = table.index(b"\0", offset)
+            name = table[offset:end]
+        else:
+            name = name.rstrip(b"\0")
+        value, section = unpack_from("<Ih", obj, at+8)
+        if name == wanted:
+            if section != 1:
+                raise ValueError("Expected a text symbol")
+            return value
+        index += 1 + obj[at+17]
+    raise ValueError(f"Missing COFF symbol {wanted!r}")
+
+
+def linked_symbol(obj, image, wanted):
+    pe, = unpack_from("<I", image, 60)
+    optional = pe + 24
+    image_base, = unpack_from("<Q", image, optional+24)
+    entry, = unpack_from("<I", image, optional+16)
+    section = optional + 240
+    raw, = unpack_from("<I", image, section+20)
+    if image[raw] != 0xe8:
+        raise ValueError("Expected the PE entry CALL")
+    displacement, = unpack_from("<i", image, raw+1)
+    runtime_program = image_base + entry + 5 + displacement
+    return runtime_program + coff_symbol(obj, wanted) - coff_symbol(obj, b"program_main")
 
 
 class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
@@ -104,6 +143,16 @@ class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
         self.assertEqual(self.invoke("bootstrap", nested_call(DEPTH+1), 32768, 4096, 1),
                          (b"", b"byte 68 - nesting limit\r\n"))
         self.assertEqual(self.invoke("bootstrap", source, 32768), saved)
+
+    def test_compiler_stack_trace_address_follows_the_linked_entry(self):
+        assembly, _ = self.invoke("cc", self.source.read_bytes(), 448 * 1024)
+        marked = assembly.replace(b"\nexpression:\n",
+                                  b"\n.globl expression\nexpression:\n")
+        self.assertNotEqual(marked, assembly)
+        obj, _ = self.invoke("as", marked, 128 * 1024)
+        original, _ = self.invoke("as", assembly, 128 * 1024)
+        image, _ = self.invoke("ld", original, 96 * 1024)
+        self.assertEqual(linked_symbol(obj, image, b"expression"), EXPRESSION)
 
     def test_compiler_stack_trace_needs_a_complete_user_run(self):
         def sample(pc, sp):
