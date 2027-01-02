@@ -231,6 +231,7 @@ The following measurements use the unpadded 144-file
 | Diagnostics | 4,096 | 1,664 bytes at delivery |
 | Decimal scratch, length, used, logged, error and bad offset | 34 | Ten digit slots, four counters and one pointer |
 | Lexer | 20 | One token, two offsets, magnitude and type. Spelling borrows the input |
+| Token and IR operation codes | 52 | Six token codes and seven IR operation codes, four bytes each |
 | File bounds, line position, row, header and visit counts | 24 | Six 32-bit words |
 | File index and saved cursors | 432 | Main row and eight optional headers, six 64-bit words each |
 | Integer typedefs | 260 | One count plus 16 spelling and type pairs |
