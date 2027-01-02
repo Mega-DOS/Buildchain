@@ -172,6 +172,48 @@ class FullPreprocessChecks(unittest.TestCase):
         self.assertEqual(retried.returncode, 0, retried.stderr.decode())
         self.assertEqual(self.output.read_bytes(), baseline)
 
+    def test_preprocessing_tokens_use_c23_maximal_munch(self):
+        source = self.work / "tokens.c"
+        source.write_bytes(
+            b"typedef int wchar_t;\n"
+            b"typedef unsigned short char16_t;\n"
+            b"typedef unsigned int char32_t;\n"
+            b"typedef unsigned char char8_t;\n"
+            b"wchar_t *wide_string = L\"wide\";\n"
+            b"char16_t *short_string = u\"short\";\n"
+            b"char32_t *long_string = U\"long\";\n"
+            b"char8_t *byte_string = u8\"byte\";\n"
+            b"int characters = L'x' + u'y' + U'z' + u8'q';\n"
+            b"double numbers=.1+1e+2+0x1p-2+1'000;\n"
+            b"long variadic(long first, ...);\n"
+            b"long digraphs<:1:> = <% 0 %>;\n"
+            b"struct point { long x; };\n"
+            b"long punctuation(struct point *p, long *q, long a, long b) {\n"
+            b"  a++; b--; a <<= 1; b >>= 1; a += b; a -= b;\n"
+            b"  a *= b; a /= b; a %= b; a &= b; a ^= b; a |= b;\n"
+            b"  return p->x + (a == b ? a : b) + (a != b) +\n"
+            b"    (a <= b) + (a >= b) + (a && b) + (a || b) +\n"
+            b"    (a << 1) + (b >> 1) + a - -b + a + +b + a / /* gap */ *q;\n"
+            b"}\n")
+        built = self.preprocess(source)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        output = self.output.read_bytes()
+        for token in (b"L\"wide\"", b"u\"short\"", b"U\"long\"", b"u8\"byte\"",
+                      b"L'x'", b"u'y'", b"U'z'", b"u8'q'", b".1", b"1e+2",
+                      b"0x1p-2", b"1'000", b"++", b"--", b"<<=", b">>=",
+                      b"->", b"==", b"!=", b"<=", b">=", b"&&", b"||",
+                      b"<<", b">>", b"...", b"<:", b":>", b"<%", b"%>"):
+            with self.subTest(token=token):
+                self.assertIn(token, output)
+        for boundary in (b"numbers = .1", b"a - - b", b"a + + b", b"a / * q"):
+            with self.subTest(boundary=boundary):
+                self.assertIn(boundary, output)
+        checked = subprocess.run(
+            [os.environ.get("CLANG", "clang"), "--no-default-config", "-std=c23",
+             "-Wall", "-Wextra", "-Werror", "-fsyntax-only", self.output],
+            capture_output=True, timeout=30)
+        self.assertEqual(checked.returncode, 0, checked.stderr.decode())
+
     def test_wide_macro_offsets_expand_on_both_sides_of_65536(self):
         for offset in (65535, 65536):
             with self.subTest(offset=offset):

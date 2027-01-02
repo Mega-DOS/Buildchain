@@ -953,9 +953,13 @@ No target predefined macros are injected, so preprocessing `cc.c` deliberately
 selects its fixed branch; selecting the hosted target branch belongs to the
 future predefined-macro interface. Ordinary compilation uses the same
 `next`, directive and `source_header` path directly and neither creates nor
-rereads a `.i` file. String and character tokens and general preprocessing
-numbers are accepted by this optional consumer without expanding the ordinary
-compiler parser's language.
+rereads a `.i` file. The optional consumer recognizes preprocessing numbers
+starting with a digit or `.` plus a digit, exponent signs and C23 digit
+separators. It keeps `L`, `u`, `U` and `u8` character and string prefixes in
+the same token and applies maximal munch to C punctuators. Safe separators keep
+originally separate operators from merging. These token forms do not expand
+the ordinary compiler parser's language; universal character names and line
+splicing remain unsupported.
 
 Stage 0 and Q35 still need one self-contained source stream. The focused
 entry commands above are for routine host inspection and part-edit checks.

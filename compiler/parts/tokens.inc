@@ -50,6 +50,10 @@ static bool letter(unsigned c) {
 static bool digit(unsigned c) { return c >= '0' && c <= '9'; }
 
 #ifdef CC_HOSTED
+static unsigned preprocessing_peek(unsigned ahead) {
+    return pos + ahead < limit ? workspace[pos+ahead] : 0;
+}
+
 static void preprocessing_number(void) {
     bool exponent = false;
     while (pos < limit) {
@@ -57,6 +61,11 @@ static void preprocessing_number(void) {
         if (letter(c) || digit(c) || c == '.') {
             exponent = c == 'e' || c == 'E' || c == 'p' || c == 'P';
             pos += 1;
+        } else if (c == 39 &&
+                   (letter(preprocessing_peek(1)) || digit(preprocessing_peek(1)))) {
+            unsigned next = preprocessing_peek(1);
+            exponent = next == 'e' || next == 'E' || next == 'p' || next == 'P';
+            pos += 2;
         } else if (exponent && (c == '+' || c == '-')) {
             exponent = false;
             pos += 1;
@@ -64,8 +73,17 @@ static void preprocessing_number(void) {
     }
 }
 
-static void preprocessing_quote(unsigned quote) {
+static bool preprocessing_literal(void) {
+    unsigned prefix = 0;
+    unsigned c = peek();
+    if (c == 'u' && preprocessing_peek(1) == '8' &&
+        (preprocessing_peek(2) == '"' || preprocessing_peek(2) == 39)) prefix = 2;
+    else if ((c == 'L' || c == 'u' || c == 'U') &&
+             (preprocessing_peek(1) == '"' || preprocessing_peek(1) == 39)) prefix = 1;
+    else if (c != '"' && c != 39) return false;
     token = 129;
+    pos += prefix;
+    unsigned quote = peek();
     pos += 1;
     while (pos < limit && peek() != quote && peek() != 10 && peek() != 13) {
         if (peek() == 92 && pos + 1 < limit) pos += 1;
@@ -73,6 +91,35 @@ static void preprocessing_quote(unsigned quote) {
     }
     if (pos == limit || peek() != quote) fail(start, "unterminated literal");
     else pos += 1;
+    return true;
+}
+
+static bool preprocessing_pair(unsigned first, unsigned second) {
+    if (first == '-' && (second == '>' || second == '-' || second == '=')) return true;
+    if (first == '+' && (second == '+' || second == '=')) return true;
+    if ((first == '<' || first == '>') &&
+        (second == first || second == '=' ||
+         (first == '<' && (second == ':' || second == '%')))) return true;
+    if (first == ':' && second == '>') return true;
+    if (first == '%' && (second == '=' || second == '>' || second == ':')) return true;
+    if ((first == '*' || first == '/' || first == '^') && second == '=') return true;
+    if ((first == '&' || first == '|') && (second == first || second == '=')) return true;
+    if ((first == '=' || first == '!') && second == '=') return true;
+    return first == '#' && second == '#';
+}
+
+static void preprocessing_punctuator(void) {
+    unsigned first = preprocessing_peek(0);
+    unsigned second = preprocessing_peek(1);
+    unsigned size = 1;
+    if (first == '%' && second == ':' &&
+        preprocessing_peek(2) == '%' && preprocessing_peek(3) == ':') size = 4;
+    else if ((first == '<' || first == '>') && second == first &&
+             preprocessing_peek(2) == '=') size = 3;
+    else if (first == '.' && second == '.' && preprocessing_peek(2) == '.') size = 3;
+    else if (preprocessing_pair(first, second)) size = 2;
+    pos += size;
+    if (size > 1) token = 129;
 }
 #endif
 
@@ -118,9 +165,13 @@ static void raw_next(void) {
     if (pos == limit) return;
     unsigned c = peek();
 #ifdef CC_HOSTED
-    if (preprocessing_only && (c == '"' || c == 39)) {
-        preprocessing_quote(c);
-    } else
+    if (preprocessing_only && preprocessing_literal()) return;
+    if (preprocessing_only && c == '.' && digit(preprocessing_peek(1))) {
+        token = NUMBER;
+        number = 0;
+        preprocessing_number();
+        return;
+    }
 #endif
     if (letter(c)) {
         token = NAME;
@@ -159,26 +210,16 @@ static void raw_next(void) {
             fail(start, "invalid integer suffix");
     } else if (c >= 33 && c <= 126) {
         token = c;
-        pos += 1;
 #ifdef CC_HOSTED
         if (preprocessing_only) {
-            bool more = true;
-            while (pos < limit && more) {
-                unsigned next = peek();
-                more = next >= 33 && next <= 126 && !letter(next) && !digit(next) &&
-                       next != '"' && next != 39;
-                if (more && next == '/' && pos + 1 < limit &&
-                    (workspace[pos+1] == '/' || workspace[pos+1] == '*')) more = false;
-                if (more) pos += 1;
-            }
-            if (pos - start > 1) token = 129;
+            preprocessing_punctuator();
+            return;
         }
+#endif
+        pos += 1;
         // A distinct token outside the input alphabet. Whitespace
         // between '-' and '>' must never form an arrow.
-        else if (c == '-' && peek() == '>') {
-#else
         if (c == '-' && peek() == '>') {
-#endif
             token = 128;
             pos += 1;
         }
