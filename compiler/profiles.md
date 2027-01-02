@@ -1,5 +1,7 @@
 # Compiler profile decision
 
+*Co-authored by Mega-DOS contributors and OpenAI Codex.*
+
 Status: accepted for Buildchain #38.
 
 ## Context
