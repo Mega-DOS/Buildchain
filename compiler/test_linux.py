@@ -2,6 +2,9 @@
 
 Mega-DOS contributors and OpenAI Codex. MIT, see ../LICENSE.
 """
+import hashlib
+import json
+import os
 import stat
 import subprocess
 import sys
@@ -24,11 +27,11 @@ class LinuxChecks(unittest.TestCase):
         return subprocess.run([sys.executable, "-B", HERE / "linux.py", "-o", self.exe,
                                *options, *sources], capture_output=True, timeout=60)
 
-    def run_program(self, data=b""):
+    def run_program(self, data=b"", output=subprocess.PIPE):
         with tempfile.TemporaryFile() as result:
             fd = result.fileno()
             run = subprocess.run([self.exe, str(fd)], pass_fds=(fd,), input=data,
-                                 capture_output=True, timeout=10)
+                                 stdout=output, stderr=subprocess.PIPE, timeout=10)
             result.seek(0)
             return run.returncode, run.stdout, run.stderr, result.read()
 
@@ -103,6 +106,47 @@ class LinuxChecks(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr.decode())
                 self.assertEqual(self.run_program(data), (0, expected, b"", b"0000000000000000\n"))
                 self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000000\n"))
+
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as closed_pipe:
+            self.assertEqual(self.run_program(data, output=closed_pipe),
+                             (0, None, b"", b"0000000000000002\n"))
+
+    def test_report_identifies_the_translator_and_unedited_assembly(self):
+        source = self.source("ordinary.c", b"#pragma megados role program\n"
+                             b"struct small { unsigned x; };\nstruct wide { long x; };\n"
+                             b"static struct small a;\nstatic struct wide b;\n"
+                             b"long program_main(void) { return 17; }\n")
+        built = self.build(source)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        evidence = Path(built.stdout.decode().strip())
+        report = json.loads((evidence / "report.json").read_text())
+        compiler = evidence / "CC"
+        translated = subprocess.run([compiler, "32768", "4096"], input=source.read_bytes(),
+                                    capture_output=True, timeout=10, check=True)
+        self.assertEqual((evidence / "0.s").read_bytes(), translated.stdout)
+        self.assertEqual((evidence / "0.cc.log").read_bytes(), translated.stderr)
+        self.assertIn(b"source=168 assembly=", translated.stderr)
+        role, instructions = translated.stdout.split(b"\n", 1)
+        self.assertEqual(role, b".role program")
+        adapted = (evidence / "0.elf.s").read_bytes()
+        self.assertEqual(instructions.count(b".bss\n"), 2)
+        self.assertEqual(adapted.count(b".bss\n.balign 8\n"), 1)
+        self.assertEqual(adapted.replace(b".balign 8\n", b""),
+                         instructions + b'.section .note.GNU-stack,"",@progbits\n')
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000011\n"))
+        translation = report["translations"][0]
+        self.assertEqual(translation, {"source": str(source), "input": "0.source", "compiler": "CC"})
+        for label, path in (("CC", compiler), ("0.source", source), ("image", self.exe)):
+            contents = path.read_bytes()
+            self.assertEqual(report["artifacts"][label],
+                             {"bytes": len(contents), "sha256": hashlib.sha256(contents).hexdigest()})
+        self.assertEqual(set(report["tools"]), {"clang", "as", "ld"})
+        stages = {stage["stage"]: stage for stage in report["stages"]}
+        self.assertEqual(stages["translate 0"]["argv"], [str(compiler), "32768", "4096"])
+        self.assertEqual(stages["translate 0"]["returncode"], 0)
+        self.assertGreater(stages["translate 0"]["elapsed_ns"], 0)
 
 
 if __name__ == "__main__":

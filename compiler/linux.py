@@ -3,6 +3,8 @@
 Mega-DOS contributors and OpenAI Codex. MIT, see ../LICENSE.
 """
 import argparse
+import hashlib
+import json
 import os
 import platform
 import shutil
@@ -11,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from time import perf_counter_ns
 
 
 HERE = Path(__file__).resolve().parent
@@ -19,27 +22,55 @@ ASSEMBLY_LIMIT = 32768
 CFLAGS = ("-std=c23", "-Wall", "-Wextra", "-Werror", "-O2")
 
 
-def tool(name):
-    path = shutil.which(name)
-    if path is None:
-        raise ValueError(f"tool not found: {name}")
-    return Path(path).absolute()
+def identity(data):
+    return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
-def command(args, output, diagnostics, source=None):
-    result = subprocess.run(args, input=source, capture_output=True)
-    output.write_bytes(result.stdout)
-    diagnostics.write_bytes(result.stderr)
-    if result.returncode:
-        sys.stderr.buffer.write(result.stderr)
-        raise ValueError(f"{Path(args[0]).name} exited with status {result.returncode}")
-    return result.stdout
+class Evidence:
+    def __init__(self, work, output):
+        self.work = work
+        self.report = {"output": str(output), "tools": {}, "support_sources": {},
+                       "translations": [], "stages": []}
+
+    def tool(self, key, name, version_prefix):
+        path = shutil.which(name)
+        if path is None:
+            raise ValueError(f"tool not found: {name}")
+        path = Path(path).absolute()
+        version = self.command(f"identify {key}", [path, "--version"],
+                               f"{key}.version", f"{key}.version.log")
+        if version_prefix not in version.partition(b"\n")[0]:
+            raise ValueError(f"expected {version_prefix.decode()} from {path}")
+        self.report["tools"][key] = {"path": str(path), "realpath": str(path.resolve()),
+                                     "version": version.decode(errors="replace").strip()}
+        return path
+
+    def command(self, stage, args, output, diagnostics, source=None):
+        started = perf_counter_ns()
+        result = subprocess.run(args, input=source, capture_output=True)
+        self.report["stages"].append(
+            {"stage": stage, "argv": list(map(str, args)), "elapsed_ns": perf_counter_ns() - started,
+             "returncode": result.returncode, "stdout": output, "stderr": diagnostics}
+        )
+        (self.work / output).write_bytes(result.stdout)
+        (self.work / diagnostics).write_bytes(result.stderr)
+        if result.returncode:
+            sys.stderr.buffer.write(result.stderr)
+            raise ValueError(f"{stage}: {Path(args[0]).name} exited with status {result.returncode}")
+        return result.stdout
+
+    def finish(self, error=None):
+        self.report["error"] = error
+        self.report["artifacts"] = {file.name: identity(file.read_bytes())
+                                    for file in sorted(self.work.iterdir()) if file.is_file()}
+        (self.work / "report.json").write_text(json.dumps(self.report, indent=2) + "\n",
+                                               encoding="utf-8")
 
 
 def elf_assembly(raw):
     # Preserve CC instructions and labels. GNU as needs ELF section metadata.
     raw = raw.removeprefix(b".role program\n")
-    raw = raw.replace(b"\n.bss\n", b"\n.bss\n.balign 8\n")
+    raw = raw.replace(b"\n.bss\n", b"\n.bss\n.balign 8\n", 1)
     return raw + b'.section .note.GNU-stack,"",@progbits\n'
 
 
@@ -55,33 +86,45 @@ def publish(image, destination):
     os.replace(image, destination)
 
 
-def build(args, work):
-    clang = tool(args.clang)
-    assembler = tool("as")
-    linker = tool("ld")
-    compiler = work / "CC"
-    command([clang, *CFLAGS, HERE / "cc.c", ADAPTER, "-o", compiler],
-            work / "bootstrap.out", work / "bootstrap.log")
+def build(args, evidence):
+    work = evidence.work
+    clang = evidence.tool("clang", args.clang, b"clang version")
+    assembler = evidence.tool("as", "as", b"GNU assembler")
+    linker = evidence.tool("ld", "ld", b"GNU ld")
+    cc_source = HERE / "cc.c"
+    runtime_source = HERE / "linux_runtime.c"
+    # The ordinary entry selects these files directly, without the joined-source manifest.
+    support = [cc_source, ADAPTER, runtime_source, *sorted((HERE / "parts").glob("*.inc"))]
+    evidence.report["support_sources"] = {str(path): identity(path.read_bytes()) for path in support}
 
+    compiler = work / "CC"
+    evidence.command("bootstrap", [clang, *CFLAGS, cc_source, ADAPTER, "-o", compiler],
+                     "bootstrap.out", "bootstrap.log")
     objects = []
     for index, source in enumerate(args.sources):
-        raw = command([compiler, str(args.assembly_limit), "4096"], work / f"{index}.s",
-                      work / f"{index}.cc.log", source.read_bytes())
+        data = source.read_bytes()
+        snapshot = f"{index}.source"
+        (work / snapshot).write_bytes(data)
+        evidence.report["translations"].append(
+            {"source": str(source.absolute()), "input": snapshot, "compiler": compiler.name}
+        )
+        raw = evidence.command(f"translate {index}", [compiler, str(args.assembly_limit), "4096"],
+                               f"{index}.s", f"{index}.cc.log", data)
         adapted = work / f"{index}.elf.s"
         adapted.write_bytes(elf_assembly(raw))
         obj = work / f"{index}.o"
-        command([assembler, "--64", "-o", obj, adapted],
-                work / f"{index}.as.out", work / f"{index}.as.log")
+        evidence.command(f"assemble {index}", [assembler, "--64", "-o", obj, adapted],
+                         f"{index}.as.out", f"{index}.as.log")
         objects.append(obj)
 
     runtime = work / "runtime.o"
     runtime_flags = ("-DCOUNTED_STREAMS",) if args.stream else ()
-    command([clang, *CFLAGS, *runtime_flags, "-c", HERE / "linux_runtime.c", "-o", runtime],
-            work / "runtime.out", work / "runtime.log")
+    evidence.command("runtime", [clang, *CFLAGS, *runtime_flags, "-c", runtime_source, "-o", runtime],
+                     "runtime.out", "runtime.log")
     image = work / "image"
-    command([clang, f"--ld-path={linker}", "-v", "-no-pie", "-Wl,-z,noexecstack",
-             "-o", image, *objects, runtime], work / "link.out", work / "link.log")
-    publish(image, args.output)
+    evidence.command("link", [clang, f"--ld-path={linker}", "-v", "-no-pie", "-Wl,-z,noexecstack",
+                              "-o", image, *objects, runtime], "link.out", "link.log")
+    return image
 
 
 def main():
@@ -100,10 +143,19 @@ def main():
     try:
         if platform.system() != "Linux" or platform.machine() != "x86_64":
             raise ValueError("AMD64 Linux is required")
+        args.output = args.output.absolute()
         args.output.parent.mkdir(parents=True, exist_ok=True)
         work = Path(tempfile.mkdtemp(prefix=f".{args.output.name}.", dir=args.output.parent))
         print(work, flush=True)
-        build(args, work)
+        evidence = Evidence(work, args.output)
+        try:
+            image = build(args, evidence)
+        except (OSError, ValueError) as exc:
+            evidence.finish(str(exc))
+            raise
+        # Finish evidence before replacing the last good destination.
+        evidence.finish()
+        publish(image, args.output)
     except (OSError, ValueError) as exc:
         print(f"linux.py: {exc}", file=sys.stderr)
         return 1

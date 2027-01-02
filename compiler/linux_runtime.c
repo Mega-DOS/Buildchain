@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -58,6 +59,10 @@ int main(int argc, char **argv) {
         fputs("expected a result file descriptor >= 3\n", stderr);
         return 2;
     }
+#ifdef COUNTED_STREAMS
+    // Deliver a closed output pipe as a counted write error to stream_main.
+    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 2;
+#endif
     uint64_t result = (uint64_t)ENTRY();
     return dprintf((int)fd, "%016" PRIx64 "\n", result) == 17 ? 0 : 2;
 }
