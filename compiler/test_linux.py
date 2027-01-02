@@ -12,6 +12,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+if __package__:
+    from .output_fixture import INTERFACE, SOURCE
+else:
+    from output_fixture import INTERFACE, SOURCE
+
 
 HERE = Path(__file__).resolve().parent
 
@@ -135,6 +140,61 @@ class LinuxChecks(unittest.TestCase):
         built = self.build(source, options=("--stream",))
         self.assertEqual(built.returncode, 0, built.stderr.decode())
         self.assertEqual(self.run_program(), (0, b"CDF", b"", b"000000000000001f\n"))
+    def test_compiler_output_helpers_emit_exact_separate_streams_and_recover(self):
+        program = SOURCE
+        source = self.source("output.c", program)
+        built = self.build(source, options=("--stream",))
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        expected = (0, b'[line\nquote=" slash=\\stop]',
+                    b"diagnostic\tstream\r\n", b"0000000000000000\n")
+        self.assertEqual(self.run_program(), expected)
+        original = self.exe.read_bytes()
+        evidence = Path(built.stdout.decode().strip())
+        assembly = (evidence / "0.s").read_bytes()
+        self.assertEqual(assembly.count(b".extern write_byte\n"), 1)
+        self.assertEqual(assembly.count(b".extern write_log_byte\n"), 1)
+        self.assertEqual(assembly.count(b" leaq .L"), 4)
+        self.assertEqual(assembly.count(b".section .rdata\n"), 1)
+        compiler_log = (evidence / "0.cc.log").read_bytes()
+        for name in (b"put", b"text", b"emit", b"report"):
+            self.assertRegex(compiler_log, rb"function " + name +
+                             rb" expression=void frame=\d+ result=none ")
+        adapted = (evidence / "0.elf.s").read_bytes()
+        self.assertNotIn(b".section .rdata\n", adapted)
+        self.assertEqual(adapted.count(b".section .rodata\n"), 1)
+
+        bad_program = (b"#pragma megados role program\n" + INTERFACE
+                       + b"long stream_main(void) { text(1, false); return 0; }\n")
+        bad = self.source("bad-pointer.c", bad_program)
+        refused = self.build(bad, options=("--stream",))
+        self.assertNotEqual(refused.returncode, 0)
+        at = bad_program.index(b"1, false")
+        diagnostic = f"byte {at} - incompatible pointer\r\n".encode()
+        self.assertIn(diagnostic, refused.stderr)
+        failed = Path(refused.stdout.decode().strip())
+        self.assertEqual((failed / "0.s").read_bytes(), b"")
+        self.assertEqual((failed / "0.cc.log").read_bytes(), diagnostic)
+        self.assertEqual(self.exe.read_bytes(), original)
+        self.assertEqual(self.run_program(), expected)
+
+        refused = self.build(source, options=("--stream", "--assembly-limit",
+                                              str(len(assembly) - 1)))
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"output full\r\n", refused.stderr)
+        failed = Path(refused.stdout.decode().strip())
+        partial = failed / "0.s"
+        self.assertEqual(partial.read_bytes(), assembly[:-1])
+        self.assertEqual((failed / "0.cc.log").read_bytes(),
+                         f"byte {len(program)} - output full\r\n".encode())
+        self.assertEqual(assembly[-1:], b"\n")
+        self.assertEqual(self.exe.read_bytes(), original)
+        self.assertEqual(self.run_program(), expected)
+
+        rebuilt = self.build(source, options=("--stream", "--assembly-limit", str(len(assembly))))
+        self.assertEqual(rebuilt.returncode, 0, rebuilt.stderr.decode())
+        clean = Path(rebuilt.stdout.decode().strip())
+        self.assertEqual((clean / "0.s").read_bytes(), assembly)
+        self.assertEqual(self.run_program(), expected)
 
     def test_link_separately_translated_caller_and_edited_helper(self):
         role = b"#pragma megados role program\n"

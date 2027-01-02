@@ -99,6 +99,9 @@ class Evidence:
 def elf_assembly(raw):
     # Preserve CC instructions and labels. GNU as needs ELF section metadata.
     raw = raw.removeprefix(b".role program\n")
+    # Native AS names its allocated read-only section .rdata.  GNU's default
+    # linker script allocates the equivalent ELF section under .rodata.
+    raw = raw.replace(b".section .rdata\n", b".section .rodata\n")
     raw = raw.replace(b"\n.bss\n", b"\n.bss\n.balign 8\n", 1)
     return raw + b'.section .note.GNU-stack,"",@progbits\n'
 

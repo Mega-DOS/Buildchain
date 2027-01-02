@@ -95,6 +95,25 @@ static void next(void) {
             number_type = I32;
             pos += 3;
         }
+    } else if (c == 34) {
+        token = 34;
+        pos += 1;
+        while (pos < limit && workspace[pos] != 34 && !error) {
+            c = workspace[pos];
+            if (c < 32 || c == 127) fail(start, "invalid string byte");
+            else if (c == 92) {
+                pos += 1;
+                if (pos == limit) fail(start, "unterminated string literal");
+                else {
+                    c = workspace[pos];
+                    if (c != 34 && c != 92 && c != 'n' && c != 'r' &&
+                        c != 't' && c != '0') fail(pos, "unsupported string escape");
+                }
+            }
+            pos += 1;
+        }
+        if (!error && pos == limit) fail(start, "unterminated string literal");
+        else if (!error) pos += 1;
     } else if (letter(c)) {
         token = NAME;
         while (letter(peek()) || digit(peek())) { pos += 1; }
@@ -129,6 +148,10 @@ static void next(void) {
         else if (c == '|' && peek() == '|') { token = TOKEN_LOGICAL_OR; pos += 1; }
         else if (c == '<' && peek() == '<') { token = TOKEN_SHIFT_LEFT; pos += 1; }
         else if (c == '>' && peek() == '>') { token = TOKEN_SHIFT_RIGHT; pos += 1; }
+        else if (c == '+' && peek() == '=') {
+            token = c + 128;
+            pos += 1;
+        }
         else if ((c == '-' || c == '+') && c == peek()) fail(start, "unsupported operator");
     } else fail(start, "invalid byte");
 }

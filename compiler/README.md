@@ -73,6 +73,45 @@ Expect bytes `01 ff 00 02 01 0e 0b` and result `0000000000000000`.
 The focused test also checks EOF, a closed output pipe and a helper edit
 whose seven output bytes are `02 00 01 03 02 0f 0c`.
 
+### Print through the compiler's text helpers
+
+The Linux test extracts `text`, `emit` and `report` unchanged from
+[`streams.inc`](parts/streams.inc), then sends their bytes through a `put`
+definition compiled by production CC. That definition calls only the declared
+`write_byte` and `write_log_byte` stream interface. Python checks the result;
+it does not reimplement the formatting logic. The source uses the helper's
+real `const char *` parameter and indexed reads, a writable local byte array,
+void definitions and calls, and the helper's `i += 1` local update.
+The same complete fixture goes through native AS. A second ordinary object
+supplies its declared stream functions and `program_main`, so native LD must
+also resolve and link the generated object without an ELF adapter.
+
+```sh
+python3 -B -m unittest \
+  compiler.test_linux.LinuxChecks.test_compiler_output_helpers_emit_exact_separate_streams_and_recover
+```
+
+Standard output is exactly `[line`, LF, `quote=" slash=\stop]`. Standard
+error is exactly `diagnostic`, TAB, `stream`, CR, LF. An empty string adds no
+byte. The embedded zero in `"stop\0NOT-EMITTED"` terminates `text`, so the
+following bytes are present in the literal but not in the output. The result
+descriptor separately receives sixteen zeroes and LF.
+
+Each string occurrence owns zero-terminated bytes in native `.rdata`. A
+`leaq label(%rip)` in `.text` names it, so native AS records one `REL32` data
+reference for each use and LD places the read-only section. No writable data
+or absolute relocation is required. The Linux adapter changes only the
+native `.rdata` section spelling to allocated ELF `.rodata`; it does not
+change instructions, labels or bytes. Supported escapes are `\"`, `\\`,
+`\n`, `\r`, `\t` and `\0`.
+
+The same test refuses an integer where `const char *` is required and keeps
+the saved executable runnable. It then fills an assembly destination one
+byte before completion, checks that the retained prefix ends immediately
+before the final LF, and repeats with the exact capacity. The successful
+retry must reproduce the complete assembly and start with clean compiler
+state.
+
 ### Inspect the build
 
 The driver prints a fresh sibling directory for each attempt. Clang builds
@@ -829,18 +868,18 @@ wc -c .build/compiler/cc.c
 shasum -a 256 .build/compiler/cc.c
 ```
 
-The result is 68,157 bytes with SHA-256
-`d3133efc12fc5384dea7a500b15602fd66665e2d450f3b122359f53ff6ef3e9d`.
-The largest part is 8,434 bytes. The host holds the parts and joined
-bytes together during assembly, 136,314 payload bytes plus metadata and
-interpreter overhead. During file publication the new copy needs 68,157
+The result is 72,519 bytes with SHA-256
+`4ccf4204fb73b622a47ef712f68c06ffd915ee78354bf90a363ebbf6b6da4f5b`.
+The largest part is 9,829 bytes. The host holds the parts and joined
+bytes together during assembly, 145,038 payload bytes plus metadata and
+interpreter overhead. During file publication the new copy needs 72,519
 bytes beside any retained output. A streaming implementation can fill the
 destination directly with a bounded copy buffer. On Q35 the host uploads
-the checked stream once. The guest receives seventeen 4 KiB pages for the
+the checked stream once. The guest receives eighteen 4 KiB pages for the
 source buffer. This test does not run a guest file collector.
 
-Stage 0 uses 454,132 of 507,904 arena bytes for the source and 385,975
-assembly bytes. AS produces 93,129 bytes and LD produces a 74,752-byte
+Stage 0 uses 486,457 of 507,904 arena bytes for the source and 413,938
+assembly bytes. AS produces 99,842 bytes and LD produces an 80,384-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
 exact instruction stream. The static bound remains 4,032 bytes.
 
@@ -929,7 +968,9 @@ the same compiler instance after a failed translation.
    will need an explicit rank and range rule when long long arrives.
 3. `generate` takes the finished function IR and emits each export at
    its definition. It records source calls, result and argument ABI
-   classes, frame size and helper count in the diagnostic stream.
+   classes, frame size and helper count in the diagnostic stream. A void
+   definition records `result=none`; every supported value result records
+   `result=INTEGER`.
    `lower` emits symbolic System V AMD64 assembly. Each pending operand
    has a fixed slot.
    Saving RBP after the return address aligns RSP. The allocation is a
@@ -1063,8 +1104,8 @@ saved frame pointer and the fixed allocation in each prologue. The stream
 entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
-The 68,096-byte code section starts at 0x40001000. The first instruction
-of `expression` is at 0x4000D034. The splice check uses a 32-byte frame
+The 73,216-byte code section starts at 0x40001000. The first instruction
+of `expression` is at 0x4000DF68. The splice check uses a 32-byte frame
 and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
 including its return slot and saved RBP. Its calls from `put` and
 `compile_stream` leave the deepest path unchanged.
@@ -1133,15 +1174,15 @@ second exit or a change in the required call depths fails the check.
 
 ### Refuse one page short
 
-Two temporary copies of the same 74,752-byte compiler differ from the
+Two temporary copies of the same 80,384-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
-64 bytes beyond the static bound. This compiler needs 37 frames
+64 bytes beyond the static bound. This compiler needs 38 frames
 including the image, launch record, stack and leaf table. An 8 KiB request
-needs 38. The normal 16 KiB request needs 40.
+needs 39. The normal 16 KiB request needs 41.
 
 Suspend the smaller compiler, hold the remaining physical frames and abort
-it to return exactly 37 frames. The monitor must refuse the 38-frame launch
-without changing buffer or frame ownership. The 37-frame launch then uses
+it to return exactly 38 frames. The monitor must refuse the 39-frame launch
+without changing buffer or frame ownership. The 38-frame launch then uses
 the same input and destinations successfully. Release the held frames and
 retry both the refused compiler and the original NATIVE. Require identical
 assembly and diagnostics, unchanged input and saved output, and a second
@@ -1152,10 +1193,11 @@ figures in `compiler_stack.pressure` for compiler costs.
 ## Implementation gaps
 
 This is the first working path toward [C23](https://github.com/Mega-DOS/Design/blob/main/docs/adr/0002-restricted-c.md).
-It handles ASCII input, simple unescaped printable character literals,
+It handles ASCII input, simple unescaped printable character literals and
+zero-terminated string literals with six simple escapes,
 decimal and hexadecimal integers with optional unsigned suffix, `true`, `false`,
 parentheses, unary minus, logical negation, addition, subtraction, multiplication,
-multiplication, `unsigned int` division (`/`) and remainder (`%`), left shifts
+`unsigned int` division (`/`) and remainder (`%`), left shifts
 (`<<`), unsigned right shifts (`>>`), bitwise AND (`&`), less-than (`<`) and greater-than (`>`)
 comparisons, `<=`, `>=`, `==`, short-circuit `&&` and `||`, conditional expressions
 and calls to earlier helpers.
@@ -1167,8 +1209,10 @@ Compatible declarations share a
 signature. AS receives one `.extern` per referenced helper. A conflicting
 declaration points to the later name. A missing or extra argument points
 to the closing parenthesis, extra comma or unexpected first argument.
-Only prototypes may return void or take records by value. Calls support
-[void statements and two-field literals](#call-a-void-function).
+Only prototypes may take records by value. Calls support
+[void statements and two-field literals](#call-a-void-function). Void
+definitions can end at the closing brace, with `return;`, or with a guarded
+`if` that returns no value. A value on any void return is refused.
 Definitions require names
 for all parameters. Pointer arguments preserve the tag and may add
 `const` to the pointee. Literal zero can supply a null pointer.
@@ -1177,9 +1221,11 @@ computed. AS can load R8 only from an immediate. For an int or long
 parameter of either signedness or a named enum, CC accepts a fifth argument if parsing
 produces a literal node from 0 to 2,147,483,647. This includes record
 layout queries folded to a literal. CC refuses other cases before emission.
-Each definition has an integer result, a final return and optional guarded returns.
+Each non-void definition has an integer result, a final return and optional guarded returns.
 [FILTER](filter.md) adds a limited form of local declaration, fixed byte
-arrays, stores and non-nested loops. The entry is
+arrays, stores and non-nested loops. Character-pointer parameters support
+indexed reads with an integer expression, and scalar locals support `+=`.
+The entry is
 `long program_main(void)`. A helper can be local with `static` or
 exported from a separate translation.
 

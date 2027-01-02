@@ -1,12 +1,28 @@
 
 static unsigned expression(unsigned min);
 
+static unsigned add_local(unsigned cell, unsigned value, unsigned at) {
+    unsigned previous = load_local(cell, at);
+    if (type[previous] > U64 || type[value] > U64)
+        fail(at, "unsupported pointer operation");
+    unsigned t = common(type[previous], type[value]);
+    previous = convert(previous, t);
+    value = convert(value, t);
+    unsigned sum = node('+', t, at);
+    if (sum) {
+        arg[sum] = previous;
+        right[sum] = value;
+    }
+    return sum;
+}
+
 // Statement rows appear after their operands in source order. A guard
 // owns its early return. Loops have a matching end row and cannot nest.
 static unsigned statements(void) {
     struct function_ir *f = &body[0];
     unsigned loop = 0;
-    while (!error && !word("return")) {
+    while (!error && !word("return") &&
+           !(results[f->symbol] == NONE && !loop && token == '}')) {
         unsigned at = start;
         if (accept("if")) {
             need('(');
@@ -14,7 +30,10 @@ static unsigned statements(void) {
             need(')');
             keyword("return");
             unsigned t = value_type(results[f->symbol]);
-            unsigned value = convert(expression(1), t);
+            unsigned value = 0;
+            if (t == NONE) {
+                if (token != ';') fail(start, "void return value");
+            } else value = convert(expression(1), t);
             need(';');
             unsigned id = node(GUARD, t, at);
             if (id) {
@@ -69,14 +88,26 @@ static unsigned statements(void) {
                 if (error) return 0;
                 cell = element(index);
             }
-            need('=');
-            unsigned value = expression(1);
+            unsigned value = 0;
+            if (take('+' + 128)) value = add_local(cell, expression(1), at);
+            else {
+                need('=');
+                value = expression(1);
+            }
             need(';');
             store_local(cell, value, at);
             if (!error && !ready[cell]) ready[cell] = loop ? 2 : 1;
         }
     }
     if (loop) fail(start, "expected loop end");
+    if (results[f->symbol] == NONE) {
+        if (take('}')) return 0;
+        keyword("return");
+        if (token != ';') fail(start, "void return value");
+        need(';');
+        need('}');
+        return 0;
+    }
     keyword("return");
     unsigned result = expression(1);
     need(';');
