@@ -60,9 +60,12 @@ tinycc-trial:
 test-tinycc-trial:
 	TINYCC="$(TINYCC)" $(PYTHON) -B experiments/ld-trial/test_tinycc.py
 
-.PHONY: compiler-source compiler-host test-compiler-entry test-compiler
+.PHONY: compiler-source compiler-full-source compiler-host test-compiler-entry test-compiler
 compiler-source:
 	$(PYTHON) -B compiler/source_parts.py
+
+compiler-full-source:
+	$(PYTHON) -B compiler/full_parts.py
 
 compiler-host:
 	mkdir -p .build/compiler-host
