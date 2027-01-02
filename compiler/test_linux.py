@@ -54,6 +54,21 @@ class LinuxChecks(unittest.TestCase):
                        env=host.clang_environment())
         return compiler
 
+    def test_directive_after_multiline_comment_uses_its_physical_line(self):
+        header = self.source("x.h", b"long helper(void) { return 42; }\n")
+        for name, ending in (("lf", b"\n"), ("crlf", b"\r\n"), ("cr", b"\r")):
+            with self.subTest(ending=name):
+                root = self.source(
+                    f"comment-{name}.c",
+                    b"#pragma megados role program\n"
+                    b"typedef unsigned u; /*x" + ending +
+                    b"*/#include \"x.h\"\n"
+                    b"long program_main(void){return helper();}\n")
+                built = self.build(root)
+                self.assertEqual(built.returncode, 0, built.stderr.decode())
+                self.assertEqual(self.run_program(), (0, b"", b"", b"000000000000002a\n"))
+                self.check_acquired_headers(built, [header])
+
     def test_cached_header_uses_each_include_spelling_for_quoted_children(self):
         compiler = self.compile_cc()
         for directory in ("first", "second"):

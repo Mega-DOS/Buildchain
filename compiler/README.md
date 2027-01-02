@@ -137,7 +137,7 @@ translation defines 192 reachable leaf functions, sixteen reachable
 aggregators and `program_main`. The 2,304
 independently predictable values form one arithmetic series; no generated
 function or declaration is dead. Its source and combined workspace charge
-are larger than the current 64,715-byte, 478,286-byte Stage 0 compiler build,
+are larger than the current 64,784-byte, 478,907-byte Stage 0 compiler build,
 and its 209 definitions exceed the compiler's current 117 functions. Build
 and run the single translation without a Core checkout.
 
@@ -187,12 +187,12 @@ process stack bound.
 
 | Requirement | Current Stage 0 compiler build | Linux scale qualification |
 | --- | ---: | ---: |
-| Source input | 64,715 bytes | 196,023 bytes in one translation |
+| Source input | 64,784 bytes | 196,023 bytes in one translation |
 | Reachable definitions | 117 compiler functions | 209 generated functions |
-| Assembly output | 413,571 bytes | 370,857 bytes |
-| Source plus assembly | 478,286 bytes in the Stage 0 arena | 566,880 bytes; exact hosted fit |
+| Assembly output | 414,123 bytes | 370,857 bytes |
+| Source plus assembly | 478,907 bytes in the Stage 0 arena | 566,880 bytes; exact hosted fit |
 | Stack measurement | 4,080-byte compiler bound | 384 generated-code bytes; runtime excluded |
-| Assembler product | 99,464-byte compiler object | 85,080-byte ELF object |
+| Assembler product | 99,597-byte compiler object | 85,080-byte ELF object |
 | Linked program | 80,896-byte compiler PE | 94,976-byte ELF |
 
 One reference scale run used the tool versions above. Its bootstrapped CC
@@ -909,6 +909,8 @@ Active unsupported directives fail at their physical `#`; named diagnostics
 give the selected path and one-based line. `make test-compiler-preprocessor`
 builds two configurations through the ordinary Linux command, executes both
 answers independently, and checks nested failures, preserved output and retry.
+Ordinary token trivia carries line-head state through multiline block comments,
+so a following directive remains line-leading after LF, CRLF or lone CR.
 
 This is deliberately not a complete C23 preprocessor. Function-like and
 variadic macros, arguments, `#` and `##`, `defined`, `#if` expressions,
@@ -985,15 +987,15 @@ wc -c .build/compiler/stage0.c
 shasum -a 256 .build/compiler/stage0.c
 ```
 
-The Clang 23.1.8 reference result is 64,715 bytes with SHA-256
-`2dd072596482a7a9d6e294fa342745ba2e8b62d704443585d949213251ae142e`.
+The Clang 23.1.8 reference result is 64,784 bytes with SHA-256
+`f4e7cba6904cec5fd8962c95606d09b307379719e11ef56da532f82c06af0de8`.
 Whitespace can identify another host preprocessor without changing the
 compiler product; the report records the exact source identity. On Q35 the
 host uploads the completed stream once. The guest receives one 64 KiB
 page-rounded source buffer. This test does not run a guest preprocessor.
 
-Stage 0 uses 478,286 of 507,904 arena bytes for the reference source and 413,571
-assembly bytes. AS produces 99,464 bytes and LD produces an 80,896-byte
+Stage 0 uses 478,907 of 507,904 arena bytes for the reference source and 414,123
+assembly bytes. AS produces 99,597 bytes and LD produces an 80,896-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
 exact instruction stream. The static bound is 4,080 bytes.
 
@@ -1216,8 +1218,8 @@ saved frame pointer and the fixed allocation in each prologue. The stream
 entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
-The 73,899-byte code section starts at 0x40001000. The first instruction
-of `expression` is at 0x4000EA02. The splice check uses a 32-byte frame
+The 74,022-byte code section starts at 0x40001000. The first instruction
+of `expression` is at 0x4000EA7D. The splice check uses a 32-byte frame
 and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
 including its return slot and saved RBP. The counted reader and emitter
 check capacity before claiming a workspace byte.

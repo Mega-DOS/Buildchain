@@ -115,6 +115,38 @@ class FullPreprocessChecks(unittest.TestCase):
         self.assertEqual(inert.returncode, 0, inert.stderr.decode())
         self.assertEqual(self.output.read_bytes(), baseline)
 
+    def test_multiline_comment_preserves_directive_location_and_retry(self):
+        header = self.work / "x.h"
+        contents = b"#define ANSWER 42\n"
+        for name, ending in (("lf", b"\n"), ("crlf", b"\r\n"), ("cr", b"\r")):
+            with self.subTest(ending=name):
+                root = self.work / f"comment-{name}.c"
+                root.write_bytes(
+                    b"typedef unsigned u; /*x" + ending +
+                    b"*/#include \"x.h\"\n"
+                    b"long selected = ANSWER;\n")
+                header.write_bytes(contents)
+                built = self.preprocess(root)
+                self.assertEqual(built.returncode, 0, built.stderr.decode())
+                baseline = self.output.read_bytes()
+                self.assertEqual(baseline, b"typedef unsigned u ; long selected = 42 ;\n")
+                evidence = Path(built.stdout.decode().strip())
+                report = json.loads((evidence / "report.json").read_text())
+                acquired, = report["translations"][0]["headers"]
+                self.assertEqual((Path(acquired["path"]), acquired["source_offset"],
+                                  acquired["bytes"]), (header, len(root.read_bytes()), len(contents)))
+
+                header.unlink()
+                refused = self.preprocess(root)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(f"{root}:2 - missing header\r\n".encode(), refused.stderr)
+                self.assertEqual(self.output.read_bytes(), baseline)
+
+                header.write_bytes(contents)
+                retried = self.preprocess(root)
+                self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+                self.assertEqual(self.output.read_bytes(), baseline)
+
     def test_missing_nested_part_preserves_output_and_restore_retries_cleanly(self):
         target = self.work / "target"
         copytree(HERE, target, ignore=lambda _path, names: {

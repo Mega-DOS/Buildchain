@@ -34,6 +34,7 @@ static void trivia(void) {
                 unsigned begin = pos;
                 pos += 2;
                 while (pos + 1 < limit && !(peek() == '*' && workspace[pos+1] == '/')) {
+                    if (peek() == 10 || peek() == 13) line_head = 1;
                     pos += 1;
                 }
                 if (pos + 1 >= limit) fail(begin, "unterminated comment");
