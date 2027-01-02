@@ -2,6 +2,7 @@
 
 Mega-DOS contributors and OpenAI Codex. MIT, see ../LICENSE.
 """
+import stat
 import subprocess
 import sys
 import tempfile
@@ -59,6 +60,37 @@ class LinuxChecks(unittest.TestCase):
                 built = self.build(caller, helper)
                 self.assertEqual(built.returncode, 0, built.stderr.decode())
                 self.assertEqual(self.run_program(), (0, b"", b"", answer))
+
+    def test_failed_builds_keep_the_prior_image_and_mode_until_retry(self):
+        built = self.build(HERE / "witness.c")
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.exe.chmod(0o751)
+        original = self.exe.read_bytes()
+        malformed = self.source("malformed.c", b"long program_main(void) { return ; }\n")
+        unresolved = self.source("unresolved.c", b"long absent(void);\n"
+                                 b"long program_main(void) { return absent(); }\n")
+        edited = self.source("corrected.c", b"long program_main(void) { return 7; }\n")
+
+        for src, options, diagnostic, size in (
+            (malformed, (), b"byte 33 - expected identifier\r\n", 0),
+            (unresolved, (), b"undefined reference to", None),
+            (edited, ("--assembly-limit", "8"), b"output full\r\n", 8),
+        ):
+            with self.subTest(source=src.name):
+                refused = self.build(src, options=options)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(diagnostic, refused.stderr)
+                evidence = Path(refused.stdout.decode().strip())
+                if size is not None:
+                    self.assertEqual((evidence / "0.s").stat().st_size, size)
+                self.assertEqual(self.exe.read_bytes(), original)
+                self.assertEqual(stat.S_IMODE(self.exe.stat().st_mode), 0o751)
+                self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000001\n"))
+
+        rebuilt = self.build(edited)
+        self.assertEqual(rebuilt.returncode, 0, rebuilt.stderr.decode())
+        self.assertEqual(stat.S_IMODE(self.exe.stat().st_mode), 0o751)
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000007\n"))
 
 
 if __name__ == "__main__":

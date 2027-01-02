@@ -6,6 +6,7 @@ import argparse
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ADAPTER = HERE.parent / "experiments/ld/bootstrap_host.c"
+ASSEMBLY_LIMIT = 32768
 CFLAGS = ("-std=c23", "-Wall", "-Wextra", "-Werror", "-O2")
 
 
@@ -41,6 +43,18 @@ def elf_assembly(raw):
     return raw + b'.section .note.GNU-stack,"",@progbits\n'
 
 
+def publish(image, destination):
+    try:
+        mode = destination.lstat().st_mode
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(mode):
+            raise ValueError(f"output is not a regular file: {destination}")
+        image.chmod(stat.S_IMODE(mode))
+    os.replace(image, destination)
+
+
 def build(args, work):
     clang = tool(args.clang)
     assembler = tool("as")
@@ -51,7 +65,7 @@ def build(args, work):
 
     objects = []
     for index, source in enumerate(args.sources):
-        raw = command([compiler, "32768", "4096"], work / f"{index}.s",
+        raw = command([compiler, str(args.assembly_limit), "4096"], work / f"{index}.s",
                       work / f"{index}.cc.log", source.read_bytes())
         adapted = work / f"{index}.elf.s"
         adapted.write_bytes(elf_assembly(raw))
@@ -66,15 +80,19 @@ def build(args, work):
     image = work / "image"
     command([clang, f"--ld-path={linker}", "-v", "-no-pie", "-Wl,-z,noexecstack",
              "-o", image, *objects, runtime], work / "link.out", work / "link.log")
-    os.replace(image, args.output)
+    publish(image, args.output)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-o", "--output", type=Path, required=True)
     parser.add_argument("--clang", default=os.environ.get("CLANG", "clang"))
+    parser.add_argument("--assembly-limit", type=int, default=ASSEMBLY_LIMIT,
+                        help="capacity in bytes of each CC assembly output stream")
     parser.add_argument("sources", type=Path, nargs="+")
     args = parser.parse_args()
+    if not 0 <= args.assembly_limit <= ASSEMBLY_LIMIT:
+        parser.error(f"--assembly-limit must be between 0 and {ASSEMBLY_LIMIT}")
 
     try:
         if platform.system() != "Linux" or platform.machine() != "x86_64":
