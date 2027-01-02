@@ -12,7 +12,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from output_fixture import INTERFACE, SOURCE
+if __package__:
+    from .output_fixture import INTERFACE, SOURCE
+else:
+    from output_fixture import INTERFACE, SOURCE
 
 
 HERE = Path(__file__).resolve().parent
