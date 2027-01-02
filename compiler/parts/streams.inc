@@ -1,3 +1,4 @@
+
 static void text(const char *s, bool log) {
     unsigned i = 0;
     while (s[i]) {

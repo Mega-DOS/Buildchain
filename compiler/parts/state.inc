@@ -27,4 +27,3 @@ static uint8_t diagnostics[4096];
 static unsigned logged;
 static const char *error;
 static unsigned bad;
-

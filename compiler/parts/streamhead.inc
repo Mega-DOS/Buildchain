@@ -1,3 +1,4 @@
+
 long have_input(void);
 long have_output(void);
 long have_log(void);
@@ -16,4 +17,3 @@ static void fail(unsigned at, const char *why) {
 static bool fits(unsigned prefix, unsigned count) {
     return prefix <= SPACE && count <= SPACE - prefix;
 }
-

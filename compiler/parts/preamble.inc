@@ -3,4 +3,3 @@
 // See compiler/README.md. Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
 typedef unsigned char uint8_t;
 typedef unsigned long uint64_t;
-

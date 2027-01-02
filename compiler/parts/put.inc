@@ -1,3 +1,4 @@
+
 static void put(unsigned c, bool log) {
     if (log) {
         if (logged == 4096) fail(length, "evidence limit");
@@ -14,4 +15,3 @@ static void put(unsigned c, bool log) {
         }
     }
 }
-
