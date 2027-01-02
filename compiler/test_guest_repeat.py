@@ -6,16 +6,35 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import shutil
+from struct import pack
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import compare_guest_repeat
 import guest_repeat
-from test.q35.execution.object_output import object_bytes
 
 
 HERE = Path(__file__).resolve().parent
+
+
+def section(name, flags, size, raw, fixup=0):
+    return pack("<8s8xIII4xH2xI", name, size, raw, fixup, bool(fixup), flags)
+
+
+def object_bytes():
+    """Build the independent three-section COFF fixture used by the ABI test."""
+    call = bytes.fromhex("55 4889e5 e8 00000000 c9 c3")
+    abi = bytes.fromhex("4d6567612d444f53010020000000648601010100000000000000000000000000")
+    main = pack("<IIIhHBB", 0, 4, 0, 1, 0, 2, 0)
+    name = pack("<I", 17) + b"program_main\0"
+    return (pack("<HHIIIHH", 0x8664, 3, 0, 211, 2, 0, 0)
+            + section(b".text", 0x60300020, 11, 140, 191)
+            + section(b".rdata", 0x40400040, 8, 151, 201)
+            + section(b".mdabi", 0x100800, 32, 159)
+            + call + pack("<Q", 8) + abi
+            + pack("<IIHIIH", 5, 1, 4, 0, 1, 1) + main
+            + pack("<8sIhHBB", b"helper", 0, 0, 0, 2, 0) + name)
 
 
 class SourceFrameChecks(unittest.TestCase):
@@ -192,7 +211,7 @@ class StackChecks(unittest.TestCase):
 
 class ObjectChecks(unittest.TestCase):
     def test_role_abi_checker_accepts_general_program_objects(self):
-        obj = object_bytes("A")
+        obj = object_bytes()
         self.assertEqual(guest_repeat.check_program_object(obj, "unit")["sections"], 3)
         damaged = obj.replace(guest_repeat.PROGRAM_ABI, b"X" * len(guest_repeat.PROGRAM_ABI))
         with self.assertRaisesRegex(RuntimeError, "program ABI"):

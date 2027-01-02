@@ -9,25 +9,43 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
-from struct import unpack_from
+from struct import pack, unpack_from
 from tempfile import mkdtemp
 from time import monotonic
 
-from test.q35.execution.check_compiler import ERROR, OK, get, put
-from test.q35.execution.check_native_copy import check_abi
-from test.q35.execution.check_streams import command
-from test.q35.execution.check_toolchain import incomplete, inventory, reservation_peak
-from test.q35.execution.compiler_output import proof_reply
-from test.q35.execution.object_output import check_collection
-from test.q35.execution.object_output import ABI as PROGRAM_ABI
-from test.q35.execution.toolchain import balanced, drop, identity
-from test.q35.execution.check_stack import frames
-from test.q35.startup.check_guest import require
-from test.regression import REPORTS, save
-from test.self_host import checkout, prepare_machine
-from tools.build.ports import CPUS, ROOT as CORE_ROOT, check_program
-from tools.qemu.engine import PROFILES
-from tools.qemu.q35 import READY, STANDARD_VGA, guest
+CORE_IMPORT_ERROR = None
+try:
+    from test.q35.execution.check_compiler import ERROR, OK, get, put
+    from test.q35.execution.check_native_copy import check_abi
+    from test.q35.execution.check_streams import command
+    from test.q35.execution.check_toolchain import incomplete, inventory, reservation_peak
+    from test.q35.execution.compiler_output import proof_reply
+    from test.q35.execution.object_output import check_collection
+    from test.q35.execution.toolchain import balanced, drop
+    from test.q35.execution.check_stack import frames
+    from test.regression import REPORTS, save
+    from test.self_host import checkout, prepare_machine
+    from tools.build.ports import CPUS, ROOT as CORE_ROOT, check_program
+    from tools.qemu.engine import PROFILES
+    from tools.qemu.q35 import READY, STANDARD_VGA, guest
+except ModuleNotFoundError as error:
+    # Pure admission, framing, object and stack tests deliberately run without
+    # a current Core checkout.  The executable observer still refuses to run.
+    CORE_IMPORT_ERROR = error
+
+    def missing_core(*_args, **_kwargs):
+        raise RuntimeError("guest repeat requires the pinned current Core observer") \
+            from CORE_IMPORT_ERROR
+
+    ERROR = "Running\r\nOutput incomplete\r\nUser CS 33  exit 1"
+    OK = "Running\r\nUser CS 33  exit 0"
+    get = put = check_abi = command = incomplete = inventory = missing_core
+    reservation_peak = proof_reply = check_collection = balanced = drop = missing_core
+    frames = save = checkout = prepare_machine = check_program = guest = missing_core
+    REPORTS = CORE_ROOT = Path(".")
+    CPUS = {"x86_64": None}
+    PROFILES = {"qemu10": None, "qemu11": None}
+    READY, STANDARD_VGA = b"", ()
 
 import guest_seed
 from guest_fixture import source_frame
@@ -52,6 +70,17 @@ AS_DEFINITIONS = ["-DAS_SOURCE_SPACE=1048576", "-DAS_OBJECT_SPACE=262144",
                   "-DAS_BSS_LIMIT=8388608", "-DAS_SYMBOLS=4096", "-DAS_FIXUPS=8192"]
 LD_DEFINITIONS = ["-DLD_LIMIT=262144", "-DLD_BSS_LIMIT=8388608",
                   "-DLD_SYMBOLS=4096", "-DLD_SITES=8192"]
+PROGRAM_ABI = pack("<8sHHHHBBBBIII", b"Mega-DOS", 1, 32, 0, 0x8664,
+                   1, 1, 1, 0, 0, 0, 0)
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def identity(data):
+    return {"bytes": len(data), "sha256": sha256(data).hexdigest()}
 
 
 def exact_id(value):
@@ -626,6 +655,9 @@ def run(machine, disk, folder, images, frames_pair, stream, record):
 
 
 def main():
+    if CORE_IMPORT_ERROR is not None:
+        raise RuntimeError("guest repeat requires the pinned current Core observer") \
+            from CORE_IMPORT_ERROR
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", required=True, type=Path)
     parser.add_argument("--compiler-report", required=True, type=Path)
