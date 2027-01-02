@@ -121,13 +121,17 @@ class LinuxChecks(unittest.TestCase):
                                capture_output=True, timeout=10, check=True)
         self.assertEqual(exact.stdout, assembly)
 
-        for extra in (1, len(assembly) + 1):
+        # Overflow once during emission, then during header acquisition.
+        # The second source would fit before early's assembly occupies space.
+        assembly_before_header = assembly.index(b" retq\n") + len(b" retq\n")
+        overflow_during_read = len(assembly) - assembly_before_header + 1
+        for extra, at in ((1, 40960 - len(assembly) + 1), (overflow_during_read, 32)):
             with self.subTest(extra=extra):
                 tail.write_bytes(header + b" " * (remaining + extra))
                 refused = subprocess.run(command, cwd=self.work, stdin=subprocess.DEVNULL,
                                          capture_output=True, timeout=10)
                 self.assertEqual(refused.returncode, 1)
-                self.assertIn(b"workspace full\r\n", refused.stderr)
+                self.assertEqual(refused.stderr, b"byte %d - workspace full\r\n" % at)
                 self.assertEqual(refused.stdout, b"")
 
     def test_link_separately_translated_caller_and_edited_helper(self):
