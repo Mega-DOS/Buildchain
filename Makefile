@@ -75,6 +75,13 @@ test-compiler: test-compiler-entry
 	$(PYTHON) -B compiler/test_source_parts.py
 	$(PYTHON) -B compiler/test_compiler.py
 
+.PHONY: compiler-linux test-compiler-linux
+compiler-linux:
+	$(PYTHON) -B compiler/linux.py --clang "$(CLANG)" -o .build/compiler-linux/witness compiler/witness.c
+
+test-compiler-linux:
+	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_linux.py
+
 CORE ?= ../Core
 STAGE0 ?= ../Buildchain-reviewed
 .PHONY: compiler-q35

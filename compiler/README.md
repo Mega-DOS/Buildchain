@@ -18,6 +18,170 @@ The [FILTER check](filter.md) builds two ordinary C objects and a raw
 stream entry in a separate boot. It calls the helper for every input byte
 and tests short writes and recovery with guest LD.
 
+## Run on AMD64 Linux
+
+Use Python 3.9 or newer, Make, Clang with C23 support, GNU binutils and the
+Linux C library development files. This path builds the production compiler
+and executes its generated code on Linux. It needs no Core checkout or guest.
+From Buildchain, build the witness, run it and read its full result.
+
+```sh
+make compiler-linux
+work=.build/compiler-linux
+"$work/witness" 3 3>"$work/result"
+cat "$work/result"
+```
+
+Expect `0000000100000001`. The argument `3` names a writable result
+descriptor opened by the shell. The Linux entry calls `program_main`
+and writes exactly 16 hexadecimal digits plus LF to that descriptor.
+A process status of zero means the entry delivered the result. Standard
+input, output and error remain available to the program.
+
+Repeat using a private source edit. Increasing the final addition by one
+changes the low word from 1 to 2, while the high word stays 1.
+
+```sh
+sed 's/1 + bump/2 + bump/' compiler/witness.c >"$work/edited.c"
+time python3 -B compiler/linux.py -o "$work/witness" "$work/edited.c"
+time "$work/witness" 3 3>"$work/result"
+cat "$work/result"
+make test-compiler-linux
+```
+
+Expect `0000000100000002`. Pass additional C files after the first to
+translate them separately, as in the [caller and helper](#request-ordinary-program-objects)
+example. A helper edit changes that result from `000000000000002a` to
+`000000000000002b`.
+
+For a counted stream program, declare `long stream_main(void)` and select
+`--stream`. The fixed Linux runtime calls that entry and serves single-byte
+reads and writes on the three standard descriptors. A descriptor grants
+access only if its open mode allows the requested direction. Reads
+distinguish EOF and an I/O error. Writes report success, a full destination
+or another I/O error. Both FILTER files go through production CC.
+
+```sh
+python3 -B compiler/linux.py --stream -o "$work/filter" compiler/filter.c compiler/transform.c
+printf '\000\376\377\001\000\r\n' >"$work/input"
+"$work/filter" 3 <"$work/input" >"$work/output" 3>"$work/result"
+od -An -tx1 "$work/output"
+cat "$work/result"
+```
+
+Expect bytes `01 ff 00 02 01 0e 0b` and result `0000000000000000`.
+The focused test also checks EOF, a closed output pipe and a helper edit
+whose seven output bytes are `02 00 01 03 02 0f 0c`.
+
+### Inspect the build
+
+The driver prints a fresh sibling directory for each attempt. Clang builds
+`CC` there from the ordinary [compiler entry](cc.c) and the
+[counted stream adapter](../experiments/ld/bootstrap_host.c).
+Each indexed `.source` file contains the bytes sent to that CC. Read the
+unaltered `.s` and `.cc.log` files for its assembly and diagnostics.
+
+GNU AS reads the separate `.elf.s` files. The driver removes an exact
+leading `.role program` line, aligns the base of the first `.bss`
+declaration to eight bytes and appends the ELF non-executable stack note.
+The program instructions, labels and compiler-supplied padding pass through
+verbatim. The driver checks the compiler's diagnostic records for exactly
+one selected function with no arguments. GNU LD combines the translated
+objects, resolving their mutual references. GNU objcopy makes all other
+program definitions local while leaving stream imports available to link.
+Clang compiles [the fixed Linux entry](linux_runtime.c) and invokes the
+resolved GNU linker with the system startup objects and C library. Read
+`link.log` for that invocation.
+
+`report.json` records tool paths and versions, the commands and elapsed
+times in nanoseconds, every translation's compiler and input, and byte
+counts and SHA-256 identities for the sources and artifacts. Its `image`
+identity describes the linked candidate. The driver refuses an output path
+that names an input source, including a symlink or hardlink alias. A successful
+command moves the candidate to `-o` with one rename on the destination
+filesystem. An existing executable retains its ordinary permission bits
+on replacement. A non-executable file takes the candidate's executable mode.
+The report records a rejected publication and retains the staged image.
+A failed compile, link or publication leaves a saved executable runnable.
+To exercise a counted short write, pass `--assembly-limit 8`. The attempt
+retains the eight-byte prefix and the diagnostic. Run the saved executable
+after the failure, then repeat the build with the default capacity.
+
+One Linux reference run used `/usr/bin/clang` (Clang 23.1.8) and
+`/usr/bin/as`, `/usr/bin/ld` and `/usr/bin/objcopy` (GNU binutils
+2.47.20260726). The 284-byte witness produced 757 bytes of raw assembly,
+a 1,040-byte assembler object, a 1,192-byte localized object and a
+13,016-byte ELF executable. Clang bootstrapped the 90,328-byte CC
+in 1.10 s. Translation took 1.3 ms, assembly 2.1 ms, the relocatable link
+2.1 ms, localization 1.5 ms, entry compilation 638 ms, final linking
+32 ms, publication under 1 ms and execution about 1 ms. The complete
+build took 2.00 s. The same host built the 13,392-byte FILTER executable
+in 1.36 s and ran it in about 1 ms.
+
+### Run Stage 0 on the same host
+
+Build the Stage 0 replacement tools with the same counted stream adapter.
+Use the resulting Stage 0 compiler for the arithmetic example and GNU AS
+and LD for its Linux executable.
+
+```sh
+stage0=.build/stage0-linux
+stage0_clang=${CLANG:-clang}
+mkdir -p "$stage0"
+for tool in ccstream as ld; do
+    "$stage0_clang" -std=c23 -Wall -Wextra -Werror -O2 \
+        "experiments/$tool/bootstrap.c" experiments/ld/bootstrap_host.c -o "$stage0/$tool"
+done
+"$stage0_clang" -std=c23 -Wall -Wextra -Werror -O2 -c compiler/linux_runtime.c -o "$stage0/entry.o"
+linux_ld=$(command -v ld)
+stage0_run() (
+    candidate=$(mktemp "$stage0/.linear.XXXXXX") || exit 1
+    trap 'rm -f -- "$candidate"' EXIT
+    "$stage0/ccstream" 32768 4096 <"$1" >"$stage0/linear.s" 2>"$stage0/linear.log" &&
+    as --64 -o "$stage0/linear.o" "$stage0/linear.s" &&
+    "$stage0_clang" --ld-path="$linux_ld" -no-pie -Wl,-z,noexecstack \
+        -o "$candidate" "$stage0/linear.o" "$stage0/entry.o" &&
+    mv -fT -- "$candidate" "$stage0/linear" &&
+    "$stage0/linear" 3 3>"$stage0/result" &&
+    cat "$stage0/result"
+)
+time stage0_run experiments/cc65/linear.c
+sed 's/total = 2/total = 3/' experiments/cc65/linear.c >"$stage0/edited.c"
+time stage0_run "$stage0/edited.c"
+```
+
+Expect `000000000000001d` (29) and `000000000000001e` (30). In the
+same reference run, the Stage 0 example was 206 source bytes, 838 assembly
+bytes, 1,048 object bytes and 12,960 executable bytes. Translation took
+0.8 ms, assembly 2 ms, linking 29 ms and execution about 1 ms.
+
+The linker writes a sibling candidate and the recipe replaces `linear`
+after a successful link. Try an unresolved call, check the saved image
+and then define the missing helper.
+
+```sh
+cp -p "$stage0/linear" "$stage0/linear.saved"
+cat >"$stage0/unresolved.c" <<'EOF'
+long extern_foo(void);
+long program_main(void) { return extern_foo(); }
+EOF
+if stage0_run "$stage0/unresolved.c" 2>"$stage0/unresolved.log"; then
+    printf '%s\n' 'unexpected successful link' >&2
+else
+    grep -F 'undefined reference' "$stage0/unresolved.log" &&
+    cmp "$stage0/linear.saved" "$stage0/linear" &&
+    "$stage0/linear" 3 3>"$stage0/saved-result" &&
+    cat "$stage0/saved-result"
+fi
+
+sed '1c\long extern_foo(void) { return 31; }' "$stage0/unresolved.c" >"$stage0/corrected.c"
+stage0_run "$stage0/corrected.c"
+```
+
+Expect an undefined reference to `extern_foo`, the same image bytes and
+result `000000000000001e` (30) from the saved program, and
+`000000000000001f` (31) after the corrected retry.
+
 ## What the last program proves
 
 In [witness.c](witness.c) the expression `1 ? -1 : x` always chooses −1.
