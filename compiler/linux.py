@@ -104,6 +104,9 @@ def build(args, evidence):
     compiler = work / "CC"
     evidence.command("bootstrap", [clang, *CFLAGS, cc_source, ADAPTER, "-o", compiler],
                      "bootstrap.out", "bootstrap.log")
+    entry = "stream_main" if args.stream else "program_main"
+    entry_prefix = f"function {entry} ".encode()
+    entries = []
     objects = []
     for index, source in enumerate(args.sources):
         data = source.read_bytes()
@@ -114,6 +117,8 @@ def build(args, evidence):
         )
         raw = evidence.command(f"translate {index}", [compiler, str(args.assembly_limit), "4096"],
                                f"{index}.s", f"{index}.cc.log", data)
+        entries.extend(line for line in (work / f"{index}.cc.log").read_bytes().splitlines()
+                       if line.startswith(entry_prefix))
         adapted = work / f"{index}.elf.s"
         adapted.write_bytes(elf_assembly(raw))
         obj = work / f"{index}.o"
@@ -121,11 +126,13 @@ def build(args, evidence):
                          f"{index}.as.out", f"{index}.as.log")
         objects.append(obj)
 
+    if len(entries) != 1 or b" result=INTEGER argument=none " not in entries[0]:
+        raise ValueError(f"expected exactly one no-argument entry: {entry}")
+
     # Resolve calls among CC objects before hiding program definitions from the host runtime.
     combined = work / "combined.o"
     evidence.command("combine", [linker, "-r", "-o", combined, *objects],
                      "combine.out", "combine.log")
-    entry = "stream_main" if args.stream else "program_main"
     program = work / "program.o"
     evidence.command("localize", [objcopy, f"--keep-global-symbol={entry}", combined, program],
                      "localize.out", "localize.log")

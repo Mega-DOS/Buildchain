@@ -113,6 +113,25 @@ class LinuxChecks(unittest.TestCase):
                     self.assertTrue(mode & 0o111)
                 self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000007\n"))
 
+    def test_require_one_selected_entry_without_arguments(self):
+        parameterized = self.source("parameterized.c", b"long stream_main(long x) { return x; }\n")
+        missing = self.source("missing.c", b"long helper(void) { return 7; }\n")
+        first = self.source("first.c", b"long stream_main(void) { return 1; }\n")
+        second = self.source("second.c", b"long stream_main(void) { return 2; }\n")
+        for files in ((parameterized,), (missing,), (first, second)):
+            with self.subTest(sources=files):
+                refused = self.build(*files, options=("--stream",))
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(b"expected exactly one no-argument entry: stream_main", refused.stderr)
+                self.assertFalse(self.exe.exists())
+                evidence = Path(refused.stdout.decode().strip())
+                report = json.loads((evidence / "report.json").read_text())
+                self.assertNotIn("link", [stage["stage"] for stage in report["stages"]])
+
+        built = self.build(first, options=("--stream",))
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000001\n"))
+
     def test_failed_builds_keep_the_prior_image_and_mode_until_retry(self):
         built = self.build(HERE / "witness.c")
         self.assertEqual(built.returncode, 0, built.stderr.decode())
