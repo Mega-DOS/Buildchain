@@ -73,7 +73,7 @@ compiler-host:
 test-compiler-entry: compiler-host
 	$(PYTHON) -B compiler/test_source_entry.py
 
-test-compiler: test-compiler-entry
+test-compiler: test-compiler-entry test-compiler-guest
 	$(PYTHON) -B compiler/test_source_parts.py
 	$(PYTHON) -B compiler/test_compiler.py
 
@@ -103,6 +103,29 @@ compiler-selfhost:
 
 test-compiler-selfhost:
 	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_selfhost.py
+
+GUEST_LINUX_CC ?= .build/compiler-rebuild/generation-3/CC
+GUEST_LINUX_REPORT ?=
+GUEST_CC ?= .build/compiler-guest/CC.EXE
+GUEST_CC_REPORT ?=
+GUEST_EVIDENCE ?= .build/compiler-guest-evidence
+
+.PHONY: compiler-guest test-compiler-guest compiler-guest-q35 compare-compiler-guest
+compiler-guest:
+	$(PYTHON) -B compiler/guest_seed.py --compiler "$(GUEST_LINUX_CC)" \
+		--compiler-report "$(GUEST_LINUX_REPORT)" --core "$(CORE)" -o "$(GUEST_CC)"
+
+test-compiler-guest:
+	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_guest_seed.py
+
+compiler-guest-q35:
+	PYTHONPATH="$(abspath $(CORE))" $(PYTHON) -Bu compiler/guest_q35.py \
+		--seed-buildchain "$(STAGE0)" --compiler "$(GUEST_CC)" \
+		--compiler-report "$(GUEST_CC_REPORT)" --evidence-root "$(GUEST_EVIDENCE)" \
+		$(COMPILER_GUEST_ARGS)
+
+compare-compiler-guest:
+	$(PYTHON) -B compiler/compare_guest.py "$(GUEST_QEMU10_REPORT)" "$(GUEST_QEMU11_REPORT)"
 
 REBUILD_CC ?= .build/compiler-rebuild/inputs/CC
 REBUILD_STREAM_OBJECT ?= .build/compiler-rebuild/inputs/system.o
