@@ -91,40 +91,52 @@ class LinuxChecks(unittest.TestCase):
         kinds = {"END": 0, "NAME": 1, "NUMBER": 2, "LE": 188,
                  "AND": 166, "SHR": 130}
         expected = bytearray()
-        for kind, begin, end, value, scalar in (
-                (kinds["NAME"], 0, 6, 0, 0),
-                (kinds["NUMBER"], 7, 18, 4294967295, 8),
-                (kinds["LE"], 18, 20, 0, 0),
-                (kinds["NAME"], 20, 24, 0, 0),
-                (kinds["AND"], 24, 26, 0, 0),
-                (kinds["NUMBER"], 26, 27, 7, 7),
-                (kinds["NAME"], 44, 45, 0, 0),
-                (kinds["SHR"], 45, 47, 0, 0),
-                (kinds["NUMBER"], 47, 48, 2, 7),
-                (43, 55, 56, 0, 0),
-                (kinds["NAME"], 56, 57, 0, 0),
-                (kinds["END"], 57, 57, 0, 0)):
-            expected += b"".join(map(word, (kind, begin, end, value, scalar)))
+        for kind, begin, end, value, scalar, head in (
+                (kinds["NAME"], 0, 6, 0, 0, 1),
+                (kinds["NUMBER"], 7, 18, 4294967295, 8, 0),
+                (kinds["LE"], 18, 20, 0, 0, 0),
+                (kinds["NAME"], 20, 24, 0, 0, 0),
+                (kinds["AND"], 24, 26, 0, 0, 0),
+                (kinds["NUMBER"], 26, 27, 7, 7, 0),
+                (kinds["NAME"], 44, 45, 0, 0, 1),
+                (kinds["SHR"], 45, 47, 0, 0, 0),
+                (kinds["NUMBER"], 47, 48, 2, 7, 0),
+                (43, 55, 56, 0, 0, 1),
+                (kinds["NAME"], 56, 57, 0, 0, 0),
+                (kinds["END"], 57, 57, 0, 0, 0)):
+            expected += b"".join(map(word, (kind, begin, end, value, scalar, head)))
         data = bytes((len(sample),)) + sample
         self.assertEqual(self.run_program(data),
                          (0, bytes(expected), b"", b"0000000000000000\n"))
 
         changed = b"a==1 a!=2"
         changed_output = bytearray()
-        for kind, begin, end, value, scalar in (
-                (1, 0, 1, 0, 0), (189, 1, 3, 0, 0), (2, 3, 4, 1, 7),
-                (1, 5, 6, 0, 0), (161, 6, 8, 0, 0), (2, 8, 9, 2, 7),
-                (0, 9, 9, 0, 0)):
-            changed_output += b"".join(map(word, (kind, begin, end, value, scalar)))
+        for kind, begin, end, value, scalar, head in (
+                (1, 0, 1, 0, 0, 1), (189, 1, 3, 0, 0, 0), (2, 3, 4, 1, 7, 0),
+                (1, 5, 6, 0, 0, 0), (161, 6, 8, 0, 0, 0), (2, 8, 9, 2, 7, 0),
+                (0, 9, 9, 0, 0, 0)):
+            changed_output += b"".join(map(word, (kind, begin, end, value, scalar, head)))
         self.assertEqual(self.run_program(bytes((len(changed),)) + changed),
                          (0, bytes(changed_output), b"", b"0000000000000000\n"))
+
+        comments = (b"a/*x\n*/#", b"a/*x\r\n*/#", b"a/*x\r*/#")
+        comment_data = b"".join(bytes((len(frame),)) + frame for frame in comments)
+        comment_output = bytearray()
+        for frame in comments:
+            begin = frame.index(b"#")
+            for record in ((1, 0, 1, 0, 0, 1),
+                           (35, begin, begin + 1, 0, 0, 1),
+                           (0, begin + 1, begin + 1, 0, 0, 0)):
+                comment_output += b"".join(map(word, record))
+        self.assertEqual(self.run_program(comment_data),
+                         (0, bytes(comment_output), b"", b"0000000000000000\n"))
 
         overflow = b"4294967296"
         comment = b"/* broken"
         retry = b"retry"
         data = (bytes((len(overflow),)) + overflow + bytes((len(comment),)) + comment
                 + bytes((len(retry),)) + retry)
-        retry_output = b"".join(map(word, (1, 0, 5, 0, 0, 0, 5, 5, 0, 0)))
+        retry_output = b"".join(map(word, (1, 0, 5, 0, 0, 1, 0, 5, 5, 0, 0, 0)))
         diagnostic = word(0) + b"literal overflow\0" + word(0) + b"unterminated comment\0"
         self.assertEqual(self.run_program(data),
                          (0, retry_output, diagnostic, b"0000000000000000\n"))
@@ -191,6 +203,29 @@ class LinuxChecks(unittest.TestCase):
         retried = self.build(source, options=exact)
         self.assertEqual(retried.returncode, 0, retried.stderr.decode())
         self.assertEqual(self.exe.read_bytes(), fitted_image)
+
+    def test_full_profile_include_after_multiline_block_comment(self):
+        header = b"typedef long result;"
+
+        def supplied(ending):
+            main = (b"typedef long prior;/*x" + ending + b"*/#include \"h\"" + ending +
+                    b"result program_main(void){return 7;}")
+            return main + b"\x1eH\nh\n" + header + b"\x1e"
+
+        images = []
+        for name, ending in (("lf", b"\n"), ("crlf", b"\r\n"), ("cr", b"\r")):
+            with self.subTest(ending=name):
+                source = self.source("block-" + name + ".c", supplied(ending))
+                built = self.build(source)
+                self.assertEqual(built.returncode, 0, built.stderr.decode())
+                self.assertEqual(self.run_program(),
+                                 (0, b"", b"", b"0000000000000007\n"))
+                images.append(self.exe.read_bytes())
+
+        retry = self.source("block-retry.c", supplied(b"\n"))
+        built = self.build(retry)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.exe.read_bytes(), images[0])
 
     def test_full_profile_nested_control_scope_bound_and_retry(self):
         nested = self.source(

@@ -129,15 +129,18 @@ python3 -B -m unittest \
 The hand-checked stream covers adjacent names, the maximum unsigned decimal,
 `<=`, `&&`, `>>`, `==`, `!=`, line and block comments, CRLF, lone CR, LF and a
 name ending exactly at end of input. Records contain exact token, physical
-start/end offsets, numeric value and scalar type. Separate frames reject
+start/end offsets, numeric value, scalar type and line-head state. Dedicated
+frames put LF, CRLF and lone CR inside a block comment after a prior token and
+prove that the following `#` begins a directive line. The full compiler then
+accepts and runs matching supplied-header inputs. Separate frames reject
 overflow and an unterminated comment at the first byte, then scan a valid name
 with the same running scanner state.
 
-One reference translation measures 8,673 source bytes, 65,343 assembly bytes,
-74,016 shared bytes, 15 functions, 626 peak IR rows, 21 static objects and
-4,378 diagnostic bytes. GNU AS/LD build a 21,520-byte object and 26,688-byte
+One reference translation measures 8,774 source bytes, 66,036 assembly bytes,
+74,810 shared bytes, 15 functions, 626 peak IR rows, 21 static objects and
+4,462 diagnostic bytes. GNU AS/LD build a 21,720-byte object and 26,688-byte
 Linux executable. The complete assembly also passes native AS and links against
-a separate stream-support object; its fixed-frame path is 1,376 bytes.
+a separate stream-support object; its fixed-frame path is 1,392 bytes.
 
 The hosted full profile defaults to 1 MiB shared, 512 KiB assembly, 64 KiB
 diagnostics, 1,024 node rows and 32 object rows. The focused test repeats at
@@ -846,7 +849,7 @@ on its published compiler revision.
 That ordered stream is the independently bootstrappable base profile. The
 [full manifest](full/order) explicitly interleaves behavior-changing full
 modules with byte-identical shared base modules. `full_parts.py` checks its
-80,093-byte identity. [`cc.c`](cc.c) has one selection seam: its ordinary
+80,162-byte identity. [`cc.c`](cc.c) has one selection seam: its ordinary
 build includes `profile_base.h`, while `CC_HOSTED` includes `profile_full.h`
 and the bounded host adapters. `CC_FULL_GUEST` is named but deliberately
 unimplemented for Buildchain #43/#44. The profiles share headers, names,

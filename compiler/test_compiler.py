@@ -326,7 +326,7 @@ EFER=0000000000000d00
                                     input=scanner_fixture.SOURCE, capture_output=True,
                                     timeout=30, check=True)
         self.assertTrue(translated.stdout.startswith(b".role program\n.text\n"))
-        self.assertIn(b"source=8673 assembly=65343 peak_nodes=626", translated.stderr)
+        self.assertIn(b"source=8774 assembly=66036 peak_nodes=626", translated.stderr)
         scanner_object, _ = self.invoke("as", translated.stdout, 128 * 1024)
 
         runtime = (b"#pragma megados role program\n"
@@ -337,7 +337,7 @@ EFER=0000000000000d00
                    b"long program_main(void){return stream_main();}")
         support, _ = self.invoke("bootstrap", runtime, 4096)
         support_object, _ = self.invoke("as", support, 4096)
-        self.assertEqual(fixed_bound(translated.stdout + support, 16384), 1376)
+        self.assertEqual(fixed_bound(translated.stdout + support, 16384), 1392)
         image, log = self.invoke("ld", counted(scanner_object, support_object), 96 * 1024)
         self.assertEqual(log, b"linked\r\n")
         builder.seed.check_program(image, builder.seed.PORT.cpu, scanner_fixture.HERE)

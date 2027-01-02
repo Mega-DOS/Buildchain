@@ -77,6 +77,11 @@ and one set of hosted limits/state/output/object-row owners. Do not stack a
 second workspace, widen base/native constants, or import #34's scale generator,
 wide-enum work and dependency hardening as ad hoc #38 code.
 
+Buildchain #40's hosted scanner shares the inherited block-comment trivia bug.
+Its integration must port the full profile's physical LF, CRLF and lone-CR
+`line_head` update and both scanner/preprocessor regressions; the byte-pinned
+base profile intentionally does not carry that change.
+
 The future full guest work must implement the named adapter seam; it must not
 replace `parts/order`, silently select full behavior for Stage 0, or create a
 third scanner/parser/emitter fork.

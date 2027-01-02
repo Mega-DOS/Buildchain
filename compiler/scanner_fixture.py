@@ -91,6 +91,7 @@ static void scan_one(unsigned count) {
         output_word(token); output_word(start); output_word(pos);
         output_word(token == NUMBER ? number : 0);
         output_word(token == NUMBER ? number_type : NONE);
+        output_word(line_head);
         if (token == END) return;
         next();
     }
