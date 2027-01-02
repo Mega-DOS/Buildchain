@@ -217,9 +217,9 @@ private assembly. Both leave an incomplete destination. AS must refuse it.
 The [seed assembly check](workspace_host.py) accounts for every zero-filled
 object. Static object support adds 512 bytes for 16 rows and eight bytes
 for the count and BSS cursor, increasing the total from 55,318 to 55,838
-bytes. The thirteen named token and IR opcode words add 52 bytes, bringing
-the complete BSS to 55,890 bytes. The generated program owns the declared
-BSS. CC keeps only the table entries and the emitted directives.
+bytes. The generated program owns the declared BSS. CC keeps only the
+table entries and the emitted directives. Eighteen named lexical and IR
+opcode words add 72 bytes, for 55,910 bytes of zero-filled compiler storage.
 The initialized translation
 record occupies another 48 bytes, including the role request and padding.
 The following measurements use the unpadded 144-file
@@ -229,9 +229,9 @@ The following measurements use the unpadded 144-file
 | --- | ---: | --- |
 | Source and staged assembly together | 40,960 | 11,089 + 22,882 = 33,971 bytes at completion |
 | Diagnostics | 4,096 | 1,664 bytes at delivery |
+| Compound-token and typed-operation codes | 72 | Eighteen 32-bit words set at translation entry |
 | Decimal scratch, length, used, logged, error and bad offset | 34 | Ten digit slots, four counters and one pointer |
 | Lexer | 20 | One token, two offsets, magnitude and type. Spelling borrows the input |
-| Token and IR operation codes | 52 | Six token codes and seven IR operation codes, four bytes each |
 | File bounds, line position, row, header and visit counts | 24 | Six 32-bit words |
 | File index and saved cursors | 432 | Main row and eight optional headers, six 64-bit words each |
 | Integer typedefs | 260 | One count plus 16 spelling and type pairs |
@@ -241,6 +241,7 @@ The following measurements use the unpadded 144-file
 | Function record and recursion depth | 32 | One 28-byte record and one counter |
 | Local names, base slots, widths, types and readiness | 360 | One local and one value slot, 40 bytes |
 | Typed IR | 4,352 | 64 of 127 usable rows, 2,176 bytes at peak |
+| **Total zero-filled storage** | **55,910** | Named objects; the COFF `.bss` adds 12 alignment bytes |
 
 The [direct host probe](check_ir.c) checks all twelve directory functions
 before release and the final sum separately. The latter uses 23 rows and
@@ -308,11 +309,11 @@ address for the leaf, reaching 72 bytes including the wrapper. Its
 | CHARMAP through `tui_clear` plus test return | 4,138 | 802 | 36,020 | 21 | 492 | 48 |
 | `clear_grid` | 3,770 | 357 | 36,833 | 6 | 255 | 32 |
 
-NATIVE occupies seventeen code pages, two read-only pages, one initialized
+NATIVE occupies eighteen code pages, two read-only pages, one initialized
 writable page and fourteen zero-filled pages. The 40 KiB array starts
 80 bytes into BSS, so it touches eleven of those pages at exact fit.
 A launch record, four committed stack pages and one leaf table bring
-the launch to 40 physical pages. The guard and PE header have no frame.
+the launch to 41 physical pages. The guard and PE header have no frame.
 The [stack check](README.md#measure-the-compiler-stack) covers the
 compiler's own 4,032-byte bound. The generated programs reserve 16 KiB
 each and use fixed call paths of 208 bytes for eight directories and

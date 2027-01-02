@@ -68,8 +68,11 @@ static void generate(const struct function_ir *f) {
     unsigned live = f->slots;
     unsigned slots = live;
     for (unsigned i = 1; i <= f->count; ++i) {
-        if (op[i] == '+' || op[i] == '-' || op[i] == '*' || comparison_operation(op[i]))
+        if (op[i] == '+' || op[i] == '-' || op[i] == '*' || op[i] == '/' || op[i] == '%'
+            || comparison_operation(op[i]) || op[i] == OP_SHIFT_LEFT
+            || op[i] == OP_SHIFT_RIGHT || op[i] == OP_BIT_AND)
             slots += 1;
+        if (op[i] == '[') slots += 1;
         if (op[i] == ',' && other[i] < 5) slots += 1;
         if (op[i] == CALL) record_call(current, i);
     }
@@ -80,7 +83,10 @@ static void generate(const struct function_ir *f) {
     describe(f->expression_type);
     report(" frame=");
     decimal(frame, true);
-    report(" result=INTEGER argument=");
+    report(" result=");
+    if (results[current] == NONE) report("none");
+    else report("INTEGER");
+    report(" argument=");
     describe_parameters(params[current], true);
     report(" helpers=0\r\n");
     symbol(current, false);
@@ -102,6 +108,7 @@ static void generate(const struct function_ir *f) {
         types = types >> 8;
     }
     lower_statements(f);
-    lower(f->root, live);
+    if (results[current] != NONE) lower(f->root, live);
     emit(" leave\n retq\n");
+    emit_strings(f);
 }

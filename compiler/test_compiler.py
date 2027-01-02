@@ -6,6 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 import subprocess
+from struct import pack, unpack_from
 import sys
 import unittest
 
@@ -21,8 +22,11 @@ import ordinary
 import source_parts
 from external import CALLS, inspect_call, limits, reference_image, refusals
 from compiler_stack import (DEPTH, ENTRY, EXPRESSION, IMAGE, STACK_BYTES, TEXT_BYTES,
-                            compiler_bound, fixed_bound, fixed_pair, nested_call, read_trace)
+                            compiler_bound, fixed_bound, fixed_pair, nested_call, read_trace,
+                            runtime_symbol_address)
 import model
+import output_fixture
+import scanner_fixture
 import workspace
 from workspace_host import WorkspaceChecks
 
@@ -58,6 +62,28 @@ class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
         self.image(assembly)
         self.assertIn(b"movq $29, %rax", assembly)
 
+    def test_native_assembler_accepts_compiler_calculations(self):
+        source = (HERE / "arithmetic.c").read_bytes()
+        assembly, _ = self.invoke("bootstrap", source, 32768)
+        self.invoke("as", assembly, 128 * 1024)
+
+    def test_division_requires_unsigned_int_after_conversions(self):
+        for t in (b"int", b"unsigned short", b"long", b"unsigned long"):
+            for operator in (b"/", b"%"):
+                with self.subTest(t=t, operator=operator):
+                    source = b"long f(" + t + b" x) { return x " + operator + b" 2; }"
+                    result = self.invoke("bootstrap", source, 32768, 4096, 1)
+                    self.assertEqual(result, (b"", b"byte %d - unsigned int division required\r\n"
+                                              % source.index(operator)))
+
+    def test_right_shift_requires_unsigned_promoted_left_operand(self):
+        for t in (b"int", b"long", b"unsigned short"):
+            with self.subTest(t=t):
+                source = b"long f(" + t + b" x) { return x >> 1u; }"
+                result = self.invoke("bootstrap", source, 32768, 4096, 1)
+                self.assertEqual(result, (b"", b"byte %d - unsigned right shift required\r\n"
+                                          % source.index(b">>")))
+
     def test_fixed_frame_stack_limit(self):
         fit, over = fixed_pair(16352), fixed_pair(16368)
         self.assertEqual(fixed_bound(fit, 16384), 16384)
@@ -82,6 +108,42 @@ class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
         self.assertEqual(self.invoke("bootstrap", nested_call(DEPTH+1), 32768, 4096, 1),
                          (b"", b"byte 68 - nesting limit\r\n"))
         self.assertEqual(self.invoke("bootstrap", source, 32768), saved)
+
+    def test_compiler_runtime_expression_address_from_native_symbols(self):
+        assembly, _ = self.invoke("cc", self.source.read_bytes(), 448 * 1024)
+        marker = b"\n.globl expression\nexpression:\n"
+        marked = assembly.replace(b"\nexpression:\n", marker, 1)
+        self.assertEqual(marked.count(marker), 1)
+        plain_object, _ = self.invoke("as", assembly, 128 * 1024)
+        marked_object, _ = self.invoke("as", marked, 128 * 1024)
+        plain_image, _ = self.invoke("ld", plain_object, 96 * 1024)
+        marked_image, _ = self.invoke("ld", marked_object, 96 * 1024)
+        self.assertEqual(marked_image, plain_image)
+        self.assertEqual(runtime_symbol_address(marked_object, marked_image,
+                                                b"expression", b"program_main"),
+                         EXPRESSION)
+
+        table, count = unpack_from("<II", marked_object, 8)
+        strings = table + count * 18
+        name = marked_object.index(b"expression\0", strings) - strings
+        rows = [table + i * 18 for i in range(count)
+                if marked_object[table+i*18:table+i*18+8] == pack("<II", 0, name)]
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+
+        def changed(at, data):
+            return marked_object[:at] + data + marked_object[at+len(data):]
+
+        string_bytes, = unpack_from("<I", marked_object, strings)
+        malformed = (
+            ("value", changed(row+8, pack("<I", 0xffffffff)), "code symbol bounds"),
+            ("auxiliary", changed(row+17, b"\xff"), "auxiliary bounds"),
+            ("truncated", marked_object[:strings+3], "symbol bounds"),
+            ("name", changed(row+4, pack("<I", string_bytes)), "symbol name bounds"),
+        )
+        for label, obj, why in malformed:
+            with self.subTest(malformed=label), self.assertRaisesRegex(ValueError, why):
+                runtime_symbol_address(obj, marked_image, b"expression", b"program_main")
 
     def test_compiler_stack_trace_needs_a_complete_user_run(self):
         def sample(pc, sp):
@@ -227,9 +289,14 @@ EFER=0000000000000d00
         caller = ordinary.REQUEST + ordinary.CALLER
         other = (b"int helper(int x){return x ? x : 7;}\n"
                  b"long program_main(void){return helper(0);}")
+        void_good = (b"static void stop(bool now){if(now)return;}"
+                     b"long program_main(void){stop(false);stop(true);return 7;}")
+        void_bad = void_good.replace(b"return;", b"return 1;")
         undeclared = ordinary.CALLER.split(b"\n", 1)[1]
         fit, over = next((a, b) for why, a, b in limits() if why == "IR limit")
-        sequence = [(caller, 0), (undeclared, 1), (other, 0), (fit, 0), (over, 1), (fit, 0)]
+        sequence = [(caller, 0), (undeclared, 1), (other, 0),
+                    (void_good, 0), (void_bad, 1), (void_good, 0),
+                    (fit, 0), (over, 1), (fit, 0)]
         sequence += [(src, 1) for _, src, _, _ in refusals()]
         sequence += [(other, 0), (caller, 1, 263), (caller, 2, 264, 5), (caller, 0)]
         # Compare every result and status with an independent fresh invocation.
@@ -244,6 +311,74 @@ EFER=0000000000000d00
             log.extend(messages + b"exit %d\n" % status)
         actual = subprocess.run(args, capture_output=True, timeout=10, check=True)
         self.assertEqual((actual.stdout, actual.stderr), (output, log))
+
+    def test_void_returns_have_no_result_class_and_recover(self):
+        source = (b"static void stop(bool now){if(now)return;}"
+                  b"long program_main(void){stop(false);stop(true);return 7;}")
+        assembly, evidence = self.invoke("bootstrap", source, 32768)
+        self.assertIn(b"function stop expression=void frame=16 "
+                      b"result=none argument=INTEGER helpers=0\r\n", evidence)
+        self.assertEqual(assembly.count(b" call stop\n"), 2)
+        self.assertEqual(model.run(assembly)[0], 7)
+
+        for bad in (source.replace(b"return;", b"return 1;"),
+                    source.replace(b"if(now)return;", b"return 1;")):
+            with self.subTest(source=bad):
+                at = bad.index(b"return 1") + len(b"return ")
+                self.assertEqual(self.invoke("bootstrap", bad, 32768, 4096, 1),
+                                 (b"", b"byte %d - void return value\r\n" % at))
+                self.assertEqual(self.invoke("bootstrap", source, 32768),
+                                 (assembly, evidence))
+
+    def test_complete_output_helper_fixture_passes_native_as_and_ld(self):
+        assembly, evidence = self.invoke("bootstrap", output_fixture.SOURCE, 32768)
+        self.assertTrue(assembly.startswith(b".role program\n.text\n"))
+        self.assertIn(b"function text expression=void ", evidence)
+        self.assertNotIn(b"(%rax,%rcx)", assembly)
+        self.assertIn(b" addq %rcx, %rax\n movzbq (%rax), %rax\n", assembly)
+        obj, _ = self.invoke("as", assembly, 16384)
+
+        runtime = (b"#pragma megados role program\n"
+                   b"long stream_main(void);"
+                   b"long write_byte(long c){return 0;}"
+                   b"long write_log_byte(long c){return 0;}"
+                   b"long program_main(void){return stream_main();}")
+        support, _ = self.invoke("bootstrap", runtime, 4096)
+        support_obj, _ = self.invoke("as", support, 4096)
+        image, log = self.invoke("ld", counted(obj, support_obj), 16384)
+        self.assertEqual(log, b"linked\r\n")
+        builder.seed.check_program(image, builder.seed.PORT.cpu, output_fixture.HERE)
+
+    def test_complete_scanner_fixture_passes_native_as_and_ld(self):
+        compiler = self.work / "scanner-cc"
+        cc = [builder.seed.PORT.cpu.compiler()[0], "-std=c23", "-Wall", "-Wextra",
+              "-Werror", "-O2"]
+        hosted = ["-DCC_HOSTED", "-DCC_HOST_SPACE=1048576", "-DCC_HOST_OUTPUT=524288",
+                  "-DCC_HOST_LOG=65536", "-DCC_HOST_FUNCTIONS=32",
+                  "-DCC_HOST_NODES=1024", "-DCC_HOST_DEPTH=24",
+                  "-DCC_HOST_OBJECTS=32"]
+        subprocess.run([*cc, *hosted, HERE / "cc.c",
+                        HERE.parent / "experiments/ld/bootstrap_host.c", "-o", compiler],
+                       check=True)
+        translated = subprocess.run([compiler, "524288", "65536"],
+                                    input=scanner_fixture.SOURCE, capture_output=True,
+                                    timeout=30, check=True)
+        self.assertTrue(translated.stdout.startswith(b".role program\n.text\n"))
+        self.assertIn(b"source=8774 assembly=66036 peak_nodes=626", translated.stderr)
+        scanner_object, _ = self.invoke("as", translated.stdout, 128 * 1024)
+
+        runtime = (b"#pragma megados role program\n"
+                   b"long stream_main(void);"
+                   b"long read_byte(void){return -1;}"
+                   b"long write_byte(long c){return 0;}"
+                   b"long write_log_byte(long c){return 0;}"
+                   b"long program_main(void){return stream_main();}")
+        support, _ = self.invoke("bootstrap", runtime, 4096)
+        support_object, _ = self.invoke("as", support, 4096)
+        self.assertEqual(fixed_bound(translated.stdout + support, 16384), 1392)
+        image, log = self.invoke("ld", counted(scanner_object, support_object), 96 * 1024)
+        self.assertEqual(log, b"linked\r\n")
+        builder.seed.check_program(image, builder.seed.PORT.cpu, scanner_fixture.HERE)
 
     def test_ir_reclaimed_for_each_function_and_bounded_within_one(self):
         expr = b" + ".join([b"1"]*10)

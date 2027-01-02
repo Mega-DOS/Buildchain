@@ -37,7 +37,8 @@ static void translate(void) {
         } else if (accept("struct")) {
             record_definition();
         } else function();
-        if (!error && f->root) generate(f);
+        if (!error && f->symbol &&
+            (linkage[f->symbol] == DEFINED || linkage[f->symbol] == EXPORTED)) generate(f);
         if (f->count > u->peak) u->peak = f->count;
         release_function();
     }

@@ -1,6 +1,16 @@
 
 static unsigned atom(void) {
     unsigned at = start;
+    if (token == 34) {
+        struct translation *u = &unit[0];
+        unsigned id = node(34, CHAR + 96, at);
+        if (id) {
+            arg[id] = u->labels;
+            u->labels = u->labels + 1;
+        }
+        next();
+        return id;
+    }
     if (token == NUMBER) {
         unsigned literal = node(LITERAL, number_type, at);
         if (literal) arg[literal] = number;
@@ -13,13 +23,13 @@ static unsigned atom(void) {
         return inner;
     }
     if (take('!')) {
-        unsigned v = expression(8);
+        unsigned v = expression(10);
         unsigned id = node('!', I32, at);
         if (id) arg[id] = v;
         return id;
     }
     if (take('-')) {
-        unsigned v = expression(8);
+        unsigned v = expression(10);
         if (type[v] > U64) fail(at, "unsupported pointer negation");
         v = convert(v, promote(type[v]));
         unsigned neg = node(NEGATE, type[v], at);
@@ -34,7 +44,24 @@ static unsigned atom(void) {
     }
     at = name();
     unsigned fn = local_index(at);
-    if (fn) return load_local(element(fn), at);
+    if (fn) {
+        unsigned value = load_local(element(fn), at);
+        if (take('[')) {
+            if (type[value] != CHAR + 32 && type[value] != CHAR + 96)
+                fail(at, "expected character pointer");
+            unsigned index = expression(1);
+            if (type[index] > U64) fail(origin[index], "pointer used as index");
+            index = convert(index, U64);
+            need(']');
+            unsigned id = node('[', CHAR, at);
+            if (id) {
+                arg[id] = value;
+                right[id] = index;
+            }
+            value = id;
+        }
+        return value;
+    }
     fn = enumerator(at);
     if (fn) return enum_literal(fn, at);
     fn = object_slot(at);
@@ -71,11 +98,13 @@ static unsigned priority(unsigned kind) {
     if (kind == '?') return 1;
     if (kind == TOKEN_LOGICAL_OR) return 2;
     if (kind == TOKEN_LOGICAL_AND) return 3;
-    if (kind == TOKEN_EQUAL) return 4;
+    if (kind == '&') return 4;
+    if (kind == TOKEN_EQUAL) return 5;
     if (kind == '<' || kind == '>' || kind == TOKEN_LESS_EQUAL ||
-        kind == TOKEN_GREATER_EQUAL) return 5;
-    if (kind == '+' || kind == '-') return 6;
-    if (kind == '*') return 7;
+        kind == TOKEN_GREATER_EQUAL) return 6;
+    if (kind == TOKEN_SHIFT_LEFT || kind == TOKEN_SHIFT_RIGHT) return 7;
+    if (kind == '+' || kind == '-') return 8;
+    if (kind == '*' || kind == '/' || kind == '%') return 9;
     return 0;
 }
 
@@ -99,6 +128,9 @@ static unsigned operation(unsigned kind) {
     if (kind == TOKEN_EQUAL) return OP_EQUAL;
     if (kind == TOKEN_LOGICAL_AND) return OP_LOGICAL_AND;
     if (kind == TOKEN_LOGICAL_OR) return OP_LOGICAL_OR;
+    if (kind == TOKEN_SHIFT_LEFT) return OP_SHIFT_LEFT;
+    if (kind == TOKEN_SHIFT_RIGHT) return OP_SHIFT_RIGHT;
+    if (kind == '&') return OP_BIT_AND;
     return kind;
 }
 
@@ -132,9 +164,19 @@ static unsigned expression(unsigned min) {
             unsigned t = I32;
             if (!logical_token(kind)) {
                 if (type[a] > U64 || type[b] > U64) fail(at, "unsupported pointer operation");
-                t = common(type[a], type[b]);
-                a = convert(a, t);
-                b = convert(b, t);
+                if (kind == TOKEN_SHIFT_LEFT || kind == TOKEN_SHIFT_RIGHT) {
+                    a = convert(a, promote(type[a]));
+                    b = convert(b, promote(type[b]));
+                    t = type[a];
+                    if (kind == TOKEN_SHIFT_RIGHT && t != U32 && t != U64)
+                        fail(at, "unsigned right shift required");
+                } else {
+                    t = common(type[a], type[b]);
+                    a = convert(a, t);
+                    b = convert(b, t);
+                }
+                if ((kind == '/' || kind == '%') && t != U32)
+                    fail(at, "unsigned int division required");
                 if (operation(kind) >= OP_LESS && operation(kind) <= OP_EQUAL) t = I32;
             }
             unsigned id = node(operation(kind), t, at);
@@ -200,11 +242,10 @@ static void function(void) {
     }
     linkage[current] = local ? DEFINED : EXPORTED;
     if (!local) u->exports = u->exports + 1;
-    if (!result_type) fail(at, "unsupported void definition");
     definition_parameters(at, parameter);
     if (error) return;
     need('{');
     unsigned result = statements();
-    f->expression_type = type[result];
-    f->root = convert(result, value_type(results[current]));
+    f->expression_type = result_type ? type[result] : NONE;
+    f->root = result_type ? convert(result, value_type(results[current])) : 0;
 }

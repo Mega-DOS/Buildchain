@@ -73,6 +73,92 @@ Expect bytes `01 ff 00 02 01 0e 0b` and result `0000000000000000`.
 The focused test also checks EOF, a closed output pipe and a helper edit
 whose seven output bytes are `02 00 01 03 02 0f 0c`.
 
+### Print through the compiler's text helpers
+
+The Linux test extracts `text`, `emit` and `report` unchanged from
+[`streams.inc`](parts/streams.inc), then sends their bytes through a `put`
+definition compiled by production CC. That definition calls only the declared
+`write_byte` and `write_log_byte` stream interface. Python checks the result;
+it does not reimplement the formatting logic. The source uses the helper's
+real `const char *` parameter and indexed reads, a writable local byte array,
+void definitions and calls, and the helper's `i += 1` local update.
+The same complete fixture goes through native AS. A second ordinary object
+supplies its declared stream functions and `program_main`, so native LD must
+also resolve and link the generated object without an ELF adapter.
+
+```sh
+python3 -B -m unittest \
+  compiler.test_linux.LinuxChecks.test_compiler_output_helpers_emit_exact_separate_streams_and_recover
+```
+
+Standard output is exactly `[line`, LF, `quote=" slash=\stop]`. Standard
+error is exactly `diagnostic`, TAB, `stream`, CR, LF. An empty string adds no
+byte. The embedded zero in `"stop\0NOT-EMITTED"` terminates `text`, so the
+following bytes are present in the literal but not in the output. The result
+descriptor separately receives sixteen zeroes and LF.
+
+Each string occurrence owns zero-terminated bytes in native `.rdata`. A
+`leaq label(%rip)` in `.text` names it, so native AS records one `REL32` data
+reference for each use and LD places the read-only section. No writable data
+or absolute relocation is required. The Linux adapter changes only the
+native `.rdata` section spelling to allocated ELF `.rodata`; it does not
+change instructions, labels or bytes. Supported escapes are `\"`, `\\`,
+`\n`, `\r`, `\t` and `\0`.
+
+The same test refuses an integer where `const char *` is required and keeps
+the saved executable runnable. It then fills an assembly destination one
+byte before completion, checks that the retained prefix ends immediately
+before the final LF, and repeats with the exact capacity. The successful
+retry must reproduce the complete assembly and start with clean compiler
+state.
+
+### Compile the production scanner on Linux
+
+[Buildchain #38](https://github.com/Mega-DOS/Buildchain/issues/38) extracts
+the exact `peek`, `trivia`, `letter`, `digit`, `decimal_digits`,
+`hexadecimal`, `next` and `word` bytes from the full
+[`tokens.inc`](full/tokens.inc). Production CC compiles those functions with
+a small counted-stream driver; Python checks records but does not translate or
+reimplement the scanner.
+
+```sh
+python3 -B -m unittest \
+  compiler.test_linux.LinuxChecks.test_production_scanner_tokens_locations_failures_and_retry
+```
+
+The hand-checked stream covers adjacent names, the maximum unsigned decimal,
+`<=`, `&&`, `>>`, `==`, `!=`, line and block comments, CRLF, lone CR, LF and a
+name ending exactly at end of input. Records contain exact token, physical
+start/end offsets, numeric value, scalar type and line-head state. Dedicated
+frames put LF, CRLF and lone CR inside a block comment after a prior token and
+prove that the following `#` begins a directive line. The full compiler then
+accepts and runs matching supplied-header inputs. Separate frames reject
+overflow and an unterminated comment at the first byte, then scan a valid name
+with the same running scanner state.
+
+One reference translation measures 8,774 source bytes, 66,036 assembly bytes,
+74,810 shared bytes, 15 functions, 626 peak IR rows, 21 static objects and
+4,462 diagnostic bytes. GNU AS/LD build a 21,720-byte object and 26,688-byte
+Linux executable. The complete assembly also passes native AS and links against
+a separate stream-support object; its fixed-frame path is 1,392 bytes.
+
+The hosted full profile defaults to 1 MiB shared, 512 KiB assembly, 64 KiB
+diagnostics, 1,024 node rows and 32 object rows. The focused test repeats at
+the exact measured bounds (627 allocated node rows), refuses one fewer shared,
+node, object, output and log unit, retains the fitted executable, then retries
+byte-identically. The base profile remains exactly 72,519 source plus 413,938
+assembly bytes: 486,457 live, 21,447 free, with its reviewed identities and
+4,032-byte stack bound. A companion full-profile check fills all eight fixed
+local slots and exactly 786,432 BSS bytes, refuses the ninth slot and one extra
+BSS byte at their first diagnostics, retains the fitted images and retries
+byte-identically.
+
+The exact full composition currently stops self-compilation at byte 294 on the
+anonymous capacity `enum`. That is the first remaining parser construct for
+#41, not a scanner-specific exception. See the
+[profile decision and merge danger](profiles.md) before changing either
+composition.
+
 ### Inspect the build
 
 The driver prints a fresh sibling directory for each attempt. Clang builds
@@ -94,8 +180,9 @@ resolved GNU linker with the system startup objects and C library. Read
 `link.log` for that invocation.
 
 `report.json` records tool paths and versions, the commands and elapsed
-times in nanoseconds, every translation's compiler and input, and byte
-counts and SHA-256 identities for the sources and artifacts. Its `image`
+times in nanoseconds, every translation's compiler and input, its measured
+source, assembly, shared-workspace, peak-node, function and object charges,
+and byte counts and SHA-256 identities for the sources and artifacts. Its `image`
 identity describes the linked candidate. The driver refuses an output path
 that names an input source, including a symlink or hardlink alias. A successful
 command moves the candidate to `-o` with one rename on the destination
@@ -111,12 +198,61 @@ One Linux reference run used `/usr/bin/clang` (Clang 23.1.8) and
 `/usr/bin/as`, `/usr/bin/ld` and `/usr/bin/objcopy` (GNU binutils
 2.47.20260726). The 284-byte witness produced 757 bytes of raw assembly,
 a 1,040-byte assembler object, a 1,192-byte localized object and a
-13,016-byte ELF executable. Clang bootstrapped the 90,328-byte CC
-in 1.10 s. Translation took 1.3 ms, assembly 2.1 ms, the relocatable link
+13,016-byte ELF executable. Clang bootstrapped the 108,136-byte full-profile
+CC in 1.14 s. Translation took 1.3 ms, assembly 1.9 ms, the relocatable link
 2.1 ms, localization 1.5 ms, entry compilation 638 ms, final linking
 32 ms, publication under 1 ms and execution about 1 ms. The complete
 build took 2.00 s. The same host built the 13,392-byte FILTER executable
 in 1.36 s and ran it in about 1 ms.
+
+### Run the compiler calculations
+
+[The calculation source](arithmetic.c) copies the expressions that bound a
+decimal digit, align a record offset and advance or inspect a packed parameter
+signature. [The Linux checks](test_linux.py) supply small independent callers
+and run the resulting AMD64 programs through the same production CC path.
+
+```sh
+python3 -B compiler/test_linux.py \
+  LinuxChecks.test_compiler_record_offset_alignment_expressions \
+  LinuxChecks.test_compiler_decimal_limit_diagnostics_and_retry \
+  LinuxChecks.test_unsigned_right_shift_keeps_the_left_operand_width \
+  LinuxChecks.test_compiler_packed_parameter_type_expressions
+```
+
+The alignment caller covers 0, 1, 7, 8 and 9 at an eight-byte boundary and
+keeps `0x80000000u` intact. It checks that 4,294,967,288 stays aligned and
+that rounding 4,294,967,289 returns the fixture's overflow sentinel of zero.
+The fixture copies the production guard and omits the diagnostic call. A
+separate check rounds 4,294,967,295 to a multiple of ten so unchecked wrap
+would give four. The caller returns `0000000080000028`.
+
+The generated decimal check accepts a final digit of 5 after 429496729 and
+rejects 6. The compiler also accepts `4294967295u`, rejects `4294967296u` at
+its first source byte, preserves the saved program after both that error and
+a malformed division, and succeeds on retry. The shift caller moves the high
+bit of each unsigned width to bit zero. The packed caller constructs byte
+types 1, 2, 5, 8 and 10 and reads the first, third and fifth positions.
+It returns `0000000000018895`.
+
+For `/` and `%`, the usual arithmetic conversions must give `unsigned int`.
+Use nonzero divisors. The nine-byte sequence `movq $0, %rdx` and `divl %ecx`
+leaves the quotient in EAX. Remainder adds two bytes for `movl %edx, %eax`.
+For `>>`, the promoted left operand must be unsigned. Both shifts promote
+their operands separately. Use counts from zero through one less than the
+promoted left operand's width. Variable shifts use CL, bitwise `&` uses
+`andq`, and unsigned `>` uses `cmpq` with `seta`. The existing SysV AMD64
+interface passes these arguments in RDI then RSI and results in RAX.
+RCX and RDX are caller-saved temporaries. The instructions are inline and
+introduce no external symbol.
+
+On the reference Linux host, the 749-byte calculation source produces 2,689
+bytes of raw assembly. Its five fixed frames are 80, 48, 16, 16 and 16 bytes,
+and every function reports `helpers=0`. The [native assembly check](test_compiler.py)
+in `make test-compiler` passes this assembly directly to Mega-DOS AS, which
+produces a 787-byte COFF object with 468 bytes of code. The existing role,
+export and INTEGER conventions remain in place for
+[Buildchain #21](https://github.com/Mega-DOS/Buildchain/issues/21).
 
 ### Run Stage 0 on the same host
 
@@ -710,6 +846,17 @@ reproduced the earlier 21,763-byte compiler exactly. The
 own source and instruction identities. Keep the Core two-source control
 on its published compiler revision.
 
+That ordered stream is the independently bootstrappable base profile. The
+[full manifest](full/order) explicitly interleaves behavior-changing full
+modules with byte-identical shared base modules. `full_parts.py` checks its
+80,162-byte identity. [`cc.c`](cc.c) has one selection seam: its ordinary
+build includes `profile_base.h`, while `CC_HOSTED` includes `profile_full.h`
+and the bounded host adapters. `CC_FULL_GUEST` is named but deliberately
+unimplemented for Buildchain #43/#44. The profiles share headers, names,
+integer rules, enumerations, parameter rules and translation ownership; their
+paired IR, storage, control and AMD64 modules obey the contract in
+[`profiles.md`](profiles.md).
+
 | Part | Responsibility |
 | --- | --- |
 | [streams](parts/streams.inc) | Limits, shared state, diagnostics and byte output |
@@ -729,16 +876,14 @@ on its published compiler revision.
 | [functions](parts/functions.inc) | Call reports, exported labels and function frames |
 | [translate](parts/translate.inc) | Role request, translation loop and stream entry |
 
-The ordinary host entry is [cc.c](cc.c). It selects the parts with literal
-C includes in the same order. Compile it directly for routine host
-inspection; changing an included part is picked up by the next build without
-editing a size or digest manifest. The duplicated list in `cc.c` and
-[parts/order](parts/order) is deliberate. The host compiler follows literal
-includes, while the Stage 0 bridge needs an ordered byte-copy plan with no
-preprocessing. Keep the lists in the same order and review both when adding
-or moving a part. The public stream test
-([test_source_entry.py](test_source_entry.py)) verifies that an included
-part edit changes host compiler output; it does not compare the two lists.
+The ordinary host entry is [cc.c](cc.c). Its one conditional selects
+`profile_base.h` or `profile_full.h`; each profile lists literal C includes in
+manifest order. Compile it directly for routine base inspection. Linux defines
+`CC_HOSTED` and selects the full profile plus explicit capacities. The public
+stream test ([test_source_entry.py](test_source_entry.py)) checks both manifests,
+proves an included edit changes each build, rejects the unimplemented full
+guest seam, and requires byte-identical assembly and diagnostics for a shared
+language corpus.
 
 Build and exercise the ordinary entry without joining source parts:
 
@@ -780,18 +925,18 @@ wc -c .build/compiler/cc.c
 shasum -a 256 .build/compiler/cc.c
 ```
 
-The result is 66,374 bytes with SHA-256
-`47fda4d42784a072659b7d7ea24548398fc24325279a2980ec9bf4b9c1a322ca`.
-The largest part is 8,070 bytes. The host holds the parts and joined
-bytes together during assembly, 132,748 payload bytes plus metadata and
-interpreter overhead. During file publication the new copy needs 66,374
+The result is 72,519 bytes with SHA-256
+`4ccf4204fb73b622a47ef712f68c06ffd915ee78354bf90a363ebbf6b6da4f5b`.
+The largest part is 9,829 bytes. The host holds the parts and joined
+bytes together during assembly, 145,038 payload bytes plus metadata and
+interpreter overhead. During file publication the new copy needs 72,519
 bytes beside any retained output. A streaming implementation can fill the
 destination directly with a bounded copy buffer. On Q35 the host uploads
-the checked stream once. The guest receives seventeen 4 KiB pages for the
+the checked stream once. The guest receives eighteen 4 KiB pages for the
 source buffer. This test does not run a guest file collector.
 
-Stage 0 uses 439,278 of 507,904 arena bytes for the source and 372,904
-assembly bytes. AS produces 89,989 bytes and LD produces a 72,704-byte
+Stage 0 uses 486,457 of 507,904 arena bytes for the source and 413,938
+assembly bytes. AS produces 99,842 bytes and LD produces an 80,384-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
 exact instruction stream. The static bound remains 4,032 bytes.
 
@@ -880,7 +1025,9 @@ the same compiler instance after a failed translation.
    will need an explicit rank and range rule when long long arrives.
 3. `generate` takes the finished function IR and emits each export at
    its definition. It records source calls, result and argument ABI
-   classes, frame size and helper count in the diagnostic stream.
+   classes, frame size and helper count in the diagnostic stream. A void
+   definition records `result=none`; every supported value result records
+   `result=INTEGER`.
    `lower` emits symbolic System V AMD64 assembly. Each pending operand
    has a fixed slot.
    Saving RBP after the return address aligns RSP. The allocation is a
@@ -1014,9 +1161,13 @@ saved frame pointer and the fixed allocation in each prologue. The stream
 entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
-The 65,742-byte code section starts at 0x40001000. The first instruction
-of `expression` is at 0x4000C6B8. The splice check uses a 32-byte frame
-and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
+The 73,216-byte code section starts at 0x40001000. The first instruction
+of `expression` is at 0x4000D768. A host regression marks that label global
+only in a private assembly copy, reads its native COFF offset relative to
+`program_main`, and resolves `program_main` through the linked PE entry CALL
+and reviewed 12-byte stub. The marked and unmarked PE images must be identical.
+The splice check uses a 32-byte frame and finishes before recursive parsing.
+The `fits` leaf charges 48 bytes,
 including its return slot and saved RBP. Its calls from `put` and
 `compile_stream` leave the deepest path unchanged.
 
@@ -1084,15 +1235,15 @@ second exit or a change in the required call depths fails the check.
 
 ### Refuse one page short
 
-Two temporary copies of the same 72,704-byte compiler differ from the
+Two temporary copies of the same 80,384-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
-64 bytes beyond the static bound. This compiler needs 37 frames
+64 bytes beyond the static bound. This compiler needs 38 frames
 including the image, launch record, stack and leaf table. An 8 KiB request
-needs 38. The normal 16 KiB request needs 40.
+needs 39. The normal 16 KiB request needs 41.
 
 Suspend the smaller compiler, hold the remaining physical frames and abort
-it to return exactly 37 frames. The monitor must refuse the 38-frame launch
-without changing buffer or frame ownership. The 37-frame launch then uses
+it to return exactly 38 frames. The monitor must refuse the 39-frame launch
+without changing buffer or frame ownership. The 38-frame launch then uses
 the same input and destinations successfully. Release the held frames and
 retry both the refused compiler and the original NATIVE. Require identical
 assembly and diagnostics, unchanged input and saved output, and a second
@@ -1103,10 +1254,13 @@ figures in `compiler_stack.pressure` for compiler costs.
 ## Implementation gaps
 
 This is the first working path toward [C23](https://github.com/Mega-DOS/Design/blob/main/docs/adr/0002-restricted-c.md).
-It handles ASCII input, simple unescaped printable character literals,
+It handles ASCII input, simple unescaped printable character literals and
+zero-terminated string literals with six simple escapes,
 decimal and hexadecimal integers with optional unsigned suffix, `true`, `false`,
 parentheses, unary minus, logical negation, addition, subtraction, multiplication,
-`<`, `<=`, `>`, `>=`, `==`, short-circuit `&&` and `||`, conditional expressions
+`unsigned int` division (`/`) and remainder (`%`), left shifts
+(`<<`), unsigned right shifts (`>>`), bitwise AND (`&`), less-than (`<`) and greater-than (`>`)
+comparisons, `<=`, `>=`, `==`, short-circuit `&&` and `||`, conditional expressions
 and calls to earlier helpers.
 An external prototype accepts `void` or up to five optionally named
 parameters. Each can be an integer including a named enum, a complete
@@ -1116,8 +1270,10 @@ Compatible declarations share a
 signature. AS receives one `.extern` per referenced helper. A conflicting
 declaration points to the later name. A missing or extra argument points
 to the closing parenthesis, extra comma or unexpected first argument.
-Only prototypes may return void or take records by value. Calls support
-[void statements and two-field literals](#call-a-void-function).
+Only prototypes may take records by value. Calls support
+[void statements and two-field literals](#call-a-void-function). Void
+definitions can end at the closing brace, with `return;`, or with a guarded
+`if` that returns no value. A value on any void return is refused.
 Definitions require names
 for all parameters. Pointer arguments preserve the tag and may add
 `const` to the pointee. Literal zero can supply a null pointer.
@@ -1126,16 +1282,18 @@ computed. AS can load R8 only from an immediate. For an int or long
 parameter of either signedness or a named enum, CC accepts a fifth argument if parsing
 produces a literal node from 0 to 2,147,483,647. This includes record
 layout queries folded to a literal. CC refuses other cases before emission.
-Each definition has an integer result, a final return and optional guarded returns.
+Each non-void definition has an integer result, a final return and optional guarded returns.
 [FILTER](filter.md) adds a limited form of local declaration, fixed byte
-arrays, stores and non-nested loops. The entry is
+arrays, stores and non-nested loops. Character-pointer parameters support
+indexed reads with an integer expression, and scalar locals support `+=`.
+The entry is
 `long program_main(void)`. A helper can be local with `static` or
 exported from a separate translation.
 
 Everything outside those forms remains implementation work. In particular,
 general address-taking and dereference, pointer arithmetic, more integer ranks,
-escaped and wide character literals, shifts, division, remainder, `!=`,
-bitwise operations,
+escaped and wide character literals, signed and 64-bit division and remainder,
+signed right shifts, `!=`, and bitwise operations other than `&`,
 general statements and declarations, more arguments, general preprocessing,
 general aggregate values, floating point and definitions after an emitted import
 remain open.

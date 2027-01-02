@@ -20,6 +20,8 @@ static unsigned TOKEN_LESS_EQUAL;
 static unsigned TOKEN_EQUAL;
 static unsigned TOKEN_GREATER_EQUAL;
 static unsigned TOKEN_LOGICAL_OR;
+static unsigned TOKEN_SHIFT_LEFT;
+static unsigned TOKEN_SHIFT_RIGHT;
 static unsigned OP_LESS;
 static unsigned OP_LESS_EQUAL;
 static unsigned OP_GREATER;
@@ -27,6 +29,9 @@ static unsigned OP_GREATER_EQUAL;
 static unsigned OP_EQUAL;
 static unsigned OP_LOGICAL_AND;
 static unsigned OP_LOGICAL_OR;
+static unsigned OP_SHIFT_LEFT;
+static unsigned OP_SHIFT_RIGHT;
+static unsigned OP_BIT_AND;
 
 // Stage 0 supports one initialized record table and one zero-filled
 // table of unsigned fields. Each has one owner here. All storage is
@@ -57,6 +62,11 @@ static void initialize_opcodes(void) {
     OP_EQUAL = 20;
     OP_LOGICAL_AND = 21;
     OP_LOGICAL_OR = 22;
+    TOKEN_SHIFT_LEFT = 129;
+    TOKEN_SHIFT_RIGHT = 130;
+    OP_SHIFT_LEFT = 23;
+    OP_SHIFT_RIGHT = 24;
+    OP_BIT_AND = 25;
 }
 
 // Once input ends, stage assembly immediately after its last byte.

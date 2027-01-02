@@ -167,7 +167,7 @@ remains 16-byte aligned at each call. The expected instructions use no
 red zone. This is a static bound for FILTER. The separate [compiler
 stack trace](README.md#measure-the-compiler-stack) checks a 4,032-byte
 bound in NATIVE. The [current compiler image](ir.md#cost) requires
-40 frames. The original FILTER measurements used 29 frames for NATIVE,
+41 frames. The original FILTER measurements used 29 frames for NATIVE,
 248 for ordinary AS, 140 for ordinary LD and eight each for FILTER and
 the probe. The private zero-filled page costs one frame. Named buffers
 peaked at 671,744 bytes during bootstrap and 184,320 during those trials.
