@@ -82,7 +82,7 @@ static void filter(const char *caller) {
     assert(names[5] == 216 && params[5] == U8 && results[5] == U8);
     check_node(15, CALL, I64, 389, 0, 3);
     check_node(16, '=', I64, 382, 15, 3);
-    check_node(21, '<', I32, 416, 20, 19);
+    check_node(21, OP_LESS, I32, 416, 20, 19);
     check_node(22, LOOP, NONE, 406, 21, 0);
     check_node(23, LOCAL, I64, 444, 3, 0);
     check_node(24, CONVERT, U8, 444, 23, 0);

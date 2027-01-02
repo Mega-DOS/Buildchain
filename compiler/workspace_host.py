@@ -18,6 +18,9 @@ class WorkspaceChecks:
                   re.findall(rb"(?m)^(\w+):\n .zero (\d+)$", asm)}
         for row, size in (
                 (b"workspace", ws.SPACE), (b"diagnostics", 4096),
+                (b"TOKEN_ARROW TOKEN_LOGICAL_AND TOKEN_LESS_EQUAL TOKEN_EQUAL "
+                 b"TOKEN_GREATER_EQUAL TOKEN_LOGICAL_OR OP_LESS OP_LESS_EQUAL "
+                 b"OP_GREATER OP_GREATER_EQUAL OP_EQUAL OP_LOGICAL_AND OP_LOGICAL_OR", 52),
                 (b"digits length used logged error bad", 34),
                 (b"pos start token number number_type", 20),
                 (b"file_begin limit line_head file_row headers visits", 24),

@@ -10,6 +10,24 @@ enum { NONE, BOOL, CHAR, I8, U8, I16, U16, I32, U32, I64, U64 };
 enum { DEFINED, DECLARED, IMPORTED, EXPORTED };
 enum { LITERAL, CONVERT, PARAM, CALL, NEGATE, SELECT, LOCAL, GUARD, LOOP };
 
+// Lexical compound tokens and typed IR operations occupy separate ranges.
+// The reviewed Stage 0 has a fixed 32-enumerator budget, already consumed by
+// the public limits and IR types above. These named opcode objects are set once
+// at entry and never mutated while a translation is live.
+static unsigned TOKEN_ARROW;
+static unsigned TOKEN_LOGICAL_AND;
+static unsigned TOKEN_LESS_EQUAL;
+static unsigned TOKEN_EQUAL;
+static unsigned TOKEN_GREATER_EQUAL;
+static unsigned TOKEN_LOGICAL_OR;
+static unsigned OP_LESS;
+static unsigned OP_LESS_EQUAL;
+static unsigned OP_GREATER;
+static unsigned OP_GREATER_EQUAL;
+static unsigned OP_EQUAL;
+static unsigned OP_LOGICAL_AND;
+static unsigned OP_LOGICAL_OR;
+
 // Stage 0 supports one initialized record table and one zero-filled
 // table of unsigned fields. Each has one owner here. All storage is
 // static, with one active stream and one active function at a time.
@@ -23,6 +41,23 @@ struct function_ir {
     unsigned locals, slots;
 };
 static struct function_ir body[1];
+
+static void initialize_opcodes(void) {
+    unsigned code = 128;
+    TOKEN_ARROW = code;
+    TOKEN_LOGICAL_AND = 166;
+    TOKEN_LESS_EQUAL = 188;
+    TOKEN_EQUAL = 189;
+    TOKEN_GREATER_EQUAL = 190;
+    TOKEN_LOGICAL_OR = 252;
+    OP_LESS = 16;
+    OP_LESS_EQUAL = 17;
+    OP_GREATER = 18;
+    OP_GREATER_EQUAL = 19;
+    OP_EQUAL = 20;
+    OP_LOGICAL_AND = 21;
+    OP_LOGICAL_OR = 22;
+}
 
 // Once input ends, stage assembly immediately after its last byte.
 // Offsets into the original source remain valid through translation.

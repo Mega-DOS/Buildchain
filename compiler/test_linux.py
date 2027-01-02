@@ -96,6 +96,28 @@ class LinuxChecks(unittest.TestCase):
                 self.assertEqual(self.run_program(bytes((byte,))),
                                  (0, b"", b"", f"{expected:016x}\n".encode()))
 
+    def test_signed_and_unsigned_relations_have_distinct_true_and_false_results(self):
+        source = self.source(
+            "relations.c",
+            b"static long signed_relations(long low, long high) {\n"
+            b"return (low < high) + 2 * (high < low)\n"
+            b"+ 4 * (low <= high) + 8 * (high <= low)\n"
+            b"+ 16 * (high > low) + 32 * (low > high)\n"
+            b"+ 64 * (high >= low) + 128 * (low >= high)\n"
+            b"+ 256 * (low == low) + 512 * (low == high);\n}\n"
+            b"static long unsigned_relations(unsigned low, unsigned high) {\n"
+            b"return (low < high) + 2 * (high < low)\n"
+            b"+ 4 * (low <= high) + 8 * (high <= low)\n"
+            b"+ 16 * (high > low) + 32 * (low > high)\n"
+            b"+ 64 * (high >= low) + 128 * (low >= high)\n"
+            b"+ 256 * (low == low) + 512 * (low == high);\n}\n"
+            b"long program_main(void) {\n"
+            b"return signed_relations(-2, 1)\n"
+            b"+ 1024 * unsigned_relations(1, 4294967295);\n}\n")
+        built = self.build(source)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000055555\n"))
+
     def test_logical_operators_short_circuit_and_test_the_full_word(self):
         source = self.source(
             "short-circuit.c",
@@ -104,12 +126,15 @@ class LinuxChecks(unittest.TestCase):
             b"static unsigned long visit(long mark, unsigned long value) {\n"
             b"write_byte(mark);\nreturn value;\n}\n"
             b"long stream_main(void) {\n"
-            b"return (1 || 0 && visit('A', wide(4294967295)))\n"
-            b"+ (0 || 1 && visit('C', wide(4294967295))) * 2\n"
-            b"+ (1 && visit('D', wide(4294967295))) * 4;\n}\n")
+            b"return (0 && visit('A', wide(4294967295)))\n"
+            b"+ (1 || visit('B', wide(4294967295)))\n"
+            b"+ (1 && visit('C', wide(4294967295))) * 2\n"
+            b"+ (0 || visit('D', wide(4294967295))) * 4\n"
+            b"+ (1 || 0 && visit('E', wide(4294967295))) * 8\n"
+            b"+ (0 || 1 && visit('F', wide(4294967295))) * 16;\n}\n")
         built = self.build(source, options=("--stream",))
         self.assertEqual(built.returncode, 0, built.stderr.decode())
-        self.assertEqual(self.run_program(), (0, b"CD", b"", b"0000000000000007\n"))
+        self.assertEqual(self.run_program(), (0, b"CDF", b"", b"000000000000001f\n"))
 
     def test_link_separately_translated_caller_and_edited_helper(self):
         role = b"#pragma megados role program\n"

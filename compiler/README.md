@@ -780,18 +780,18 @@ wc -c .build/compiler/cc.c
 shasum -a 256 .build/compiler/cc.c
 ```
 
-The result is 64,428 bytes with SHA-256
-`5ef91eccf6911d7b1b543e956d611cb9638da994b5ba805782da668d405c5f31`.
-The largest part is 8,142 bytes. The host holds the parts and joined
-bytes together during assembly, 128,856 payload bytes plus metadata and
-interpreter overhead. During file publication the new copy needs 64,428
+The result is 66,374 bytes with SHA-256
+`47fda4d42784a072659b7d7ea24548398fc24325279a2980ec9bf4b9c1a322ca`.
+The largest part is 8,070 bytes. The host holds the parts and joined
+bytes together during assembly, 132,748 payload bytes plus metadata and
+interpreter overhead. During file publication the new copy needs 66,374
 bytes beside any retained output. A streaming implementation can fill the
 destination directly with a bounded copy buffer. On Q35 the host uploads
-the checked stream once. The guest receives one 64 KiB page-rounded
+the checked stream once. The guest receives seventeen 4 KiB pages for the
 source buffer. This test does not run a guest file collector.
 
-Stage 0 uses 433,056 of 507,904 arena bytes for the source and 368,628
-assembly bytes. AS produces 88,473 bytes and LD produces a 72,192-byte
+Stage 0 uses 439,278 of 507,904 arena bytes for the source and 372,904
+assembly bytes. AS produces 89,989 bytes and LD produces a 72,704-byte
 compiler. The [stack proof](compiler_stack.py) remains tied to that
 exact instruction stream. The static bound remains 4,032 bytes.
 
@@ -1014,8 +1014,8 @@ saved frame pointer and the fixed allocation in each prologue. The stream
 entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
-The 65,227-byte code section starts at 0x40001000. The first instruction
-of `expression` is at 0x4000C11E. The splice check uses a 32-byte frame
+The 65,742-byte code section starts at 0x40001000. The first instruction
+of `expression` is at 0x4000C6B8. The splice check uses a 32-byte frame
 and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
 including its return slot and saved RBP. Its calls from `put` and
 `compile_stream` leave the deepest path unchanged.
@@ -1084,7 +1084,7 @@ second exit or a change in the required call depths fails the check.
 
 ### Refuse one page short
 
-Two temporary copies of the same 72,192-byte compiler differ from the
+Two temporary copies of the same 72,704-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
 64 bytes beyond the static bound. This compiler needs 36 frames
 including the image, launch record, stack and leaf table. An 8 KiB request

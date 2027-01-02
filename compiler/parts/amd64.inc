@@ -143,13 +143,13 @@ static void lower(unsigned id, unsigned live) {
         // Only AL is defined for a bool result. Ignore any high bits.
         if (t == BOOL) emit(" movzbq %al, %rax\n");
         else canonical(t);
-    } else if (kind == '&' + 128 || kind == '|' + 128) {
+    } else if (logical_operation(kind)) {
         struct translation *u = &unit[0];
         unsigned done = u->labels;
         u->labels = done + 2;
         lower(a, live);
         emit(" testq %rax, %rax\n");
-        emit(kind == '&' + 128 ? " je " : " jne ");
+        emit(kind == OP_LOGICAL_AND ? " je " : " jne ");
         label(done);
         emit("\n");
         lower(b, live);
@@ -158,7 +158,7 @@ static void lower(unsigned id, unsigned live) {
         emit("\n");
         label(done);
         emit(":\n");
-        immediate(kind == '|' + 128);
+        immediate(kind == OP_LOGICAL_OR);
         label(done+1);
         emit(":\n");
     } else if (kind == SELECT) {
@@ -194,14 +194,13 @@ static void lower(unsigned id, unsigned live) {
         if (kind == '+') emit(" addq %rcx, %rax\n");
         else if (kind == '-') emit(" subq %rcx, %rax\n");
         else if (kind == '*') emit(" imulq %rcx, %rax\n");
-        else if (kind == '<' || kind == '>' || kind == '<' + 128 ||
-                 kind == '>' + 128 || kind == '=' + 128) {
+        else if (comparison_operation(kind)) {
             emit(" cmpq %rcx, %rax\n");
             bool u = type[a] == U32 || type[a] == U64;
-            if (kind == '=' + 128) emit(" sete %al\n");
-            else if (kind == '<') emit(u ? " setb %al\n" : " setl %al\n");
-            else if (kind == '>') emit(u ? " seta %al\n" : " setg %al\n");
-            else if (kind == '<' + 128) emit(u ? " setbe %al\n" : " setle %al\n");
+            if (kind == OP_EQUAL) emit(" sete %al\n");
+            else if (kind == OP_LESS) emit(u ? " setb %al\n" : " setl %al\n");
+            else if (kind == OP_GREATER) emit(u ? " seta %al\n" : " setg %al\n");
+            else if (kind == OP_LESS_EQUAL) emit(u ? " setbe %al\n" : " setle %al\n");
             else emit(u ? " setae %al\n" : " setge %al\n");
             emit(" movzbq %al, %rax\n");
         }

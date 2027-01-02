@@ -119,14 +119,14 @@ static void next(void) {
         // A distinct token outside the input alphabet. Whitespace
         // between '-' and '>' must never form an arrow.
         if (c == '-' && peek() == '>') {
-            token = 128;
+            token = TOKEN_ARROW;
             pos += 1;
         }
-        else if (((c == '<' || c == '>' || c == '=') && peek() == '=') ||
-                 ((c == '&' || c == '|') && peek() == c)) {
-            token = c + 128;
-            pos += 1;
-        }
+        else if (c == '<' && peek() == '=') { token = TOKEN_LESS_EQUAL; pos += 1; }
+        else if (c == '>' && peek() == '=') { token = TOKEN_GREATER_EQUAL; pos += 1; }
+        else if (c == '=' && peek() == '=') { token = TOKEN_EQUAL; pos += 1; }
+        else if (c == '&' && peek() == '&') { token = TOKEN_LOGICAL_AND; pos += 1; }
+        else if (c == '|' && peek() == '|') { token = TOKEN_LOGICAL_OR; pos += 1; }
         else if ((c == '-' || c == '+') && c == peek()) fail(start, "unsupported operator");
     } else fail(start, "invalid byte");
 }

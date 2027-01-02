@@ -63,6 +63,7 @@ static unsigned separator(unsigned at) {
 }
 
 static void index_headers(void) {
+    initialize_opcodes();
     limit = separator(0);
     files[2] = limit;
     if (limit == length) return;
