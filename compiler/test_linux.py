@@ -27,11 +27,13 @@ class LinuxChecks(unittest.TestCase):
         return subprocess.run([sys.executable, "-B", HERE / "linux.py", "-o", output or self.exe,
                                *options, *sources], capture_output=True, timeout=60)
 
-    def run_program(self, data=b"", output=subprocess.PIPE):
+    def run_program(self, data=b"", output=subprocess.PIPE, input_stream=None,
+                    diagnostics=subprocess.PIPE):
         with tempfile.TemporaryFile() as result:
             fd = result.fileno()
-            run = subprocess.run([self.exe, str(fd)], pass_fds=(fd,), input=data,
-                                 stdout=output, stderr=subprocess.PIPE, timeout=10)
+            run = subprocess.run([self.exe, str(fd)], pass_fds=(fd,), stdin=input_stream,
+                                 input=data if input_stream is None else None,
+                                 stdout=output, stderr=diagnostics, timeout=10)
             result.seek(0)
             return run.returncode, run.stdout, run.stderr, result.read()
 
@@ -217,6 +219,31 @@ class LinuxChecks(unittest.TestCase):
         with os.fdopen(writer, "wb") as closed_pipe:
             self.assertEqual(self.run_program(data, output=closed_pipe),
                              (0, None, b"", b"0000000000000002\n"))
+
+    def test_stream_grants_require_the_correct_descriptor_direction(self):
+        source = self.source("grants.c", b"long have_input(void);\nlong have_output(void);\n"
+                             b"long have_log(void);\nlong stream_main(void) {\n"
+                             b"return have_input() + 2 * have_output() + 4 * have_log();\n}\n")
+        built = self.build(source, options=("--stream",))
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000007\n"))
+        path = self.work / "redirected"
+        with path.open("wb") as write_only, path.open("rb") as read_only:
+            for redirect, answer in (
+                ({"input_stream": write_only}, b"0000000000000006\n"),
+                ({"output": read_only}, b"0000000000000005\n"),
+                ({"diagnostics": read_only}, b"0000000000000003\n"),
+            ):
+                with self.subTest(redirect=list(redirect)):
+                    status, _, _, result = self.run_program(**redirect)
+                    self.assertEqual((status, result), (0, answer))
+
+        path_only = os.open(path, os.O_PATH)
+        try:
+            status, _, _, result = self.run_program(input_stream=path_only)
+            self.assertEqual((status, result), (0, b"0000000000000006\n"))
+        finally:
+            os.close(path_only)
 
     def test_report_identifies_the_translator_and_unedited_assembly(self):
         source = self.source("ordinary.c", b"#pragma megados role program\n"

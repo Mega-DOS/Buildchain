@@ -1,7 +1,7 @@
 /* Linux entry for production CC output.
  * Mega-DOS contributors and OpenAI Codex. MIT, see ../LICENSE.
  */
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -14,9 +14,16 @@
 #ifdef COUNTED_STREAMS
 #define ENTRY stream_main
 
-long have_input(void) { return fcntl(STDIN_FILENO, F_GETFD) >= 0; }
-long have_output(void) { return fcntl(STDOUT_FILENO, F_GETFD) >= 0; }
-long have_log(void) { return fcntl(STDERR_FILENO, F_GETFD) >= 0; }
+static long have_stream(int fd, int direction) {
+    int flags = fcntl(fd, F_GETFL);
+    if (flags < 0 || (flags & O_PATH)) return 0;
+    int access = flags & O_ACCMODE;
+    return access == direction || access == O_RDWR;
+}
+
+long have_input(void) { return have_stream(STDIN_FILENO, O_RDONLY); }
+long have_output(void) { return have_stream(STDOUT_FILENO, O_WRONLY); }
+long have_log(void) { return have_stream(STDERR_FILENO, O_WRONLY); }
 
 long read_byte(void) {
     unsigned char byte;
