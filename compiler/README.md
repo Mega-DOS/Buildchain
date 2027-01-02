@@ -999,8 +999,9 @@ on its published compiler revision.
 
 That ordered stream is the independently bootstrappable base profile. The
 [full manifest](full/order) explicitly interleaves behavior-changing full
-modules with byte-identical shared base modules. `full_parts.py` checks its
-80,162-byte identity. [`cc.c`](cc.c) has one selection seam: its ordinary
+modules with byte-identical shared base modules. `full_parts.py` checks the
+116,893-byte identity recorded above. [`cc.c`](cc.c) has one selection seam:
+its ordinary
 build includes `profile_base.h`, while `CC_HOSTED` includes `profile_full.h`
 and the bounded host adapters. `CC_FULL_GUEST` is named but deliberately
 unimplemented for Buildchain #43/#44. The profiles share headers, names,
