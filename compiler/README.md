@@ -54,11 +54,12 @@ translate them separately, as in the [caller and helper](#request-ordinary-progr
 example. A helper edit changes that result from `000000000000002a` to
 `000000000000002b`.
 
-For a counted stream program, select `--stream`. The fixed Linux runtime
-calls `stream_main` and serves single-byte reads and writes on the three
-standard descriptors. Reads distinguish EOF and an I/O error. Writes report
-success, a full destination or another I/O error. Both FILTER files go
-through production CC.
+For a counted stream program, declare `long stream_main(void)` and select
+`--stream`. The fixed Linux runtime calls that entry and serves single-byte
+reads and writes on the three standard descriptors. A descriptor grants
+access only if its open mode allows the requested direction. Reads
+distinguish EOF and an I/O error. Writes report success, a full destination
+or another I/O error. Both FILTER files go through production CC.
 
 ```sh
 python3 -B compiler/linux.py --stream -o "$work/filter" compiler/filter.c compiler/transform.c
@@ -84,29 +85,38 @@ GNU AS reads the separate `.elf.s` files. The driver removes an exact
 leading `.role program` line, aligns the base of the first `.bss`
 declaration to eight bytes and appends the ELF non-executable stack note.
 The program instructions, labels and compiler-supplied padding pass through
-verbatim. Clang compiles [the fixed Linux entry](linux_runtime.c) and
-invokes the resolved GNU linker with the system startup objects and C
-library. Read `link.log` for that invocation.
+verbatim. The driver checks the compiler's diagnostic records for exactly
+one selected function with no arguments. GNU LD combines the translated
+objects, resolving their mutual references. GNU objcopy makes all other
+program definitions local while leaving stream imports available to link.
+Clang compiles [the fixed Linux entry](linux_runtime.c) and invokes the
+resolved GNU linker with the system startup objects and C library. Read
+`link.log` for that invocation.
 
 `report.json` records tool paths and versions, the commands and elapsed
 times in nanoseconds, every translation's compiler and input, and byte
 counts and SHA-256 identities for the sources and artifacts. Its `image`
-identity describes the linked candidate. A successful command moves the
-candidate to `-o` with one rename after linking and recording evidence on
-the destination filesystem. An existing regular executable retains its mode
-on replacement. A failed compile or link leaves its bytes and mode intact.
+identity describes the linked candidate. The driver refuses an output path
+that names an input source, including a symlink or hardlink alias. A successful
+command moves the candidate to `-o` with one rename on the destination
+filesystem. An existing executable retains its ordinary permission bits
+on replacement. A non-executable file takes the candidate's executable mode.
+The report records a rejected publication and retains the staged image.
+A failed compile, link or publication leaves a saved executable runnable.
 To exercise a counted short write, pass `--assembly-limit 8`. The attempt
 retains the eight-byte prefix and the diagnostic. Run the saved executable
 after the failure, then repeat the build with the default capacity.
 
-One Linux reference run used `/usr/bin/clang` (Clang 23.1.8),
-`/usr/bin/as` and `/usr/bin/ld` (GNU binutils 2.47.20260726). The witness
-source was 284 bytes. It produced 757 bytes of raw assembly, a 1,040-byte
-object and a 13,016-byte ELF executable. The 90,328-byte CC bootstrapped
-in 999 ms. Translation took 1.3 ms, assembly 2.3 ms, entry compilation
-33 ms, linking 30 ms and execution about 1 ms. The complete build took
-1.13 s. Expect results to be stable across edits and retries according to
-the source, with sizes and times depending on the host tools.
+One Linux reference run used `/usr/bin/clang` (Clang 23.1.8) and
+`/usr/bin/as`, `/usr/bin/ld` and `/usr/bin/objcopy` (GNU binutils
+2.47.20260726). The 284-byte witness produced 757 bytes of raw assembly,
+a 1,040-byte assembler object, a 1,192-byte localized object and a
+13,016-byte ELF executable. Clang bootstrapped the 90,328-byte CC
+in 1.10 s. Translation took 1.3 ms, assembly 2.1 ms, the relocatable link
+2.1 ms, localization 1.5 ms, entry compilation 638 ms, final linking
+32 ms, publication under 1 ms and execution about 1 ms. The complete
+build took 2.00 s. The same host built the 13,392-byte FILTER executable
+in 1.36 s and ran it in about 1 ms.
 
 ### Run Stage 0 on the same host
 
@@ -116,17 +126,18 @@ and LD for its Linux executable.
 
 ```sh
 stage0=.build/stage0-linux
+stage0_clang=${CLANG:-clang}
 mkdir -p "$stage0"
 for tool in ccstream as ld; do
-    clang -std=c23 -Wall -Wextra -Werror -O2 \
+    "$stage0_clang" -std=c23 -Wall -Wextra -Werror -O2 \
         "experiments/$tool/bootstrap.c" experiments/ld/bootstrap_host.c -o "$stage0/$tool"
 done
-clang -std=c23 -Wall -Wextra -Werror -O2 -c compiler/linux_runtime.c -o "$stage0/entry.o"
+"$stage0_clang" -std=c23 -Wall -Wextra -Werror -O2 -c compiler/linux_runtime.c -o "$stage0/entry.o"
 linux_ld=$(command -v ld)
 stage0_run() {
     "$stage0/ccstream" 32768 4096 <"$1" >"$stage0/linear.s" 2>"$stage0/linear.log" &&
     as --64 -o "$stage0/linear.o" "$stage0/linear.s" &&
-    clang --ld-path="$linux_ld" -no-pie -Wl,-z,noexecstack \
+    "$stage0_clang" --ld-path="$linux_ld" -no-pie -Wl,-z,noexecstack \
         -o "$stage0/linear" "$stage0/linear.o" "$stage0/entry.o" &&
     "$stage0/linear" 3 3>"$stage0/result" &&
     cat "$stage0/result"
