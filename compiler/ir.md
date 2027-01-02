@@ -185,9 +185,10 @@ heap or concurrent entry.
   retain the name, offset and type, including pointer and base
   qualification. Fields use codes 11–26 for either kind of tag.
   Structure ranges start at word 80 or later. Enum ranges index words
-  272–335. Static object rows occupy words 336–399. The low 16 bits of
-  each [enumerator](parts/enums.inc) locate its declaration in the
-  40,960-byte workspace. The upper bits hold its value, at most 63.
+  272–335. Static object rows occupy words 336–399. In the fixed adapter, the
+  low 16 bits of each [enumerator](parts/enumfixed.inc) locate its declaration
+  in the 40,960-byte workspace. The upper bits hold its value, at most 63.
+  The hosted adapter uses separate wide name and value rows.
   Each use becomes an `I32` literal at the use site. A layout query
   resolves to one `LITERAL` row with type `U64`, the operator's physical
   byte and the computed value. Lowering needs no tag or member lookup.

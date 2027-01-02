@@ -74,11 +74,18 @@ test-compiler: test-compiler-entry
 	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_stage0_source.py
 	$(PYTHON) -B compiler/test_compiler.py
 
-.PHONY: compiler-linux test-compiler-linux test-compiler-preprocessor
+.PHONY: compiler-linux compiler-scale test-compiler-linux test-compiler-preprocessor test-compiler-scale
 compiler-linux:
 	$(PYTHON) -B compiler/linux.py --clang "$(CLANG)" -o .build/compiler-linux/witness compiler/witness.c
 
-test-compiler-linux: test-compiler-preprocessor
+compiler-scale:
+	$(PYTHON) -B compiler/scale.py --clang "$(CLANG)" \
+		--output .build/compiler-scale/program .build/compiler-scale/sources
+
+test-compiler-scale:
+	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_scale.py
+
+test-compiler-linux: test-compiler-preprocessor test-compiler-scale
 	CLANG="$(CLANG)" $(PYTHON) -B compiler/test_linux.py
 
 test-compiler-preprocessor:

@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from shutil import copy2, copytree, which
 
 import host
 
@@ -234,6 +235,14 @@ class LinuxChecks(unittest.TestCase):
                                      if stream == 1 else b"")
                     for kind, path in paths.items():
                         self.assertEqual(path.read_bytes(), b"" if kind == "capture" else body)
+    def source_at(self, name, body, mark, offset):
+        request = b"#pragma megados role program\n/*"
+        tail = b"*/\n"
+        padding = offset - len(request) - len(tail) - body.index(mark)
+        self.assertGreaterEqual(padding, 0)
+        contents = request + b"x" * padding + tail + body
+        self.assertEqual(contents.index(mark), offset)
+        return self.source(name, contents)
 
     def test_witness_keeps_the_high_word_of_the_result(self):
         built = self.build(HERE / "witness.c")
@@ -302,14 +311,14 @@ class LinuxChecks(unittest.TestCase):
         self.source("second/tail.h", b"#error second root\n")
         header = b"long tail(void) { return 22; }\n"
         tail = self.source("first/tail.h", header)
-        options = ("-I", "first", "-I", "second")
-        built = self.build(root, options=options, cwd=self.work)
+        search = ("-I", "first", "-I", "second")
+        built = self.build(root, options=("--workspace-limit", "40960", *search), cwd=self.work)
         self.assertEqual(built.returncode, 0, built.stderr.decode())
         self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000029\n"))
         evidence = Path(built.stdout.decode().strip())
         assembly = (evidence / "0.s").read_bytes()
 
-        command = [evidence / "CC", "32768", "8192", "--source", root, *options]
+        command = [evidence / "CC", "32768", "8192", "--source", root, *search]
         remaining = 40960 - root.stat().st_size - len(header) - len(assembly)
         tail.write_bytes(header + b" " * remaining)
         exact = subprocess.run(command, cwd=self.work, stdin=subprocess.DEVNULL,
@@ -506,7 +515,7 @@ class LinuxChecks(unittest.TestCase):
             capture_output=True, timeout=60, env=environment)
         self.assertNotEqual(refused.returncode, 0)
         evidence = Path(refused.stdout.decode().strip())
-        self.assertIn(b"tokens.inc", (evidence / "bootstrap.log").read_bytes())
+        self.assertIn(b"tokens.inc", (evidence / "compiler.sources.log").read_bytes())
         self.assertFalse(output.exists())
 
         missing.rename(part)
@@ -538,7 +547,133 @@ class LinuxChecks(unittest.TestCase):
         report = json.loads((evidence / "report.json").read_text())
         identify = next(stage for stage in report["stages"] if stage["stage"] == "identify clang")
         self.assertEqual(identify["argv"], [str(wrapper), host.NO_DEFAULT_CONFIG, "--version"])
+    def test_hosted_source_offsets_cross_the_16_bit_boundary(self):
+        alias = (b"typedef long edge_alias;\n"
+                 b"long program_main(void) { edge_alias value = 7; return value; }\n")
+        for offset in (65535, 65536):
+            with self.subTest(alias_offset=offset):
+                source = self.source_at(f"alias-{offset}.c", alias, b"edge_alias", offset)
+                built = self.build(source)
+                self.assertEqual(built.returncode, 0, built.stderr.decode())
+                self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000007\n"))
 
+        names = (b"typedef long far_alias;\n"
+                 b"struct far_record { far_alias far_field; };\n"
+                 b"static struct far_record far_object;\n"
+                 b"enum far_enum { far_zero, far_one };\n"
+                 b"long far_helper(struct far_record *far_parameter) {\n"
+                 b"    far_alias far_local = far_parameter->far_field;\n"
+                 b"    return far_local + far_one;\n}\n"
+                 b"long program_main(void) { return far_helper(&far_object); }\n")
+        source = self.source_at("wide-offsets.c", names, b"far_alias", 70000)
+        built = self.build(source)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000001\n"))
+
+    def test_private_checkout_metacharacters_and_hostile_include_paths(self):
+        checkout = self.work / "checkout-'\"$\\\t"
+        compiler = checkout / "compiler"
+        copytree(HERE, compiler, ignore=lambda _directory, names: {
+            name for name in names if name == "__pycache__"
+        })
+        adapter = checkout / "experiments" / "ld" / "bootstrap_host.c"
+        adapter.parent.mkdir(parents=True)
+        copy2(HERE.parent / "experiments" / "ld" / "bootstrap_host.c", adapter)
+        script = compiler / "linux.py"
+        source = compiler / "witness.c"
+        self.exe = self.work / "metachar-program"
+
+        def build(environment=None):
+            return subprocess.run([sys.executable, "-B", script, "-o", self.exe, source],
+                                  capture_output=True, timeout=60, env=environment)
+
+        built = build()
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000001\n"))
+        saved = self.exe.read_bytes()
+
+        missing = compiler / "parts" / "tokens.inc"
+        missing.unlink()
+        fallback = self.work / "ambient" / "parts" / "tokens.inc"
+        fallback.parent.mkdir(parents=True)
+        copy2(HERE / "parts" / "tokens.inc", fallback)
+        hostile = os.environ.copy()
+        for variable in ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH"):
+            hostile[variable] = str(fallback.parent.parent)
+        hostile["CCC_OVERRIDE_OPTIONS"] = f"+-isystem +{fallback.parent.parent}"
+
+        refused = build(hostile)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"parts/tokens.inc", refused.stderr)
+        self.assertEqual(self.exe.read_bytes(), saved)
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000001\n"))
+
+        copy2(HERE / "parts" / "tokens.inc", missing)
+        (fallback.parent.parent / "assert.h").write_text(
+            "#error ambient include path reached compiler bootstrap\n", encoding="ascii")
+        retried = build(hostile)
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000001\n"))
+        evidence = Path(retried.stdout.decode().strip())
+        report = json.loads((evidence / "report.json").read_text())
+        self.assertEqual(report["compiler_environment"]["unset"],
+                         ["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
+                          "OBJC_INCLUDE_PATH", "CCC_OVERRIDE_OPTIONS"])
+        support = {Path(path) for path in report["support_sources"]}
+        self.assertIn((compiler / "cc.c").resolve(), support)
+        self.assertIn((compiler / "linux_cc.c").resolve(), support)
+        self.assertIn((compiler / "parts" / "preprocessor.inc").resolve(), support)
+        dependencies = (evidence / "compiler.sources").read_bytes()
+        self.assertIn(b"cc.o: cc.c", dependencies)
+        self.assertNotIn(str(checkout).encode(), dependencies)
+        names = dependencies.replace(b"\\\n", b" ").partition(b":")[2].split()
+        self.assertEqual(len(names), len(set(names)))
+        self.assertIn(b"parts/preprocessor.inc", names)
+        self.assertIn(b"host_limits.h", names)
+        discovery = next(stage for stage in report["stages"]
+                         if stage["stage"] == "identify compiler sources")
+        self.assertIn("-M", discovery["argv"])
+        self.assertNotIn("-MM", discovery["argv"])
+        for stage_name in ("identify compiler sources", "bootstrap", "runtime"):
+            stage = next(row for row in report["stages"] if row["stage"] == stage_name)
+            self.assertIn("--no-default-config", stage["argv"])
+
+    def test_clang_identification_ignores_private_default_config(self):
+        system_clang = Path(which(os.environ.get("CLANG", "clang"))).resolve()
+        clean = subprocess.run([system_clang, "--no-default-config", "--version"],
+                               capture_output=True, check=True)
+        target = next(line for line in clean.stdout.splitlines() if line.startswith(b"Target: "))
+        triple = target.removeprefix(b"Target: ").decode()
+
+        private = self.work / "private-clang"
+        private.mkdir()
+        clang = private / "clang"
+        clang.write_text(f"#!/bin/sh\nexec {system_clang} --config-user-dir={private} \"$@\"\n",
+                         encoding="ascii")
+        clang.chmod(0o755)
+        config = private / f"{triple}-clang.cfg"
+        config.write_text("--target=aarch64-unknown-linux-gnu\n", encoding="ascii")
+        hostile = os.environ.copy()
+        configured = subprocess.run([clang, "--version"], capture_output=True, check=True,
+                                    env=hostile)
+        self.assertIn(b"Target: aarch64-unknown-linux-gnu\n", configured.stdout)
+        self.assertIn(str(config).encode(), configured.stdout)
+
+        hostile["CCC_OVERRIDE_OPTIONS"] = "+--target=powerpc64-unknown-linux-gnu"
+        built = self.build(HERE / "witness.c", options=("--clang", clang), environment=hostile)
+        self.assertEqual(built.returncode, 0, built.stderr.decode())
+        evidence = Path(built.stdout.decode().strip())
+        version = (evidence / "clang.version").read_bytes()
+        self.assertIn(target + b"\n", version)
+        self.assertNotIn(b"Configuration file:", version)
+        report = json.loads((evidence / "report.json").read_text())
+        identified = next(stage for stage in report["stages"] if stage["stage"] == "identify clang")
+        self.assertEqual(identified["argv"], [str(clang), "--no-default-config", "--version"])
+        for tool in ("as", "ld", "objcopy"):
+            identified = next(stage for stage in report["stages"]
+                              if stage["stage"] == f"identify {tool}")
+            self.assertEqual(identified["argv"], [report["tools"][tool]["path"], "--version"])
+        self.assertEqual(self.run_program(), (0, b"", b"", b"0000000100000001\n"))
     def test_link_separately_translated_caller_and_edited_helper(self):
         role = b"#pragma megados role program\n"
         caller = self.source("caller.c", role + b"long helper(long);\n"
@@ -779,7 +914,12 @@ class LinuxChecks(unittest.TestCase):
                          instructions + b'.section .note.GNU-stack,"",@progbits\n')
         self.assertEqual(self.run_program(), (0, b"", b"", b"0000000000000011\n"))
         translation = report["translations"][0]
-        self.assertEqual(translation, {"source": str(source), "input": "0.source", "compiler": "CC", "headers": []})
+        self.assertEqual(translation, {
+            "source": str(source), "input": "0.source", "compiler": "CC",
+            "headers": [],
+            "requirements": {"source_bytes": 168, "assembly_bytes": 186,
+                             "workspace_bytes": 354, "peak_nodes": 2, "functions": 1},
+        })
         for label, path in (("CC", compiler), ("0.source", source), ("image", self.exe)):
             contents = path.read_bytes()
             self.assertEqual(report["artifacts"][label],

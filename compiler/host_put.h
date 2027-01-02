@@ -1,0 +1,19 @@
+/* Hosted diagnostic capacity adapter.
+ * Mega-DOS contributors and OpenAI Codex. MIT, see ../LICENSE.
+ */
+static void put(unsigned c, bool log) {
+    if (log) {
+        if (logged == LOG) fail(length, "evidence limit");
+        else {
+            diagnostics[logged] = c;
+            logged += 1;
+        }
+    } else if (!error) {
+        if (used >= OUTPUT) fail(length, "assembly limit");
+        else if (!fits(length, used + 1)) fail(length, "workspace full");
+        else {
+            workspace[SPACE - 1 - used] = c;
+            used += 1;
+        }
+    }
+}

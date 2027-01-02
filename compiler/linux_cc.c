@@ -38,7 +38,11 @@ static unsigned failed_first;
 static unsigned failed_count;
 static const char *diagnostic_path;
 static unsigned diagnostic_line;
+#ifdef CC_HOSTED
+static uint8_t host_diagnostics[LOG];
+#else
 static uint8_t host_diagnostics[4096];
+#endif
 static unsigned host_logged;
 static size_t requested_log_room;
 

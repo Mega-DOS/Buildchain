@@ -101,9 +101,9 @@ Clang compiles [the fixed Linux entry](linux_runtime.c) and invokes the
 resolved GNU linker with the system startup objects and C library. Read
 `link.log` for that invocation.
 
-`report.json` records tool paths and versions, the commands and elapsed
-times in nanoseconds, every translation's compiler and input, and byte
-counts and SHA-256 identities for the sources and artifacts. Its `image`
+`report.json` records tool paths, versions and executable sizes, the commands
+and elapsed times in nanoseconds, every translation's compiler and input, and
+byte counts and SHA-256 identities for the sources and artifacts. Its `image`
 identity describes the linked candidate. The driver refuses an output path
 that names an input source, including an acquired header or an alias. A successful
 command moves the candidate to `-o` with one rename on the destination
@@ -122,12 +122,86 @@ used `/usr/bin/clang` (Clang 23.1.8) and
 `/usr/bin/as`, `/usr/bin/ld` and `/usr/bin/objcopy` (GNU binutils
 2.47.20260726). The 284-byte witness produced 757 bytes of raw assembly,
 a 1,040-byte assembler object, a 1,192-byte localized object and a
-13,016-byte ELF executable. Clang bootstrapped the 90,328-byte CC
+13,016-byte ELF executable. Clang bootstrapped the 90,400-byte CC
 in 1.10 s. Translation took 1.3 ms, assembly 2.1 ms, the relocatable link
 2.1 ms, localization 1.5 ms, entry compilation 638 ms, final linking
 32 ms, publication under 1 ms and execution about 1 ms. The complete
 build took 2.00 s. The same host built the 13,392-byte FILTER executable
 in 1.36 s and ran it in about 1 ms.
+
+### Compile at compiler scale
+
+[Buildchain #34](https://github.com/Mega-DOS/Buildchain/issues/34) keeps a
+larger host-only qualification separate from the short Linux witness. One
+translation defines 192 reachable leaf functions, sixteen reachable
+aggregators and `program_main`. The 2,304
+independently predictable values form one arithmetic series; no generated
+function or declaration is dead. Its source is larger than the 62,368-byte
+joined compiler source, its 209 definitions exceed the compiler's current
+105 functions and its assembly exceeds the compiler's current output. Build
+and run the single translation without a Core checkout.
+
+```sh
+make compiler-scale
+work=.build/compiler-scale
+"$work/program" 3 3>"$work/result"
+cat "$work/result"
+make test-compiler-scale
+```
+
+Expect `0000000294fa2d80`. The generator's `--change 1` option changes the
+last value in the last leaf, and therefore the independent answer, by one.
+The focused check builds both variants and requires different executable
+bytes. It rebuilds hosted CC with a workspace equal to the substantive
+translation's measured source-plus-assembly charge; it does not pad or split
+the input. A further live assignment in the last leaf must report `workspace
+full` at its physical offset without publishing partial assembly or replacing
+the working executable. An exact-fit retry must reproduce the saved image
+byte for byte.
+
+For each translation, `report.json` records source, assembly, their combined
+workspace charge, peak IR rows and function count under `requirements`.
+The artifact identities and stage times account for CC, GNU AS, the
+relocatable GNU LD step, objcopy, the runtime object and the final link.
+The hosted capacity adapter defaults to a 1,048,576-byte shared backing,
+524,288 assembly bytes, 65,536 diagnostic bytes and 256 signature rows (255
+usable). The Linux driver records those bounds under `compiler_limits`;
+`--workspace-limit` can select a smaller backing for a measured run. The fixed
+Stage 0 adapter remains at 40,960 shared bytes, 32,768 assembly bytes, 4,096
+diagnostic bytes and 32 signature rows (31 usable). Both adapters use the same
+scanner, parser and emitter. GNU AS and LD have no lower configured capacity
+in this run.
+
+The fixed enum adapter packs a source offset below 65,536 with its value. The
+hosted [enum adapter](host_enum.h) keeps separate 64-bit name offsets and
+values. The Linux boundary check places a typedef at offsets 65,535 and 65,536,
+then uses a typedef, record tag, field, static object, parameter, local,
+enumerator and function after byte 70,000. All other retained source positions
+already occupy 64-bit file, name, record, local or IR-origin rows; active
+cursors are unsigned and the Linux driver caps backing at 16 MiB.
+
+The qualification also computes a 384-byte fixed-frame call path from the
+production-CC-generated System V assembly. That figure deliberately excludes
+the separately Clang-compiled Linux entry and C library; it is not a whole
+process stack bound.
+
+| Requirement | Current Stage 0 compiler build | Linux scale qualification |
+| --- | ---: | ---: |
+| Source input | 62,368 bytes | 196,023 bytes in one translation |
+| Reachable definitions | 105 compiler functions | 209 generated functions |
+| Assembly output | 350,772 bytes | 370,857 bytes |
+| Source plus assembly | 413,140 bytes in the Stage 0 arena | 566,880 bytes; exact hosted fit |
+| Stack measurement | 4,032-byte compiler bound | 384 generated-code bytes; runtime excluded |
+| Assembler product | 84,193-byte compiler object | 85,080-byte ELF object |
+| Linked program | 68,096-byte compiler PE | 94,976-byte ELF |
+
+One reference scale run used the tool versions above. Its bootstrapped CC
+was 90,400 bytes; the host executables were 137,368-byte Clang,
+829,976-byte GNU AS, 1,594,224-byte GNU LD and 189,168-byte GNU objcopy.
+The combined and localized objects were each 85,232 bytes and the fixed
+runtime object was 1,912 bytes. These host executable sizes describe that
+installation, not compiler capacities; the report records them so another
+run can identify what actually handled assembly and linking.
 
 ### Run Stage 0 on the same host
 
@@ -501,7 +575,7 @@ in the report. The guest does not supply a TUI library for this test.
 
 ### Use the complete public header
 
-[CC](parts/enums.inc) accepts named file-scope enums with one or more
+[CC](parts/enumcommon.inc) accepts named file-scope enums with one or more
 identifiers and an optional trailing comma. Each list starts at zero
 and counts up by one. The names denote `int` constants and share the
 ordinary namespace with functions and typedefs. A parameter or local
@@ -725,7 +799,12 @@ on its published compiler revision.
 
 | Part | Responsibility |
 | --- | --- |
-| [streams](parts/streams.inc) | Limits, shared state, diagnostics and byte output |
+| [preamble](parts/preamble.inc) | Fixed-width aliases and source identity |
+| [limits](parts/limits.inc) | Fixed Stage 0 capacities |
+| [state](parts/state.inc) | Translation ownership and fixed Stage 0 backing |
+| [streamhead](parts/streamhead.inc) | Stream grants, first failure and workspace arithmetic |
+| [put](parts/put.inc) | Fixed Stage 0 assembly and diagnostic capacity checks |
+| [streams](parts/streams.inc) | Text, decimal and diagnostic staging |
 | [tokens](parts/tokens.inc) | Physical source offsets, comments, numbers and names |
 | [headers](parts/headers.inc) | Supplied files, saved positions and header diagnostics |
 | [preprocessor](parts/preprocessor.inc) | Active groups, directives and object-like macro replacement |
@@ -733,7 +812,10 @@ on its published compiler revision.
 | [integers](parts/integers.inc) | LP64 promotions, common type, type spelling and integer typedefs |
 | [nodes](parts/nodes.inc) | Function storage, typed operations, byte locations and conversions |
 | [records](parts/records.inc) | Named structures, member types, checked layout and constant queries |
-| [enums](parts/enums.inc) | Named enumerations, integer constants and function result types |
+| [enumfixed](parts/enumfixed.inc) | Fixed Stage 0 enumerator lookup and packed values |
+| [enumcommon](parts/enumcommon.inc) | Shared enumeration parsing and conflict checks |
+| [enumstore](parts/enumstore.inc) | Fixed Stage 0 offset and value packing |
+| [enumtail](parts/enumtail.inc) | Shared enumeration completion and function result types |
 | [locals](parts/locals.inc) | Fixed slots, definite assignment and constant byte indices |
 | [storage](parts/storage.inc) | Static record objects, array addresses and direct field operations |
 | [parameters](parts/parameters.inc) | Signature types, named parameters and checked operands |
@@ -744,11 +826,18 @@ on its published compiler revision.
 | [translate](parts/translate.inc) | Role request, translation loop and stream entry |
 
 The ordinary host entry [cc.c](cc.c) selects the parts with literal C
-includes. The [Linux adapter](linux_cc.c) binds named file acquisition to
-those parts when building the public host executable. The next build takes
-included part edits directly from the source tree. The
-[public stream test](test_source_entry.py) verifies that an included part
-edit changes host compiler output without changing a digest or length.
+includes. The hosted path swaps only the
+[capacity](host_limits.h), [translation backing](host_state.h),
+[diagnostic capacity](host_put.h), [wide enum](host_enum.h) and
+[wide enum storage](host_enumstore.h) adapters. It gives the same
+implementation larger bounded arrays; it does not join, preprocess or
+partition a user translation. Clang's dependency output supplies the exact
+hosted include inventory recorded in `support_sources`; the driver has no
+second hand-maintained part list. The [Linux adapter](linux_cc.c) also binds
+named file acquisition to these parts. The next direct build takes an included
+part edit without changing a digest, length or ordered-source manifest. The
+public stream test ([test_source_entry.py](test_source_entry.py)) verifies that
+an included part edit changes host compiler output.
 
 Build and exercise the ordinary entry without joining source parts:
 

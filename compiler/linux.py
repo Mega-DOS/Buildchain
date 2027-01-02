@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import stat
 import subprocess
@@ -19,8 +20,20 @@ import host
 
 
 HERE = Path(__file__).resolve().parent
-ASSEMBLY_LIMIT = 32768
-NAMED_LOG_LIMIT = 8192
+DEFAULT_ASSEMBLY_LIMIT = 32768
+DEFAULT_DIAGNOSTIC_LIMIT = 8192
+HOST_ASSEMBLY_LIMIT = 524288
+HOST_DIAGNOSTIC_LIMIT = 65536
+HOST_FUNCTIONS = 256
+HOST_NODES = 128
+HOST_DEPTH = 24
+HOST_WORKSPACE = 1048576
+HOST_WORKSPACE_LIMIT = 16777216
+CFLAGS = (host.NO_DEFAULT_CONFIG, *host.CFLAGS)
+COMPILER_ENVIRONMENT_VARIABLES = (
+    "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH",
+    "CCC_OVERRIDE_OPTIONS",
+)
 
 
 def identity(data):
@@ -55,27 +68,36 @@ class Evidence:
         self.report = {"output": str(output), "tools": {}, "support_sources": {},
                        "translations": [], "stages": []}
 
-    def tool(self, key, name, version_prefix, environment=None, version_options=()):
+    def tool(self, key, name, version_prefix, arguments=("--version",), environment=None):
         path = shutil.which(name)
         if path is None:
             raise ValueError(f"tool not found: {name}")
         path = Path(path).absolute()
-        version = self.command(f"identify {key}", [path, *version_options, "--version"],
-                               f"{key}.version", f"{key}.version.log", environment)
+        version = self.command(f"identify {key}", [path, *arguments],
+                               f"{key}.version", f"{key}.version.log",
+                               environment=environment)
         if version_prefix not in version.partition(b"\n")[0]:
             raise ValueError(f"expected {version_prefix.decode()} from {path}")
         self.report["tools"][key] = {"path": str(path), "realpath": str(path.resolve()),
-                                     "version": version.decode(errors="replace").strip()}
+                                     "version": version.decode(errors="replace").strip(),
+                                     "bytes": path.resolve().stat().st_size}
         return path
 
-    def command(self, stage, args, output, diagnostics, environment=None):
+    def command(self, stage, args, output, diagnostics, source=None, cwd=None,
+                environment=None):
         started = perf_counter_ns()
-        result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True,
-                                env=environment)
-        self.report["stages"].append(
-            {"stage": stage, "argv": list(map(str, args)), "elapsed_ns": perf_counter_ns() - started,
-             "returncode": result.returncode, "stdout": output, "stderr": diagnostics}
-        )
+        options = {"capture_output": True, "cwd": cwd, "env": environment}
+        if source is None:
+            options["stdin"] = subprocess.DEVNULL
+        else:
+            options["input"] = source
+        result = subprocess.run(args, **options)
+        record = {"stage": stage, "argv": list(map(str, args)),
+                  "elapsed_ns": perf_counter_ns() - started,
+                  "returncode": result.returncode, "stdout": output, "stderr": diagnostics}
+        if cwd is not None:
+            record["cwd"] = str(cwd)
+        self.report["stages"].append(record)
         (self.work / output).write_bytes(result.stdout)
         (self.work / diagnostics).write_bytes(result.stderr)
         if result.returncode:
@@ -127,6 +149,69 @@ def elf_assembly(raw):
     return raw + b'.section .note.GNU-stack,"",@progbits\n'
 
 
+def translation_requirements(expected_source_bytes, assembly, diagnostics):
+    """Extract CC's bounded per-translation charges from its own evidence."""
+    match = re.search(rb"source=(\d+) assembly=(\d+) peak_nodes=(\d+)\r\ncompiled\r\n$",
+                      diagnostics)
+    if not match:
+        raise ValueError("missing compiler requirements")
+    source_bytes, assembly_bytes, peak_nodes = map(int, match.groups())
+    if source_bytes != expected_source_bytes or assembly_bytes != len(assembly):
+        raise ValueError("compiler requirements disagree with streams")
+    return {"source_bytes": source_bytes, "assembly_bytes": assembly_bytes,
+            "workspace_bytes": source_bytes + assembly_bytes,
+            "peak_nodes": peak_nodes,
+            "functions": len(re.findall(rb"(?m)^function ", diagnostics))}
+
+
+def compiler_sources(evidence, clang, flags, source, environment):
+    """Ask the selected compiler for the exact hosted include closure."""
+    directory = source.parent.resolve(strict=True)
+    source = source.resolve(strict=True)
+    try:
+        entry = source.relative_to(directory)
+    except ValueError as exc:
+        raise ValueError("compiler source is outside its directory") from exc
+    dependencies = evidence.command("identify compiler sources",
+                                    [clang, *flags, "-M", entry],
+                                    "compiler.sources", "compiler.sources.log",
+                                    cwd=directory, environment=environment)
+    rule = dependencies.replace(b"\\\n", b" ")
+    target, separator, names = rule.partition(b":")
+    if not separator or target.strip() != b"cc.o":
+        raise ValueError("missing compiler source dependencies")
+    paths = []
+    for encoded in names.split():
+        try:
+            name = encoded.decode("ascii")
+        except UnicodeDecodeError as exc:
+            raise ValueError("unsafe compiler source dependency") from exc
+        relative = Path(name)
+        if (relative.is_absolute() or not re.fullmatch(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+",
+                                                       name)
+                or ".." in relative.parts):
+            raise ValueError(f"unsafe compiler source dependency: {name}")
+        try:
+            path = (directory / relative).resolve(strict=True)
+            path.relative_to(directory)
+        except (FileNotFoundError, ValueError) as exc:
+            raise ValueError(f"invalid compiler source dependency: {name}") from exc
+        if not path.is_file() or path in paths:
+            raise ValueError(f"invalid compiler source dependency: {name}")
+        paths.append(path)
+    if source not in paths or paths[0] != source:
+        raise ValueError("invalid compiler source dependencies")
+    return paths
+
+
+def compiler_environment():
+    """Keep repository includes independent of ambient compiler search paths."""
+    environment = os.environ.copy()
+    for variable in COMPILER_ENVIRONMENT_VARIABLES:
+        environment.pop(variable, None)
+    return environment
+
+
 def publish_image(image, destination):
     try:
         mode = destination.lstat().st_mode
@@ -144,20 +229,40 @@ def publish_image(image, destination):
 
 def build(args, evidence):
     work = evidence.work
-    clang_environment = host.clang_environment()
-    clang = evidence.tool("clang", args.clang, b"clang version", clang_environment,
-                          (host.NO_DEFAULT_CONFIG,))
+    environment = compiler_environment()
+    evidence.report["compiler_environment"] = {"unset": list(COMPILER_ENVIRONMENT_VARIABLES)}
+    clang = evidence.tool("clang", args.clang, b"clang version",
+                          (host.NO_DEFAULT_CONFIG, "--version"), environment)
     assembler = evidence.tool("as", "as", b"GNU assembler")
     linker = evidence.tool("ld", "ld", b"GNU ld")
     objcopy = evidence.tool("objcopy", "objcopy", b"GNU objcopy")
+    cc_source = HERE / "cc.c"
     runtime_source = HERE / "linux_runtime.c"
-    # The ordinary entry selects these files directly, without a saved preprocessed source.
-    support = [*host.SUPPORT, runtime_source, *sorted((HERE / "parts").glob("*.inc"))]
-    evidence.report["support_sources"] = {str(path): identity(path.read_bytes()) for path in support}
+    evidence.report["compiler_limits"] = {
+        "workspace_bytes": args.workspace_limit,
+        "assembly_bytes": HOST_ASSEMBLY_LIMIT,
+        "diagnostic_bytes": HOST_DIAGNOSTIC_LIMIT,
+        "signature_rows": HOST_FUNCTIONS,
+        "usable_signatures": HOST_FUNCTIONS - 1,
+        "node_rows_per_function": HOST_NODES,
+        "usable_nodes_per_function": HOST_NODES - 1,
+        "nesting": HOST_DEPTH,
+        "stored_source_offset_bits": 64,
+    }
 
     compiler = work / "CC"
-    evidence.command("bootstrap", host.command(clang, compiler),
-                     "bootstrap.out", "bootstrap.log", clang_environment)
+    hosted = ["-DCC_HOSTED", f"-DCC_HOST_SPACE={args.workspace_limit}",
+              f"-DCC_HOST_OUTPUT={HOST_ASSEMBLY_LIMIT}",
+              f"-DCC_HOST_LOG={HOST_DIAGNOSTIC_LIMIT}",
+              f"-DCC_HOST_FUNCTIONS={HOST_FUNCTIONS}", f"-DCC_HOST_NODES={HOST_NODES}",
+              f"-DCC_HOST_DEPTH={HOST_DEPTH}"]
+    support = [*compiler_sources(evidence, clang, [*CFLAGS, *hosted], cc_source, environment),
+               *host.SUPPORT, runtime_source]
+    evidence.report["support_sources"] = {
+        str(path): identity(path.read_bytes()) for path in dict.fromkeys(support)
+    }
+    evidence.command("bootstrap", [clang, *CFLAGS, *hosted, host.ENTRY, "-o", compiler],
+                     "bootstrap.out", "bootstrap.log", environment=environment)
     entry = "stream_main" if args.stream else "program_main"
     entry_prefix = f"function {entry} ".encode()
     entries = []
@@ -171,12 +276,16 @@ def build(args, evidence):
         evidence.report["translations"].append(translation)
         try:
             raw = evidence.command(f"translate {index}",
-                                   [compiler, str(args.assembly_limit), str(NAMED_LOG_LIMIT), "--source", source,
+                                   [compiler, str(args.assembly_limit), str(args.diagnostic_limit), "--source", source,
                                     "--snapshot", work / snapshot, "--header-evidence", capture,
                                     "--protect-output", args.output, *search], f"{index}.s", f"{index}.cc.log")
         finally:
             translation["headers"] = acquired_headers(capture)
-        entries.extend(line for line in (work / f"{index}.cc.log").read_bytes().splitlines()
+        diagnostics = (work / f"{index}.cc.log").read_bytes()
+        source_bytes = (work / snapshot).stat().st_size
+        source_bytes += sum(header["bytes"] for header in translation["headers"])
+        translation["requirements"] = translation_requirements(source_bytes, raw, diagnostics)
+        entries.extend(line for line in diagnostics.splitlines()
                        if line.startswith(entry_prefix))
         adapted = work / f"{index}.elf.s"
         adapted.write_bytes(elf_assembly(raw))
@@ -198,13 +307,12 @@ def build(args, evidence):
 
     runtime = work / "runtime.o"
     runtime_flags = ("-DCOUNTED_STREAMS",) if args.stream else ()
-    evidence.command("runtime", [clang, host.NO_DEFAULT_CONFIG, *host.CFLAGS, *runtime_flags,
-                                  "-c", runtime_source, "-o", runtime],
-                     "runtime.out", "runtime.log", clang_environment)
+    evidence.command("runtime", [clang, *CFLAGS, *runtime_flags, "-c", runtime_source, "-o", runtime],
+                     "runtime.out", "runtime.log", environment=environment)
     image = work / "image"
-    evidence.command("link", [clang, host.NO_DEFAULT_CONFIG, f"--ld-path={linker}", "-v", "-no-pie",
-                              "-Wl,-z,noexecstack", "-o", image, program, runtime],
-                     "link.out", "link.log", clang_environment)
+    evidence.command("link", [clang, "--no-default-config", f"--ld-path={linker}", "-v",
+                              "-no-pie", "-Wl,-z,noexecstack", "-o", image, program, runtime],
+                     "link.out", "link.log", environment=environment)
     return image
 
 
@@ -212,16 +320,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-o", "--output", type=Path, required=True)
     parser.add_argument("--clang", default=os.environ.get("CLANG", "clang"))
-    parser.add_argument("--assembly-limit", type=int, default=ASSEMBLY_LIMIT,
+    parser.add_argument("--workspace-limit", type=int, default=HOST_WORKSPACE,
+                        help="compiled capacity for source plus staged assembly")
+    parser.add_argument("--assembly-limit", type=int, default=DEFAULT_ASSEMBLY_LIMIT,
                         help="capacity in bytes of each CC assembly output stream")
+    parser.add_argument("--diagnostic-limit", type=int, default=DEFAULT_DIAGNOSTIC_LIMIT,
+                        help="capacity in bytes of each CC diagnostic output stream")
     parser.add_argument("--stream", action="store_true",
                         help="use stream_main and map its counted streams to Linux stdio")
     parser.add_argument("-I", dest="includes", action="append", default=[], type=Path,
                         help="append a directory to the header search path")
     parser.add_argument("sources", type=Path, nargs="+")
     args = parser.parse_args()
-    if not 0 <= args.assembly_limit <= ASSEMBLY_LIMIT:
-        parser.error(f"--assembly-limit must be between 0 and {ASSEMBLY_LIMIT}")
+    if not 1 <= args.workspace_limit <= HOST_WORKSPACE_LIMIT:
+        parser.error(f"--workspace-limit must be between 1 and {HOST_WORKSPACE_LIMIT}")
+    if not 0 <= args.assembly_limit <= HOST_ASSEMBLY_LIMIT:
+        parser.error(f"--assembly-limit must be between 0 and {HOST_ASSEMBLY_LIMIT}")
+    if not 0 <= args.diagnostic_limit <= HOST_DIAGNOSTIC_LIMIT:
+        parser.error(f"--diagnostic-limit must be between 0 and {HOST_DIAGNOSTIC_LIMIT}")
 
     try:
         if platform.system() != "Linux" or platform.machine() != "x86_64":
