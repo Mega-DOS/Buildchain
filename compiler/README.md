@@ -1155,14 +1155,14 @@ second exit or a change in the required call depths fails the check.
 ### Refuse one page short
 
 Two temporary copies of the same 80,896-byte compiler differ from the
-original only in the stack reserve and commit fields. A 4 KiB stack leaves
-16 bytes beyond the static bound. This compiler needs 38 frames
-including the image, launch record, stack and leaf table. An 8 KiB request
-needs 39. The normal 16 KiB request needs 41.
+original only in the stack reserve and commit fields. The 4 KiB TIGHT
+variant leaves 16 bytes beyond the static bound and needs 39 frames,
+including the image, launch record, stack and leaf table. The 8 KiB TALL
+variant needs 40. The normal 16 KiB NATIVE needs 42.
 
 Suspend the smaller compiler, hold the remaining physical frames and abort
-it to return exactly 38 frames. The monitor must refuse the 39-frame launch
-without changing buffer or frame ownership. The 38-frame launch then uses
+it to return exactly 39 frames. The monitor must refuse the 40-frame launch
+without changing buffer or frame ownership. The 39-frame launch then uses
 the same input and destinations successfully. Release the held frames and
 retry both the refused compiler and the original NATIVE. Require identical
 assembly and diagnostics, unchanged input and saved output, and a second
