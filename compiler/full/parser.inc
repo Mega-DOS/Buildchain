@@ -36,6 +36,9 @@ static unsigned atom(void) {
         if (neg) arg[neg] = v;
         return neg;
     }
+    // A zero literal with no pointee can convert to any pointer, but
+    // unlike integer zero it cannot silently become an integer value.
+    if (accept("nullptr")) return node(LITERAL, NONE + 32, at);
     if (word("true") || word("false")) {
         unsigned flag = node(LITERAL, BOOL, at);
         if (flag && word("true")) arg[flag] = 1;
@@ -256,6 +259,7 @@ static void function(void) {
     if (error) return;
     need('{');
     unsigned result = statements();
+    close_static_scope();
     f->expression_type = result_type ? type[result] : NONE;
     f->root = result_type ? convert(result, value_type(results[current])) : 0;
 }

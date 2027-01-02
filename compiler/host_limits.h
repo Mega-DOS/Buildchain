@@ -1,12 +1,33 @@
 /* Bounded Linux capacity adapter for the production compiler.
  * Mega-DOS contributors and OpenAI Codex. MIT, see ../LICENSE.
  */
-#if (!defined(CC_HOST_SPACE) || !defined(CC_HOST_OUTPUT) || \
-     !defined(CC_HOST_NODES) || !defined(CC_HOST_FUNCTIONS) || !defined(CC_HOST_DEPTH))
-#error all bounded hosted compiler capacities must be defined
+#ifndef CC_HOST_SPACE
+#error CC_HOST_SPACE must be defined
 #endif
+#ifndef CC_HOST_OUTPUT
+#error CC_HOST_OUTPUT must be defined
+#endif
+#ifndef CC_HOST_LOG
+#error CC_HOST_LOG must be defined
+#endif
+#ifndef CC_HOST_FUNCTIONS
+#error CC_HOST_FUNCTIONS must be defined
+#endif
+#ifndef CC_HOST_NODES
+#error CC_HOST_NODES must be defined
+#endif
+#ifndef CC_HOST_DEPTH
+#error CC_HOST_DEPTH must be defined
+#endif
+#ifndef CC_HOST_STORAGE
+#error CC_HOST_STORAGE must be defined
+#endif
+#define STORAGE CC_HOST_STORAGE
 
-enum {
-    SPACE = CC_HOST_SPACE, OUTPUT = CC_HOST_OUTPUT,
-    NODES = CC_HOST_NODES, FUNCTIONS = CC_HOST_FUNCTIONS, DEPTH = CC_HOST_DEPTH
-};
+// Hosted capacities can exceed the 16-bit values of fixed enumerators.
+#define SPACE CC_HOST_SPACE
+#define OUTPUT CC_HOST_OUTPUT
+#define LOG CC_HOST_LOG
+#define NODES CC_HOST_NODES
+#define FUNCTIONS CC_HOST_FUNCTIONS
+#define DEPTH CC_HOST_DEPTH

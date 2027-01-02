@@ -10,7 +10,9 @@ the parts directly. `make compiler-source` checks and joins the
 [ordered parts](compiler/README.md#assemble-the-compiler-source) for the
 pinned Stage 0 and Q35 compatibility path.
 Once we remove CC, the new compiler works with the same AS and LD.
-It handles a small part of C23. It cannot yet compile its own source.
+It handles a small part of C23. On AMD64 Linux, the full compiler can
+[compile its own hosted source](compiler/README.md#build-the-compiler-on-amd64-linux)
+and run programs built by the resulting CC.
 
 | Start here | What you can check |
 | --- | --- |

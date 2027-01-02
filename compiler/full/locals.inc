@@ -1,13 +1,14 @@
 
-// Eight fixed value slots per function, starting with its parameters.
+// Fixed value slots per function, starting with its parameters.
 // Array elements are individually addressed, never exposed as pointers.
 // Zero width denotes a scalar. Ready value one is unconditional. A larger
 // value names the loop opener whose zero-trip path can skip the store.
-static uint64_t local_names[9];
-static uint64_t base_slot[9];
-static uint64_t width[9];
-static uint64_t cell_type[9];
-static uint64_t ready[9];
+enum { LOCAL_LIMIT = 16 };
+static uint64_t local_names[LOCAL_LIMIT + 1];
+static uint64_t base_slot[LOCAL_LIMIT + 1];
+static uint64_t width[LOCAL_LIMIT + 1];
+static uint64_t cell_type[LOCAL_LIMIT + 1];
+static uint64_t ready[LOCAL_LIMIT + 1];
 
 static void leave_scope(void) {
     struct function_ir *f = &body[0];
@@ -36,11 +37,13 @@ static unsigned local_index(unsigned at) {
     return 0;
 }
 
+static bool static_in_scope(unsigned at);
+
 static unsigned declare_local(unsigned t, unsigned at, unsigned size) {
     struct function_ir *f = &body[0];
-    if (local_index(at)) fail(at, "duplicate local");
+    if (local_index(at) || static_in_scope(at)) fail(at, "duplicate local");
     unsigned cells = size ? size : 1;
-    if (cells > 8 - active_slots) fail(at, "local limit");
+    if (cells > LOCAL_LIMIT - active_slots) fail(at, "local limit");
     if (error) return 0;
     unsigned index = f->locals + 1;
     f->locals = index;

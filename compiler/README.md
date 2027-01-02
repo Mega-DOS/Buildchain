@@ -73,6 +73,79 @@ Expect bytes `01 ff 00 02 01 0e 0b` and result `0000000000000000`.
 The focused test also checks EOF, a closed output pipe and a helper edit
 whose seven output bytes are `02 00 01 03 02 0f 0c`.
 
+### Build the compiler on AMD64 Linux
+
+[Buildchain #41](https://github.com/Mega-DOS/Buildchain/issues/41) uses a
+Clang-built named-source CC as its initial seed. That CC reads
+[`selfhost.c`](selfhost.c), which selects a 4 MiB workspace, a 2 MiB assembly
+stream, a 256 KiB diagnostic stream, 256 signature rows, 1,024 node rows and
+128 static-object rows. The seed and the target each allow 8 MiB of
+zero-filled storage. The root includes the ordinary `cc.c` and selects
+its counted-source path. Install Python 3, Clang and GNU binutils first.
+
+```sh
+make compiler-selfhost
+```
+
+To run the driver directly or supply a saved named-source seed, use these
+commands. Supply a seed with enough workspace, output and diagnostic capacity
+for the compiler translation.
+
+```sh
+python3 -B compiler/selfhost.py build -o .build/compiler-selfhost/CC
+python3 -B compiler/selfhost.py build --seed path/to/seed -o .build/compiler-selfhost/CC
+```
+
+Each attempt prints the path to a fresh sibling directory. Its `report.json`
+lists tools, commands, elapsed times in nanoseconds, artifacts, SHA-256
+digests and producers. The named seed saves the original root and the 30
+headers it acquires during translation. It handles preprocessing directly.
+The build uses neither a joined source nor an intermediate `.i` file.
+
+The driver retains `compiler.raw.s` and adapts the role, read-only data,
+BSS alignment and stack declarations for ELF. GNU AS builds `compiler.o`.
+Clang builds `system.o` from the fixed
+[`bootstrap_host.c`](../experiments/ld/bootstrap_host.c) stream adapter.
+GNU LD links those objects through the Clang driver. The report lists
+Clang dependencies and linker inputs, including selected archive members
+read with GNU ar. Avoid tabs, line breaks and backslashes in paths to
+Clang inputs because dependency files can lose that information.
+GNU size measures sections in both the generated object and the executable.
+
+One reference build took 3.45 seconds, including 0.24 seconds for candidate
+checks. It translated 120,072 source bytes into 741,141 assembly bytes
+and wrote 58,853 diagnostic bytes. It used 861,213 shared bytes, 824 peak
+IR rows, 92 static objects and 167 emitted functions. The 198,256-byte
+object had 4,522,748 bytes of BSS. The linked CC occupied 161,744 bytes
+on disk and had 4,522,832 bytes of BSS.
+
+Before publishing CC, the driver gives that exact candidate a counted
+frame containing an original root and guarded header. The witness includes
+the header twice and exits 41. Changing only the header changes the exit
+status to 42. A malformed header must preserve the runnable 42 image.
+Restoring the valid header must reproduce the frame, assembly, object and
+executable byte for byte. The report includes the candidate path and hash,
+its inputs, and each witness execution. The driver atomically publishes CC
+after those checks pass. A failed translation preserves any previous CC.
+Run `make test-compiler-selfhost` to exercise the full build, a saved-seed
+retry, a storage-limited failure and the published compiler. This checks
+one generation on Linux. It leaves guest builds and fixed-point comparison
+to later work.
+
+To compile one counted-stream program with the generated CC, supply a C
+root with `long stream_main(void)` and the headers it may include, keyed by
+their include spelling.
+
+```sh
+python3 -B compiler/selfhost.py compile --compiler .build/compiler-selfhost/CC \
+  --header value.h path/to/value.h -o .build/compiler-selfhost/witness path/to/witness.c
+.build/compiler-selfhost/witness 0 0
+```
+
+The final two arguments give the program zero output and diagnostic bytes
+for this status-only witness. The generated compiler reads `program.frame`
+through its counted stream and performs preprocessing and translation.
+
 ### Print through the compiler's text helpers
 
 The Linux test extracts `text`, `emit` and `report` unchanged from
@@ -136,27 +209,55 @@ accepts and runs matching supplied-header inputs. Separate frames reject
 overflow and an unterminated comment at the first byte, then scan a valid name
 with the same running scanner state.
 
-One reference translation measures 8,774 source bytes, 73,854 assembly bytes,
-82,628 shared bytes, 15 functions, 748 peak IR rows, 21 static objects and
-4,467 diagnostic bytes. GNU AS/LD build a 23,128-byte object and 26,688-byte
-Linux executable. The complete assembly also passes native AS and links against
-a separate stream-support object; its fixed-frame path is 1,840 bytes.
+One reference translation measures 12,727 source bytes, 108,053 assembly
+bytes, 120,780 shared bytes, 22 functions, 824 peak IR rows, 22 static
+objects and 7,174 diagnostic bytes. The scanner and native test support
+together have a fixed stack bound of 1,952 bytes.
 
 The hosted full profile defaults to 1 MiB shared, 512 KiB assembly, 64 KiB
 diagnostics, 1,024 node rows and 32 object rows. The focused test repeats at
-the exact measured bounds (749 allocated node rows), refuses one fewer shared,
+the exact measured bounds (825 allocated node rows), refuses one fewer shared,
 node, object, output and log unit, retains the fitted executable, then retries
 byte-identically. The base profile remains exactly 72,519 source plus 413,938
-assembly bytes: 486,457 live, 21,447 free, with its reviewed identities and
-4,032-byte stack bound. A companion full-profile check fills all eight fixed
-local slots and exactly 786,432 BSS bytes, refuses the ninth slot and one extra
-BSS byte at their first diagnostics, retains the fitted images and retries
-byte-identically.
+assembly bytes, with 486,457 live, 21,447 free and a 4,032-byte stack bound.
+The full profile checks 16 local slots, 786,432 bytes of zero-filled storage
+and 131,072 bytes of initialized data at capacity and one unit over.
 
-Buildchain #39 moved the exact full composition through that anonymous capacity
-`enum`. Its next self-compilation frontier is byte 1,882, the `[` in the
-`char request[29]` record member. Record-array members and the following
-designated initializer remain future language work, not fixture exceptions.
+### Check the compiler source with the counted entry
+
+[Buildchain #41](https://github.com/Mega-DOS/Buildchain/issues/41) takes the
+full profile past the former byte 1,882 failure on `char request[29]`. The
+compiler lays out array members and checks constant indexes. It infers
+bounds from zero lists, character strings and lists of record initializers.
+Record designators advance in field order. Initializers can combine strings
+and zeroes, leaving gaps, padding and unmentioned fields zero-filled. A
+bound can use literals, enumerators, parentheses, addition, subtraction
+and multiplication within the unsigned 32-bit range.
+
+The production parser also handles block-scope static arrays, `sizeof` on
+named objects, pointer locals, compatible pointer choices and `nullptr`.
+A `for` loop declares one initialized integer and increments a local with
+`++i` or `i++`. Its `continue` runs the increment before testing again.
+A chain of `else if` branches shares one exit. Nested controls still have
+a limit of 16. A record array can use `{0}` or separately braced records.
+The compiler rejects multi-value brace elision and top-level `const` record
+objects, including arrays of those records. A zero for a nested aggregate
+must be followed by a designator or the end of its enclosing initializer.
+Static enum objects and their array elements use four-byte unsigned integers.
+Ordinary and static strings accept one to three octal escape digits up to
+`\377`. The escape in `"\08"` ends before the digit eight.
+
+```sh
+python3 -B -m unittest \
+  compiler.test_linux.LinuxChecks.test_full_profile_counted_source_uses_the_header_inventory
+```
+
+This test sends the exact [full source](full_parts.py) through the counted
+entry with 2 MiB shared space, 1 MiB output, 256 signature rows and 128 object
+rows. The raw stream stops at byte 3,468 on `#ifndef CC_HOSTED`. Appending
+the empty header inventory (RS, H, LF) enables directives, including
+conditionals inside functions. This separate test translates all 116,896
+framed bytes and emits 741,133 assembly bytes with 824 peak IR rows.
 
 ### Run the production expression parser on Linux
 
@@ -194,18 +295,17 @@ right-hand calls, neighboring records and the last-valid/first-invalid bounds
 are exercised. Values and addresses are spilled before a nested call, so no
 result depends on volatile RCX.
 
-One reference fixture measures 32,361 source bytes, 231,971 assembly bytes,
-264,332 shared bytes, 748 peak IR rows, 63 static objects, 60 emitted functions
-and 15,705 diagnostic bytes. It needs exactly 749 node rows, 63 object rows and
-64 signature rows; 748, 62 and 63 respectively are refused. The exact output,
-log and shared bounds are also checked one unit below, with the fitted image
-retained and a byte-identical retry. At the nesting limit the CC-generated
-fixed frames from `stream_main` through scanner trivia account for 30,352
-bytes. Raw assembly passes native AS and links with a separately translated
-stream-support object as well as passing GNU AS/LD on Linux.
+One reference fixture measures 38,550 source bytes, 278,131 assembly bytes,
+316,681 shared bytes, 824 peak IR rows, 64 static objects, 69 emitted functions
+and 19,406 diagnostic bytes. It needs exactly 825 node rows, 64 object rows and
+73 signature rows. The tests refuse 824, 63 and 72 respectively. The exact
+output, log and shared bounds are also checked one unit below, with the
+fitted image retained and a byte-identical retry. At the nesting limit the
+CC-generated fixed frames from `stream_main` through scanner trivia account
+for 30,800 bytes.
 
-The deterministic full composition is now 84,686 bytes with SHA-256
-`9b057a3079b266558f80c75d0686ec34ab5aef59f0c498fe31f252e047cd6108`.
+The deterministic full composition is now 116,893 bytes with SHA-256
+`7cd654cc882ab213f788edd778773e316c6883a1a2559749417e94c3389894e3`.
 The base composition and its source, assembly, arena and stack identities are
 unchanged. See the [profile decision and merge danger](profiles.md) before
 changing either composition.
@@ -219,8 +319,8 @@ Each indexed `.source` file contains the bytes sent to that CC. Read the
 unaltered `.s` and `.cc.log` files for its assembly and diagnostics.
 
 GNU AS reads the separate `.elf.s` files. The driver removes an exact
-leading `.role program` line, aligns the base of the first `.bss`
-declaration to eight bytes and appends the ELF non-executable stack note.
+leading `.role program` line, aligns the bases of `.bss` and `.data` to eight
+bytes and appends the ELF non-executable stack note.
 The program instructions, labels and compiler-supplied padding pass through
 verbatim. The driver checks the compiler's diagnostic records for exactly
 one selected function with no arguments. GNU LD combines the translated
@@ -899,8 +999,9 @@ on its published compiler revision.
 
 That ordered stream is the independently bootstrappable base profile. The
 [full manifest](full/order) explicitly interleaves behavior-changing full
-modules with byte-identical shared base modules. `full_parts.py` checks its
-80,162-byte identity. [`cc.c`](cc.c) has one selection seam: its ordinary
+modules with byte-identical shared base modules. `full_parts.py` checks the
+116,893-byte identity recorded above. [`cc.c`](cc.c) has one selection seam:
+its ordinary
 build includes `profile_base.h`, while `CC_HOSTED` includes `profile_full.h`
 and the bounded host adapters. `CC_FULL_GUEST` is named but deliberately
 unimplemented for Buildchain #43/#44. The profiles share headers, names,

@@ -357,7 +357,7 @@ EFER=0000000000000d00
         hosted = ["-DCC_HOSTED", "-DCC_HOST_SPACE=1048576", "-DCC_HOST_OUTPUT=524288",
                   "-DCC_HOST_LOG=65536", "-DCC_HOST_FUNCTIONS=32",
                   "-DCC_HOST_NODES=1024", "-DCC_HOST_DEPTH=24",
-                  "-DCC_HOST_OBJECTS=32"]
+                  "-DCC_HOST_OBJECTS=32", "-DCC_HOST_STORAGE=786432"]
         subprocess.run([*cc, *hosted, HERE / "cc.c",
                         HERE.parent / "experiments/ld/bootstrap_host.c", "-o", compiler],
                        check=True)
@@ -365,7 +365,7 @@ EFER=0000000000000d00
                                     input=scanner_fixture.SOURCE, capture_output=True,
                                     timeout=30, check=True)
         self.assertTrue(translated.stdout.startswith(b".role program\n.text\n"))
-        self.assertIn(b"source=8774 assembly=73854 peak_nodes=748", translated.stderr)
+        self.assertIn(b"source=12727 assembly=108053 peak_nodes=824", translated.stderr)
         scanner_object, _ = self.invoke("as", translated.stdout, 128 * 1024)
 
         runtime = (b"#pragma megados role program\n"
@@ -376,7 +376,7 @@ EFER=0000000000000d00
                    b"long program_main(void){return stream_main();}")
         support, _ = self.invoke("bootstrap", runtime, 4096)
         support_object, _ = self.invoke("as", support, 4096)
-        self.assertEqual(fixed_bound(translated.stdout + support, 16384), 1840)
+        self.assertEqual(fixed_bound(translated.stdout + support, 16384), 1952)
         image, log = self.invoke("ld", counted(scanner_object, support_object), 96 * 1024)
         self.assertEqual(log, b"linked\r\n")
         builder.seed.check_program(image, builder.seed.PORT.cpu, scanner_fixture.HERE)
@@ -386,9 +386,9 @@ EFER=0000000000000d00
         cc = [builder.seed.PORT.cpu.compiler()[0], "-std=c23", "-Wall", "-Wextra",
               "-Werror", "-O2"]
         hosted = ["-DCC_HOSTED", "-DCC_HOST_SPACE=1048576", "-DCC_HOST_OUTPUT=524288",
-                  "-DCC_HOST_LOG=65536", "-DCC_HOST_FUNCTIONS=64",
+                  "-DCC_HOST_LOG=65536", "-DCC_HOST_FUNCTIONS=73",
                   "-DCC_HOST_NODES=1024", "-DCC_HOST_DEPTH=24",
-                  "-DCC_HOST_OBJECTS=64"]
+                  "-DCC_HOST_OBJECTS=64", "-DCC_HOST_STORAGE=786432"]
         subprocess.run([*cc, *hosted, HERE / "cc.c",
                         HERE.parent / "experiments/ld/bootstrap_host.c", "-o", compiler],
                        check=True)
@@ -396,7 +396,7 @@ EFER=0000000000000d00
                                     input=expression_fixture.SOURCE, capture_output=True,
                                     timeout=30, check=True)
         self.assertTrue(translated.stdout.startswith(b".role program\n.text\n"))
-        self.assertIn(b"source=32361 assembly=231971 peak_nodes=748", translated.stderr)
+        self.assertIn(b"source=38550 assembly=278131 peak_nodes=824", translated.stderr)
         expression_object, _ = self.invoke("as", translated.stdout, 512 * 1024)
 
         runtime = (b"#pragma megados role program\n"

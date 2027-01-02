@@ -47,11 +47,11 @@ LOCALS_FILE = part("full/locals.inc")
 LOCALS = function(LOCALS_FILE, b"element") + function(LOCALS_FILE, b"load_local")
 STORAGE_FILE = part("full/storage.inc")
 STORAGE = b"".join(function(STORAGE_FILE, name) for name in (
-    b"object_slot", b"object_value", b"address_node", b"load_address", b"load_object",
-    b"address_of", b"indexed_node", b"member_node", b"member"))
-ENUMS_FILE = part("full/enums.inc")
+    b"object_slot", b"object_value", b"object_size", b"object_bytes", b"address_node",
+    b"load_address", b"load_object", b"address_of", b"indexed_node", b"member_node", b"member"))
+ENUMS_FILE = part("full/enumfixed.inc")
 ENUMS = function(ENUMS_FILE, b"enum_literal")
-PARAMETERS_FILE = part("parts/parameters.inc")
+PARAMETERS_FILE = part("full/parameters.inc")
 PARAMETERS = b"".join(function(PARAMETERS_FILE, name) for name in (
     b"unsupported_record", b"pair_literal", b"argument", b"append_argument"))
 
@@ -139,6 +139,7 @@ long read_byte(void);
 long write_byte(long byte);
 long write_log_byte(long byte);
 static unsigned expression(unsigned min);
+static unsigned object_bytes(unsigned at);
 static void fail(unsigned at, const char *why) {
     if (!error) { bad = at; error = why; }
 }

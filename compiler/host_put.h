@@ -3,7 +3,7 @@
  */
 static void put(unsigned c, bool log) {
     if (log) {
-        if (logged == CC_HOST_LOG) fail(length, "evidence limit");
+        if (logged == LOG) fail(length, "evidence limit");
         else {
             diagnostics[logged] = c;
             logged += 1;
@@ -12,7 +12,7 @@ static void put(unsigned c, bool log) {
         if (used >= OUTPUT) fail(length, "assembly limit");
         else if (!fits(length, used + 1)) fail(length, "workspace full");
         else {
-            workspace[length+used] = c;
+            workspace[SPACE - 1 - used] = c;
             used += 1;
         }
     }

@@ -1,21 +1,7 @@
 
-// Named and anonymous integer enumerations. Each original name offset fits in
-// 16 bits; store its int value above those bits. Return a one-based index so
-// that even the first zero is visible.
+// Named and anonymous integer enumerations. The hosted adapter owns wide
+// source offsets and values. Return a one-based index so even zero is visible.
 // Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE.
-static unsigned enumerator(unsigned at) {
-    for (unsigned i = 0; i < constants; ++i) {
-        if (same(records[272+i] & 65535, at)) return i + 1;
-    }
-    return 0;
-}
-
-static unsigned enum_literal(unsigned index, unsigned at) {
-    unsigned id = node(LITERAL, I32, at);
-    if (id) arg[id] = records[272+index-1] >> 16;
-    return id;
-}
-
 static void enum_definition(unsigned tag, bool anonymous) {
     unsigned row = 0;
     if (!anonymous) {
@@ -44,7 +30,7 @@ static void enum_definition(unsigned tag, bool anonymous) {
             need(NUMBER);
         }
         if (error) return;
-        records[272+constants] = at + value * 65536;
+        store_enumerator(constants, at, value);
         constants += 1;
         more = take(',') && token != '}';
         if (more && value == 65535) fail(start, "enumerator value limit");

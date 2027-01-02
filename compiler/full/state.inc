@@ -85,13 +85,15 @@ static void initialize_opcodes(void) {
     OP_NOT_EQUAL = 31;
 }
 
-// Once input ends, stage assembly immediately after its last byte.
-// Offsets into the original source remain valid through translation.
+// Source grows upward and assembly grows downward. Appending a named file
+// leaves both existing source offsets and staged assembly in place.
 static uint8_t workspace[SPACE];
 static uint8_t digits[10];
 static unsigned length;
 static unsigned used;
+#ifndef CC_HOSTED
 static uint8_t diagnostics[4096];
+#endif
 static unsigned logged;
 static const char *error;
 static unsigned bad;

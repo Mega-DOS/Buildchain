@@ -4,14 +4,16 @@ See compiler/README.md. Mega-DOS contributors and OpenAI Codex. MIT, see LICENSE
 """
 
 from pathlib import Path
-from shutil import copytree
+from shutil import copy2, copytree
 from tempfile import TemporaryDirectory
 import os
 import subprocess
+import sys
 import unittest
 
 import full_parts
 import source_parts
+import host
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -27,11 +29,14 @@ class SourceEntry(unittest.TestCase):
                 name for name in names if name in {"__pycache__", ".build"}
             })
             host_binary = temp_root / "cc"
-            host_runtime = ROOT / "experiments/ld/bootstrap_host.c"
+            host_runtime = Path("experiments/ld/bootstrap_host.c")
+            (temp_root / host_runtime.parent).mkdir(parents=True)
+            copy2(ROOT / host_runtime, temp_root / host_runtime)
 
             def build(options=()):
-                subprocess.run([compiler, "-std=c23", "-Wall", "-Wextra", "-Werror", "-O2",
-                                *options, str(compiler_root / "cc.c"), str(host_runtime),
+                subprocess.run([compiler, host.NO_DEFAULT_CONFIG, "-std=c23", "-Wall", "-Wextra",
+                                "-Werror", "-O2", *options, str(compiler_root / "cc.c"),
+                                str(temp_root / host_runtime),
                                 "-o", str(host_binary)], check=True)
 
             def invoke():
@@ -42,7 +47,7 @@ class SourceEntry(unittest.TestCase):
             hosted = ("-DCC_HOSTED", "-DCC_HOST_SPACE=1048576",
                       "-DCC_HOST_OUTPUT=524288", "-DCC_HOST_LOG=65536",
                       "-DCC_HOST_FUNCTIONS=32", "-DCC_HOST_NODES=1024",
-                      "-DCC_HOST_DEPTH=24", "-DCC_HOST_OBJECTS=32")
+                      "-DCC_HOST_DEPTH=24", "-DCC_HOST_OBJECTS=32", "-DCC_HOST_STORAGE=786432")
             for profile, options in (("parts", ()), ("full", hosted)):
                 with self.subTest(profile=profile):
                     build(options)
@@ -95,8 +100,47 @@ class SourceEntry(unittest.TestCase):
             build(("-DCC_HOSTED", "-DCC_HOST_SPACE=1048576",
                    "-DCC_HOST_OUTPUT=524288", "-DCC_HOST_LOG=65536",
                    "-DCC_HOST_FUNCTIONS=32", "-DCC_HOST_NODES=1024",
-                   "-DCC_HOST_DEPTH=24", "-DCC_HOST_OBJECTS=32"))
+                   "-DCC_HOST_DEPTH=24", "-DCC_HOST_OBJECTS=32", "-DCC_HOST_STORAGE=786432"))
             self.assertEqual([translate(source) for source in corpus], base)
+
+    def test_host_build_cannot_take_a_missing_part_from_the_environment(self):
+        compiler = os.environ.get("CLANG", "clang")
+        with TemporaryDirectory() as temp:
+            temp_root = Path(temp)
+            compiler_root = copytree(HERE, temp_root / "compiler", ignore=lambda _directory, names: {
+                name for name in names if name in {"__pycache__", ".build"}
+            })
+            host_runtime = Path("experiments/ld/bootstrap_host.c")
+            (temp_root / host_runtime.parent).mkdir(parents=True)
+            copy2(ROOT / host_runtime, temp_root / host_runtime)
+            part = compiler_root / "full" / "tokens.inc"
+            missing = part.with_suffix(".missing")
+            fallback = temp_root / "outside" / "full"
+            fallback.mkdir(parents=True)
+            (fallback / part.name).write_bytes(part.read_bytes())
+            part.rename(missing)
+
+            hostile = {
+                "CPATH": str(fallback.parent),
+                "C_INCLUDE_PATH": str(fallback.parent),
+                "CCC_OVERRIDE_OPTIONS": f"+-I{fallback.parent}",
+            }
+            for variable, value in hostile.items():
+                with self.subTest(variable=variable):
+                    host_binary = temp_root / f"cc-{variable.lower()}"
+                    environment = os.environ.copy()
+                    environment[variable] = value
+                    refused = subprocess.run(
+                        [sys.executable, "-B", compiler_root / "host.py", "--clang", compiler,
+                         "-o", host_binary], capture_output=True, env=environment, timeout=10)
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertFalse(host_binary.exists())
+
+            missing.rename(part)
+            retried = subprocess.run(
+                [sys.executable, "-B", compiler_root / "host.py", "--clang", compiler,
+                 "-o", temp_root / "cc"], capture_output=True, timeout=10)
+            self.assertEqual(retried.returncode, 0, retried.stderr.decode())
 
 
 if __name__ == "__main__":

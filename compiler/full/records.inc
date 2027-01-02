@@ -35,6 +35,42 @@ static unsigned padded(unsigned size, unsigned alignment, unsigned at) {
     return size + extra;
 }
 
+static unsigned expression(unsigned min);
+
+// File-scope bounds use the ordinary precedence parser and enum lookup.
+// Fold its temporary rows in dependency order, checking each operation
+// before it can wrap. No runtime expression can become a bound.
+static unsigned extent_value(unsigned id) {
+    unsigned kind = op[id];
+    if (kind == LITERAL) return arg[id];
+    if (kind == CONVERT) return arg[arg[id]];
+    if (kind != '+' && kind != '-' && kind != '*') {
+        fail(origin[id], "expected array extent");
+        return 0;
+    }
+    unsigned a = arg[arg[id]];
+    unsigned b = arg[right[id]];
+    if ((kind == '+' && a > 4294967295u - b) ||
+        (kind == '-' && a < b) ||
+        (kind == '*' && b && a > 4294967295u / b)) {
+        fail(origin[id], "array extent overflow");
+        return 0;
+    }
+    return kind == '+' ? a + b : kind == '-' ? a - b : a * b;
+}
+
+static unsigned array_extent(void) {
+    unsigned at = start;
+    if (token == ']') fail(at, "expected array extent");
+    unsigned first = body[0].count + 1;
+    unsigned root = expression(1);
+    for (unsigned i = first; i <= root && !error; ++i) arg[i] = extent_value(i);
+    unsigned extent = arg[root];
+    if (!extent) fail(at, "expected array extent");
+    body[0].count = first - 1;
+    return extent;
+}
+
 // Base types 1..U64 are canonical integers. The next 16 name tags.
 // Add 32 for a pointer and 64 for const on the base (never the pointer).
 static void field(unsigned row, unsigned base, bool qualified) {
@@ -55,13 +91,24 @@ static void field(unsigned row, unsigned base, bool qualified) {
         size = base <= U8 ? 1 : base <= U16 ? 2 : base <= U32 ? 4 : 8;
         alignment = size;
     }
+    uint64_t extent = 0;
+    if (take('[')) {
+        unsigned count = array_extent();
+        need(']');
+        if (error) return;
+        if (size > 4294967295u / count) { fail(at, "record size limit"); return; }
+        extent = count;
+        size = size * count;
+    }
     unsigned offset = padded(records[row+3], alignment, at);
     if (size > 4294967295u - offset) fail(at, "record size limit");
     if (error) return;
     unsigned slot = records[row+2];
     records[slot] = at;
     records[slot+1] = offset;
-    records[slot+2] = base + (pointer ? 32 : 0) + (qualified ? 64 : 0);
+    // Keep the field type in the low byte. A nonzero upper word is
+    // the array extent, so scalar field and ABI checks stay exact.
+    records[slot+2] = (extent << 8) + base + (pointer ? 32 : 0) + (qualified ? 64 : 0);
     fields += 1;
     records[row+2] = slot + 3;
     records[row+3] = offset + size;
@@ -100,13 +147,23 @@ static void record_definition(void) {
     need(';');
 }
 
+static unsigned object_bytes(unsigned at);
+
 // Resolve the query before lowering. A single size_t literal carries
 // the result and original operator position into the existing IR.
 static unsigned layout_query(void) {
     unsigned at = start;
     unsigned column = word("sizeof") ? 3 : word("alignof") ? 4 : 0;
     next();
-    need('(');
+    bool parenthesized = take('(');
+    if (column == 3 && token == NAME && !word("enum") && !word("struct")) {
+        unsigned size = object_bytes(name());
+        if (parenthesized) need(')');
+        unsigned id = node(LITERAL, U64, at);
+        if (id) arg[id] = size;
+        return id;
+    }
+    if (!parenthesized) fail(start, "unexpected token");
     bool enumeration = column && accept("enum");
     if (!enumeration) keyword("struct");
     // Inline the kind check here to keep the deepest query within

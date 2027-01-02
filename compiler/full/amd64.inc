@@ -129,6 +129,8 @@ static void lower(unsigned id, unsigned live) {
         else if (t <= U32) emit(" movl (%rcx), %eax\n");
         else emit(" movq (%rcx), %rax\n");
         canonical(t);
+    } else if (kind == 'M') {
+        member_address(id, live);
     } else if (kind == '>') {
         member_address(id, live);
         if (t <= U8) emit(" movzbq (%rcx), %rax\n");
@@ -263,22 +265,7 @@ static void emit_strings(const struct function_ir *f) {
             }
             label(arg[id]);
             emit(":\n");
-            unsigned i = origin[id] + 1;
-            while (workspace[i] != 34) {
-                unsigned c = workspace[i];
-                i += 1;
-                if (c == 92) {
-                    c = workspace[i];
-                    i += 1;
-                    if (c == 'n') c = 10;
-                    else if (c == 'r') c = 13;
-                    else if (c == 't') c = 9;
-                    else if (c == '0') c = 0;
-                }
-                emit(" .byte ");
-                decimal(c, false);
-                emit("\n");
-            }
+            string_bytes(origin[id] + 1);
             emit(" .byte 0\n");
         }
     }
@@ -288,7 +275,7 @@ static void emit_strings(const struct function_ir *f) {
 static void lower_statements(const struct function_ir *f) {
     struct translation *u = &unit[0];
     for (unsigned i = 1; i <= f->count; ++i) {
-        if (op[i] == CALL && type[i] == NONE) {
+        if (op[i] == CALL && other[i]) {
             lower(i, f->slots);
         } else if (op[i] == '=') {
             lower(arg[i], f->slots);
