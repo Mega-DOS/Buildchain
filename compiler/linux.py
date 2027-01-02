@@ -49,19 +49,23 @@ def build(args, work):
     command([clang, *CFLAGS, HERE / "cc.c", ADAPTER, "-o", compiler],
             work / "bootstrap.out", work / "bootstrap.log")
 
-    raw = command([compiler, "32768", "4096"], work / "0.s", work / "0.cc.log",
-                  args.source.read_bytes())
-    adapted = work / "0.elf.s"
-    adapted.write_bytes(elf_assembly(raw))
-    obj = work / "0.o"
-    command([assembler, "--64", "-o", obj, adapted], work / "0.as.out", work / "0.as.log")
+    objects = []
+    for index, source in enumerate(args.sources):
+        raw = command([compiler, "32768", "4096"], work / f"{index}.s",
+                      work / f"{index}.cc.log", source.read_bytes())
+        adapted = work / f"{index}.elf.s"
+        adapted.write_bytes(elf_assembly(raw))
+        obj = work / f"{index}.o"
+        command([assembler, "--64", "-o", obj, adapted],
+                work / f"{index}.as.out", work / f"{index}.as.log")
+        objects.append(obj)
 
     runtime = work / "runtime.o"
     command([clang, *CFLAGS, "-c", HERE / "linux_runtime.c", "-o", runtime],
             work / "runtime.out", work / "runtime.log")
     image = work / "image"
     command([clang, f"--ld-path={linker}", "-v", "-no-pie", "-Wl,-z,noexecstack",
-             "-o", image, obj, runtime], work / "link.out", work / "link.log")
+             "-o", image, *objects, runtime], work / "link.out", work / "link.log")
     os.replace(image, args.output)
 
 
@@ -69,7 +73,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-o", "--output", type=Path, required=True)
     parser.add_argument("--clang", default=os.environ.get("CLANG", "clang"))
-    parser.add_argument("source", type=Path)
+    parser.add_argument("sources", type=Path, nargs="+")
     args = parser.parse_args()
 
     try:
