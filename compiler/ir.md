@@ -217,8 +217,9 @@ private assembly. Both leave an incomplete destination. AS must refuse it.
 The [seed assembly check](workspace_host.py) accounts for every zero-filled
 object. Static object support adds 512 bytes for 16 rows and eight bytes
 for the count and BSS cursor, increasing the total from 55,318 to 55,838
-bytes. The generated program owns the declared BSS. CC keeps only the
-table entries and the emitted directives.
+bytes. The thirteen named token and IR opcode words add 52 bytes, bringing
+the complete BSS to 55,890 bytes. The generated program owns the declared
+BSS. CC keeps only the table entries and the emitted directives.
 The initialized translation
 record occupies another 48 bytes, including the role request and padding.
 The following measurements use the unpadded 144-file
@@ -306,11 +307,11 @@ address for the leaf, reaching 72 bytes including the wrapper. Its
 | CHARMAP through `tui_clear` plus test return | 4,138 | 802 | 36,020 | 21 | 492 | 48 |
 | `clear_grid` | 3,770 | 357 | 36,833 | 6 | 255 | 32 |
 
-NATIVE occupies sixteen code pages, two read-only pages, one initialized
+NATIVE occupies seventeen code pages, two read-only pages, one initialized
 writable page and fourteen zero-filled pages. The 40 KiB array starts
-28 bytes into BSS, so it touches eleven of those pages at exact fit.
+80 bytes into BSS, so it touches eleven of those pages at exact fit.
 A launch record, four committed stack pages and one leaf table bring
-the launch to 39 physical pages. The guard and PE header have no frame.
+the launch to 40 physical pages. The guard and PE header have no frame.
 The [stack check](README.md#measure-the-compiler-stack) covers the
 compiler's own 4,032-byte bound. The generated programs reserve 16 KiB
 each and use fixed call paths of 208 bytes for eight directories and
