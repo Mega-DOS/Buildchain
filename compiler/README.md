@@ -1035,11 +1035,11 @@ saved frame pointer and the fixed allocation in each prologue. The stream
 entry saves RBX and allocates 32 bytes. Its stream stubs need only a return
 address. Interrupt handlers run on a separate kernel stack.
 
-The 61,877-byte code section starts at 0x40001000. The first instruction
-of `expression` is at 0x4000BB53. The splice check uses a 32-byte frame
+The 62,635-byte code section starts at 0x40001000. The first instruction
+of `expression` is at 0x4000BE95. The splice check uses a 32-byte frame
 and finishes before recursive parsing. The `fits` leaf charges 48 bytes,
-including its return slot and saved RBP. Its calls from `put` and
-`compile_stream` leave the deepest path unchanged.
+including its return slot and saved RBP. The counted reader and emitter
+check capacity before claiming a workspace byte.
 
 The proof is specific to this ordinary compiler. Both `expression` and
 `lower` increment the shared depth before descending and decrement it
@@ -1105,7 +1105,7 @@ second exit or a change in the required call depths fails the check.
 
 ### Refuse one page short
 
-Two temporary copies of the same 68,096-byte compiler differ from the
+Two temporary copies of the same 69,120-byte compiler differ from the
 original only in the stack reserve and commit fields. A 4 KiB stack leaves
 64 bytes beyond the static bound. This compiler needs 36 frames
 including the image, launch record, stack and leaf table. An 8 KiB request
