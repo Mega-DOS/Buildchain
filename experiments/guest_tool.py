@@ -16,13 +16,14 @@ sys.path.insert(0, str(HERE / "cc65"))
 import build as seed  # Validates the Core pin before importing any Core code.
 
 
-def build(work, source):
+def build(work, source, *, definitions=(), filename=None, profile=None, experiment=None):
     tool = source.stem
     start, obj, raw = (work / name for name in ("start.obj", f"{tool}.obj", f"{tool}.linked"))
     seed.user_start(seed.PORT, seed.ENTRY, start, "start", "program_main")
     cpu = seed.PORT.cpu
     compiler = cpu.compiler()
-    flags = compiler + cpu.flags() + ["-Os", "-iquote", str(seed.CORE / seed.ENTRY.parent)]
+    flags = compiler + cpu.flags() + ["-Os", *definitions,
+                                      "-iquote", str(seed.CORE / seed.ENTRY.parent)]
     seed.native_ir(flags, source)
     code = seed.native_assembly(flags, source, work / f"{tool}.s")
     seed.assemble(compiler[0], code, obj)
@@ -32,8 +33,8 @@ def build(work, source):
                            "/subsystem:native", "/timestamp:0", f"/stack:{seed.STACK},{seed.STACK}",
                            "/out:" + str(raw), start, obj], check=True)
     program = seed.image(raw.read_bytes())
-    return program, {
-        "experiment": source.parent.name,
+    manifest = {
+        "experiment": experiment or source.parent.name,
         "target": "x86_64-q35",
         "core": seed.CORE_REV,
         "buildchain": seed.git(seed.ROOT, "rev-parse", "HEAD"),
@@ -41,10 +42,14 @@ def build(work, source):
         "source_sha256": sha256(source.read_bytes()).hexdigest(),
         "clang": subprocess.check_output([compiler[0], "--version"], text=True).splitlines()[0],
         "lld": subprocess.check_output(link + ["--version"], text=True).splitlines()[0],
-        "file": tool.upper() + ".EXE",
+        "file": filename or tool.upper() + ".EXE",
         "bytes": len(program),
         "sha256": sha256(program).hexdigest(),
     }
+    if profile is not None:
+        manifest["profile"] = profile
+        manifest["compile_definitions"] = list(definitions)
+    return program, manifest
 
 
 def publish(output, filename, build):

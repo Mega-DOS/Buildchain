@@ -18,6 +18,7 @@ from build_cc import seed
 from model import GRANTS, INPUT, LOG, OUTPUT, launch, run
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "ld-trial"))
+from ld_source import default_profile
 from layout_case import SOURCE as LAYOUT_SOURCE
 from link_object_case import OBJECT as LINK_OBJECT, SOURCE as LINK_OBJECT_SOURCE
 
@@ -219,7 +220,7 @@ class CompilerTests(unittest.TestCase):
     def test_equal_and_section_layout(self):
         ld = (builder.HERE.parent / "ld/ld.c").read_bytes()
         source = (b"typedef unsigned char uint8_t;static const uint8_t obj[]={46,116,101,120,116,0,0,0};"
-                  + ld[ld.index(b"enum { LIMIT"):ld.index(b"static uint8_t obj")]
+                  + default_profile(ld[ld.index(b"enum { LIMIT"):ld.index(b"static uint8_t obj")])
                   + ld[ld.index(b"enum kind"):ld.index(b"struct symbol")]
                   + ld[ld.index(b"static bool equal"):ld.index(b"static unsigned u16")]
                   + b"long program_main(void){if(by_index[ABI+1]){return 7;}"
@@ -249,7 +250,7 @@ class CompilerTests(unittest.TestCase):
         ld = (builder.HERE.parent / "ld/ld.c").read_bytes()
         source = (b"typedef unsigned char uint8_t; typedef unsigned long uint64_t;"
                   b"static const uint8_t obj[]={0};"
-                  + ld[ld.index(b"enum { LIMIT"):ld.index(b"static uint8_t obj")]
+                  + default_profile(ld[ld.index(b"enum { LIMIT"):ld.index(b"static uint8_t obj")])
                   + ld[ld.index(b"enum kind"):ld.index(b"struct symbol")]
                   + ld[ld.index(b"static bool equal"):ld.index(b"static void write_le")]
                   + ld[ld.index(b"static const char *read_sections"):ld.index(b"static const char *layout")]
