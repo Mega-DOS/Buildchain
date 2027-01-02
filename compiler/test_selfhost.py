@@ -328,6 +328,33 @@ class EvidenceChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ambiguous archive member"):
             selfhost.link(audit, clang, linker, "test", "program", main, archive)
 
+    def test_path_qualified_archive_member_uses_its_full_name(self):
+        audit = selfhost.Audit(self.folder, self.folder / "published", "archive test")
+        clang = audit.tool("clang", os.environ.get("CLANG", "clang"), b"clang version",
+                           (selfhost.host.NO_DEFAULT_CONFIG, "--version"))
+        linker = audit.tool("ld", "ld", b"GNU ld")
+        self.source.write_text("int helper(void); int main(void){return helper();}")
+        main = selfhost.clang_object(audit, clang, "main", self.source, "main")
+        nested = self.folder / "directory-more-than-fifteen" / "member.o"
+        nested.parent.mkdir()
+        decoy = self.folder / "member.o"
+        for output, definition in ((nested, "int helper(void){return 42;}"),
+                                   (decoy, "int irrelevant(void){return 1;}")):
+            source = output.with_suffix(".c")
+            source.write_text(definition)
+            subprocess.run([clang, selfhost.host.NO_DEFAULT_CONFIG, *selfhost.host.CFLAGS,
+                            "-c", source, "-o", output], check=True, timeout=30)
+        archive = self.folder / "qualified.a"
+        subprocess.run(["ar", "rcsP", archive, nested.relative_to(self.folder), decoy.name],
+                       cwd=self.folder, check=True, timeout=30)
+        selfhost.link(audit, clang, linker, "test", "program", main, archive)
+        linked = next(stage for stage in audit.report["stages"] if stage["stage"] == "link test")
+        extracted = [row for row in linked["linker_inputs"] if "member" in row]
+        self.assertEqual(len(extracted), 1)
+        self.assertEqual(extracted[0]["member"]["name"], nested.relative_to(self.folder).as_posix())
+        self.assertEqual(extracted[0]["member"]["sha256"],
+                         hashlib.sha256(nested.read_bytes()).hexdigest())
+
     def test_section_charges_and_timing_are_from_the_generated_files(self):
         result = self.compile(self.folder / "program")
         self.assertEqual(result.returncode, 0, result.stderr)
