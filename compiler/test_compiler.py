@@ -33,7 +33,7 @@ class Compiler(HeaderChecks, WorkspaceChecks, FilterChecks, BootstrapTools):
         cls.source = cls.work / "cc.c"
         source_parts.write_source(cls.source)
         super().build_tools(flags)
-        subprocess.run([*flags, "-I", cls.work, HERE / "check_ir.c",
+        subprocess.run([*flags, "-I", HERE, HERE / "check_ir.c",
                         "-o", cls.work / "check-ir"], check=True)
 
     def image(self, assembly):

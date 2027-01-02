@@ -64,6 +64,7 @@ compiler-source:
 	$(PYTHON) -B compiler/source_parts.py
 
 test-compiler:
+	$(PYTHON) -B compiler/test_source_entry.py
 	$(PYTHON) -B compiler/test_source_parts.py
 	$(PYTHON) -B compiler/test_compiler.py
 

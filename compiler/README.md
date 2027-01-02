@@ -565,13 +565,20 @@ on its published compiler revision.
 | [functions](parts/functions.inc) | Call reports, exported labels and function frames |
 | [translate](parts/translate.inc) | Role request, translation loop and stream entry |
 
-From Buildchain run `make compiler-source` to inspect the generated
-`.build/compiler/cc.c`. The [builder](source_parts.py) checks all inputs,
-writes a temporary file, reads it back and replaces the previous output
-only on success. [Fault tests](test_source_parts.py) cover omissions,
-duplicates, wrong order, changed bytes, failed writes and retry.
-`make test-compiler` and `make compiler-q35` reconstruct fresh bytes
-themselves. A stale generated file cannot satisfy either command.
+The ordinary host entry is [cc.c](cc.c). It selects the parts with literal
+C includes in the same order. Compile it directly for routine host
+inspection; changing an included part is picked up by the next build without
+editing a size or digest manifest. The public stream test
+([test_source_entry.py](test_source_entry.py)) checks this with a private
+copy of the compiler tree.
+
+Stage 0 and Q35 still need one self-contained source stream. Run
+`make compiler-source` to inspect `.build/compiler/cc.c`. The narrowly scoped
+[compatibility bridge](source_parts.py) checks the release inputs, writes a
+temporary file, reads it back and replaces the previous output only on
+success. [Fault tests](test_source_parts.py) cover omissions, duplicates,
+wrong order, changed bytes, failed writes and retry. The Stage 0 host tests
+and `make compiler-q35` reconstruct fresh bytes themselves.
 
 A native builder can use the same procedure. Read the 272-byte ASCII
 manifest, bounded at 1 KiB. Each LF-terminated line contains a leaf name,

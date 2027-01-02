@@ -4,7 +4,7 @@
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
-#include <cc.c>  // Generated in this test's private include directory.
+#include "cc.c"  // The ordinary compiler entry is compiled directly.
 
 static const char *input;
 static unsigned output_room, log_room;
